@@ -1807,6 +1807,21 @@ static bool process_matches_filter(const struct gpu_process *process, const char
   return false;
 }
 
+// Names in the comma separated list are matched exactly, spaces after a comma are skipped
+static bool user_in_list(const char *user, const char *list) {
+  size_t user_len = strlen(user);
+  for (const char *name = list; *name;) {
+    name += strspn(name, " ");
+    size_t name_len = strcspn(name, ",");
+    if (name_len == user_len && strncmp(name, user, user_len) == 0)
+      return true;
+    name += name_len;
+    if (*name == ',')
+      name++;
+  }
+  return false;
+}
+
 static bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options) {
   if (!options)
     return true;
@@ -1817,6 +1832,9 @@ static bool process_matches_options(const struct gpu_process *process, const nvt
     return false;
   if (options->filter_user_name[0] && (!GPUINFO_PROCESS_FIELD_VALID(process, user_name) || !process->user_name ||
                                        strcmp(process->user_name, options->filter_user_name) != 0))
+    return false;
+  if (options->hide_user_names[0] && GPUINFO_PROCESS_FIELD_VALID(process, user_name) && process->user_name &&
+      user_in_list(process->user_name, options->hide_user_names))
     return false;
   return true;
 }

@@ -91,7 +91,8 @@ static const char helpstring[] =
     "(useful for scripting)\n"
     "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n"
     "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
-    "     --user                 : Show only the processes of this user\n";
+    "     --user                 : Show only the processes of this user\n"
+    "  -U --hide-user            : Hide the processes of these comma separated users\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -134,10 +135,11 @@ static const struct option long_opts[] = {
     {.name = "loop", .has_arg = no_argument, .flag = NULL, .val = 'l'},
     {.name = "type", .has_arg = required_argument, .flag = NULL, .val = 't'},
     {.name = "user", .has_arg = required_argument, .flag = NULL, .val = OPT_USER},
+    {.name = "hide-user", .has_arg = required_argument, .flag = NULL, .val = 'U'},
     {0, 0, 0, 0},
 };
 
-static const char opts[] = "hvd:c:CfE:pPrislXuMLBt:";
+static const char opts[] = "hvd:c:CfE:pPrislXuMLBt:U:";
 
 // Some backends keep many file descriptors open, e.g. Intel xe opens a perf
 // counter per engine and per SR-IOV function, which can go past the usual soft
@@ -177,6 +179,7 @@ int main(int argc, char **argv) {
   double encode_decode_hide_time = -1.;
   char *custom_config_file_path = NULL;
   char *filter_user_option = NULL;
+  char *hide_users_option = NULL;
   nvtop_interface_option process_filter_options = {.show_graphical_processes = true, .show_compute_processes = true};
   bool filter_type_option_set = false;
   while (true) {
@@ -277,6 +280,10 @@ int main(int argc, char **argv) {
         exit(EXIT_FAILURE);
       }
       snprintf(process_filter_options.filter_user_name, sizeof(process_filter_options.filter_user_name), "%s", optarg);
+      break;
+    case 'U':
+      hide_users_option = optarg;
+      snprintf(process_filter_options.hide_user_names, sizeof(process_filter_options.hide_user_names), "%s", optarg);
       break;
     case ':':
     case '?':
@@ -410,6 +417,9 @@ int main(int argc, char **argv) {
   if (filter_user_option)
     snprintf(allDevicesOptions.filter_user_name, sizeof(allDevicesOptions.filter_user_name), "%s",
              process_filter_options.filter_user_name);
+  if (hide_users_option)
+    snprintf(allDevicesOptions.hide_user_names, sizeof(allDevicesOptions.hide_user_names), "%s",
+             process_filter_options.hide_user_names);
   if (encode_decode_timer_option_set) {
     allDevicesOptions.encode_decode_hiding_timer = encode_decode_hide_time;
     if (allDevicesOptions.encode_decode_hiding_timer < 0.)
