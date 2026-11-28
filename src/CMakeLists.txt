@@ -119,6 +119,7 @@ endif()
 if (AMDGPU_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu.c)
   target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_utils.c)
+  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c)
 endif()
 
 if (RADEON_SUPPORT)
