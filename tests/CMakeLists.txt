@@ -221,6 +221,18 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   endforeach()
 endif()
 
+# The PCIe link lookup, checked on the PCI devices of the machine running the tests.
+if(BUILD_TESTING AND NVTOP_DEVICE_DISCOVERY_LIBRARY)
+  add_executable(pcieLinkTests pcieLinkTests.c ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c)
+  target_include_directories(pcieLinkTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(pcieLinkTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
+  set_property(TARGET pcieLinkTests PROPERTY C_STANDARD 11)
+  target_link_libraries(pcieLinkTests PRIVATE ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(pcieLinkTests)
+  add_test(NAME PcieLink.sysfs COMMAND pcieLinkTests)
+  set_tests_properties(PcieLink.sysfs PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # The test target only runs the test programs. check builds the ones of this
 # directory first, then runs them all, for the configuration being built
 # (multi-configuration generators need it).
