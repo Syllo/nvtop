@@ -127,6 +127,9 @@ struct gpu_info_amdgpu {
 
   // We poll the fan frequently enough and want to avoid the open/close overhead of the sysfs file
   FILE *fanSpeedFILE;   // FILE* for this device current fan speed
+  FILE *fanRPMFILE;     // FILE* for this device current fan speed in RPM, unless fanSpeedFILE reads it
+  bool fanSpeedIsRPM;   // fanSpeedFILE reads the fan speed in RPM
+  int fanHwmonFD;       // The hwmon directory, to choose the fan sensor again; -1 once chosen
   FILE *tempSensorFILE;    // FILE* for the hwmon edge temperature, fallback of the GPU_TEMP ioctl
   FILE *hotspotTempFILE;   // FILE* for the hwmon hotspot ("junction") temperature
   FILE *memTempFILE;       // FILE* for the hwmon device memory temperature
@@ -267,6 +270,10 @@ static void gpuinfo_amdgpu_shutdown(void) {
     struct gpu_info_amdgpu *gpu_info = &gpu_infos[i];
     if (gpu_info->fanSpeedFILE)
       fclose(gpu_info->fanSpeedFILE);
+    if (gpu_info->fanRPMFILE)
+      fclose(gpu_info->fanRPMFILE);
+    if (gpu_info->fanHwmonFD >= 0)
+      close(gpu_info->fanHwmonFD);
     if (gpu_info->tempSensorFILE)
       fclose(gpu_info->tempSensorFILE);
     if (gpu_info->hotspotTempFILE)
@@ -358,6 +365,72 @@ static void authenticate_drm(int fd) {
   fprintf(stderr, "Failed to authenticate to DRM; XCB authentication unimplemented\n");
 }
 
+// Reads an unsigned value from a sysfs file, 0 or the negated errno
+static int readUnsignedAt(int dirFD, const char *name, unsigned *value) {
+  int fd = openat(dirFD, name, O_RDONLY);
+  if (fd < 0)
+    return -errno;
+  char buf[32];
+  ssize_t nread = read(fd, buf, sizeof(buf) - 1);
+  int err = nread < 0 ? -errno : 0;
+  close(fd);
+  if (err)
+    return err;
+  buf[nread] = '\0';
+  return sscanf(buf, "%u", value) == 1 ? 0 : -EINVAL;
+}
+
+// Since Linux 6.13, the driver refuses to read the fan while the GPU is runtime suspended (EPERM) or resets (EBUSY):
+// earlier kernels wake the GPU to read it
+static bool isTemporaryReadError(int err) { return err == -EPERM || err == -EBUSY || err == -EAGAIN; }
+
+// Chooses the source of the fan percentage: the speed the fan spins at, its RPM over the maximum one, when the driver
+// reports it, else the PWM duty cycle the fan is driven with. Also opens the file of the RPM, which the interface
+// shows when the percentage is unknown. pwm1_enable and fan1_enable give the fan control mode, not whether these are
+// reported: the driver hides the attributes it cannot report. Returns false when a source could not be read for now,
+// to choose again later rather than settle on the duty cycle.
+static bool chooseFanSensor(struct gpu_info_amdgpu *gpu_info, int hwmonFD) {
+  static const struct {
+    const char *speed, *max;
+  } fanSensors[] = {{"fan1_input", "fan1_max"}, {"pwm1", "pwm1_max"}};
+  bool chosen = true;
+  for (size_t i = 0; i < sizeof(fanSensors) / sizeof(*fanSensors) && !gpu_info->fanSpeedFILE; ++i) {
+    unsigned maxSpeedVal, speed;
+    int err = readUnsignedAt(hwmonFD, fanSensors[i].max, &maxSpeedVal);
+    if (!err && maxSpeedVal == 0)
+      continue;
+    if (!err)
+      err = readUnsignedAt(hwmonFD, fanSensors[i].speed, &speed);
+    if (isTemporaryReadError(err)) {
+      chosen = false;
+      break;
+    }
+    if (err)
+      continue;
+    int fanSpeedFD = openat(hwmonFD, fanSensors[i].speed, O_RDONLY);
+    gpu_info->fanSpeedFILE = fanSpeedFD >= 0 ? fdopen(fanSpeedFD, "r") : NULL;
+    if (!gpu_info->fanSpeedFILE) {
+      if (fanSpeedFD >= 0)
+        close(fanSpeedFD);
+      continue;
+    }
+    gpu_info->maxFanValue = maxSpeedVal;
+    gpu_info->fanSpeedIsRPM = !strcmp(fanSensors[i].speed, "fan1_input");
+  }
+  if (gpu_info->fanSpeedIsRPM && gpu_info->fanRPMFILE) {
+    fclose(gpu_info->fanRPMFILE); // Read once, through fanSpeedFILE
+    gpu_info->fanRPMFILE = NULL;
+  } else if (!gpu_info->fanSpeedIsRPM && !gpu_info->fanRPMFILE) {
+    int fanRPMFD = openat(hwmonFD, "fan1_input", O_RDONLY);
+    if (fanRPMFD >= 0) {
+      gpu_info->fanRPMFILE = fdopen(fanRPMFD, "r");
+      if (!gpu_info->fanRPMFILE)
+        close(fanRPMFD);
+    }
+  }
+  return chosen;
+}
+
 static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   // Open the device sys folder to gather information not available through the DRM driver
   char devicePath[22 + PDEV_LEN];
@@ -365,6 +438,7 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   nvtop_device_new_from_syspath(&gpu_info->amdgpuDevice, devicePath);
   assert(gpu_info->amdgpuDevice != NULL);
 
+  gpu_info->fanHwmonFD = -1;
   gpu_info->hwmonDevice = nvtop_device_get_hwmon(gpu_info->amdgpuDevice);
   if (gpu_info->hwmonDevice) {
     // Open the device hwmon folder (Fan speed are available there)
@@ -372,36 +446,12 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
     nvtop_device_get_syspath(gpu_info->hwmonDevice, &hwmonPath);
     int hwmonFD = open(hwmonPath, O_RDONLY);
 
-    // Look for which fan to use (PWM or RPM)
     gpu_info->fanSpeedFILE = NULL;
-    unsigned pwmIsEnabled;
-    int NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, "pwm1_enable", "%u", &pwmIsEnabled);
-    bool usePWMSensor = NreadPatterns == 1 && pwmIsEnabled > 0;
-
-    bool useRPMSensor = false;
-    if (!usePWMSensor) {
-      unsigned rpmIsEnabled;
-      NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, "fan1_enable", "%u", &rpmIsEnabled);
-      useRPMSensor = NreadPatterns && rpmIsEnabled > 0;
-    }
-    // Either RPM or PWM or neither
-    assert((useRPMSensor ^ usePWMSensor) || (!useRPMSensor && !usePWMSensor));
-    if (usePWMSensor || useRPMSensor) {
-      char *maxFanSpeedFile = usePWMSensor ? "pwm1_max" : "fan1_max";
-      char *fanSensorFile = usePWMSensor ? "pwm1" : "fan1_input";
-      unsigned maxSpeedVal;
-      NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, maxFanSpeedFile, "%u", &maxSpeedVal);
-      if (NreadPatterns == 1) {
-        gpu_info->maxFanValue = maxSpeedVal;
-        // Open the fan file for dynamic info gathering
-        int fanSpeedFD = openat(hwmonFD, fanSensorFile, O_RDONLY);
-        if (fanSpeedFD >= 0) {
-          gpu_info->fanSpeedFILE = fdopen(fanSpeedFD, "r");
-          if (!gpu_info->fanSpeedFILE)
-            close(fanSpeedFD);
-        }
-      }
-    }
+    gpu_info->fanRPMFILE = NULL;
+    gpu_info->fanSpeedIsRPM = false;
+    gpu_info->fanHwmonFD = -1;
+    if (!chooseFanSensor(gpu_info, hwmonFD))
+      gpu_info->fanHwmonFD = dup(hwmonFD);
     // Open the power cap file for dynamic info gathering
     gpu_info->powerCap = NULL;
     int powerCapFD = openat(hwmonFD, "power1_cap", O_RDONLY);
@@ -1070,11 +1120,22 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, mem_temp, out32 / 1000);
 
   // Fan speed
+  if (gpu_info->fanHwmonFD >= 0 && chooseFanSensor(gpu_info, gpu_info->fanHwmonFD)) {
+    close(gpu_info->fanHwmonFD);
+    gpu_info->fanHwmonFD = -1;
+  }
   unsigned currentFanSpeed;
   int patternsMatched = rewindAndReadPattern(gpu_info->fanSpeedFILE, "%u", &currentFanSpeed);
   if (patternsMatched == 1) {
-    SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, currentFanSpeed * 100 / gpu_info->maxFanValue);
+    // The maximum RPM of the fan table is not always the top speed of the fan
+    unsigned fanSpeed = currentFanSpeed * 100 / gpu_info->maxFanValue;
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, fanSpeed > 100 ? 100 : fanSpeed);
+    if (gpu_info->fanSpeedIsRPM)
+      SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, currentFanSpeed);
   }
+  unsigned fanRPM;
+  if (rewindAndReadPattern(gpu_info->fanRPMFILE, "%u", &fanRPM) == 1)
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fanRPM);
 
   // Device power usage
   if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
