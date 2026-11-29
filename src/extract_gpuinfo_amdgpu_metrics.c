@@ -96,14 +96,25 @@ static bool gpu_metrics_v1_9_pcie_link(const unsigned char *metrics, size_t size
   return valid_link(attribute_instance(&width, 0), speed_value, link);
 }
 
-// Checks the header of a table, and returns the size it gives, 0 if the table cannot be decoded
+// Checks the header of a table, and returns the size it gives, 0 if the table cannot be decoded. Formats 2 and 3 are
+// those of the APUs.
 static size_t metrics_table_size(const void *metrics, size_t size, struct amdgpu_metrics_table_header *header) {
   if (size < sizeof(*header))
     return 0;
   memcpy(header, metrics, sizeof(*header));
-  if (header->format_revision != 1 || header->structure_size > size)
+  if (header->format_revision < 1 || header->format_revision > 3 || header->structure_size > size)
     return 0;
   return header->structure_size;
+}
+
+static bool is_apu_v2_1(const struct amdgpu_metrics_table_header *header, size_t size) {
+  return header->format_revision == 2 && header->content_revision >= 1 && header->content_revision <= 4 &&
+         size >= sizeof(struct amdgpu_gpu_metrics_v2_1_head);
+}
+
+static bool is_apu_v3_0(const struct amdgpu_metrics_table_header *header, size_t size) {
+  return header->format_revision == 3 && header->content_revision == 0 &&
+         size >= sizeof(struct amdgpu_gpu_metrics_v3_0_head);
 }
 
 // The firmware reads the link from the link controller of the GPU, so this is the link between the card and its
@@ -112,7 +123,7 @@ static size_t metrics_table_size(const void *metrics, size_t size, struct amdgpu
 bool amdgpu_gpu_metrics_pcie_link(const void *metrics, size_t size, nvtop_pcie_link *link) {
   struct amdgpu_metrics_table_header header;
   size = metrics_table_size(metrics, size, &header);
-  if (!size)
+  if (!size || header.format_revision != 1) // The APU tables have no PCIe link
     return false;
   if (header.content_revision >= 9)
     return gpu_metrics_v1_9_pcie_link(metrics, size, link);
@@ -169,6 +180,56 @@ static void add_engine_activities(struct amdgpu_metrics_engine_activity *activit
   }
 }
 
+// The video engines of the dGPU tables
+static bool dgpu_video_activity(const struct amdgpu_metrics_table_header *header, const unsigned char *table,
+                                size_t size, struct amdgpu_metrics_engine_activity *activity, unsigned *sum) {
+  switch (header->content_revision) {
+  case 1:
+  case 2:
+  case 3: {
+    struct amdgpu_gpu_metrics_v1_1_head head;
+    if (size < sizeof(head))
+      return false;
+    memcpy(&head, table, sizeof(head));
+    add_engine_activity(activity, sum, head.average_activities[2]);
+    break;
+  }
+  case 5: {
+    struct amdgpu_gpu_metrics_v1_5_head head;
+    if (size < sizeof(head))
+      return false;
+    memcpy(&head, table, sizeof(head));
+    for (unsigned i = 0; i < sizeof(head.vcn_activity) / sizeof(*head.vcn_activity); ++i)
+      add_engine_activity(activity, sum, head.vcn_activity[i]);
+    break;
+  }
+  case 7:
+  case 8: {
+    // The partitions are only laid out as in a 64-bit kernel table, which is larger than in a 32-bit one
+    bool v1_7 = header->content_revision == 7;
+    if (size < (v1_7 ? AMDGPU_METRICS_V1_7_SIZE : AMDGPU_METRICS_V1_8_SIZE))
+      return false;
+    size_t stride = v1_7 ? AMDGPU_METRICS_V1_7_XCP_STRIDE : AMDGPU_METRICS_V1_8_XCP_STRIDE;
+    size_t vcn_busy = v1_7 ? AMDGPU_METRICS_V1_7_XCP_VCN_BUSY : AMDGPU_METRICS_V1_8_XCP_VCN_BUSY;
+    for (unsigned xcp = 0; xcp < AMDGPU_METRICS_XCP_COUNT; ++xcp)
+      add_engine_activities(activity, sum, table + AMDGPU_METRICS_V1_7_XCP_STATS + xcp * stride + vcn_busy,
+                            AMDGPU_METRICS_XCP_VCN_COUNT);
+    break;
+  }
+  default:
+    if (header->content_revision < 9)
+      return false;
+    struct metrics_attribute vcn_busy;
+    if (!v1_9_find_attribute(table, size, AMDGPU_METRICS_ATTR_ID_VCN_BUSY, &vcn_busy) ||
+        vcn_busy.unit != AMDGPU_METRICS_UNIT_PERCENT)
+      return false;
+    for (unsigned i = 0; i < vcn_busy.instances; ++i)
+      add_engine_activity(activity, sum, attribute_instance(&vcn_busy, i));
+    break;
+  }
+  return true;
+}
+
 bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
                                        struct amdgpu_metrics_engine_activity *activity) {
   struct amdgpu_metrics_table_header header;
@@ -179,49 +240,20 @@ bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
   unsigned sum = 0;
   activity->busiest = 0;
   activity->engines = 0;
-  switch (header.content_revision) {
-  case 1:
-  case 2:
-  case 3: {
-    struct amdgpu_gpu_metrics_v1_1_head head;
-    if (size < sizeof(head))
+  if (header.format_revision != 1) {
+    // The APUs report a single value for the whole video block. It is only decoded from v2.1, in hundredths of a
+    // percent as its firmware headers say and as the driver of Phoenix divides it for its own sensor: Phoenix is the
+    // only APU of v2.x with a shared encode and decode meter, which is all this value is used for. v2.2 to v2.4 are not
+    // needed, and Van Gogh reports them in percent with its newer firmware. The unit of v3.0 depends on the driver and
+    // the kernel version, so it is not decoded either: vcn_busy_percent reports it there.
+    if (!is_apu_v2_1(&header, size) || header.content_revision != 1)
       return false;
+    struct amdgpu_gpu_metrics_v2_1_head head;
     memcpy(&head, metrics, sizeof(head));
-    add_engine_activity(activity, &sum, head.average_activities[2]);
-    break;
-  }
-  case 5: {
-    struct amdgpu_gpu_metrics_v1_5_head head;
-    if (size < sizeof(head))
-      return false;
-    memcpy(&head, metrics, sizeof(head));
-    for (unsigned i = 0; i < sizeof(head.vcn_activity) / sizeof(*head.vcn_activity); ++i)
-      add_engine_activity(activity, &sum, head.vcn_activity[i]);
-    break;
-  }
-  case 7:
-  case 8: {
-    // The partitions are only laid out as in a 64-bit kernel table, which is larger than in a 32-bit one
-    bool v1_7 = header.content_revision == 7;
-    if (size < (v1_7 ? AMDGPU_METRICS_V1_7_SIZE : AMDGPU_METRICS_V1_8_SIZE))
-      return false;
-    size_t stride = v1_7 ? AMDGPU_METRICS_V1_7_XCP_STRIDE : AMDGPU_METRICS_V1_8_XCP_STRIDE;
-    size_t vcn_busy = v1_7 ? AMDGPU_METRICS_V1_7_XCP_VCN_BUSY : AMDGPU_METRICS_V1_8_XCP_VCN_BUSY;
-    for (unsigned xcp = 0; xcp < AMDGPU_METRICS_XCP_COUNT; ++xcp)
-      add_engine_activities(activity, &sum, table + AMDGPU_METRICS_V1_7_XCP_STATS + xcp * stride + vcn_busy,
-                            AMDGPU_METRICS_XCP_VCN_COUNT);
-    break;
-  }
-  default:
-    if (header.content_revision < 9)
-      return false;
-    struct metrics_attribute vcn_busy;
-    if (!v1_9_find_attribute(table, size, AMDGPU_METRICS_ATTR_ID_VCN_BUSY, &vcn_busy) ||
-        vcn_busy.unit != AMDGPU_METRICS_UNIT_PERCENT)
-      return false;
-    for (unsigned i = 0; i < vcn_busy.instances; ++i)
-      add_engine_activity(activity, &sum, attribute_instance(&vcn_busy, i));
-    break;
+    if (head.average_mm_activity <= 10000)
+      add_engine_activity(activity, &sum, (head.average_mm_activity + 50) / 100);
+  } else if (!dgpu_video_activity(&header, table, size, activity, &sum)) {
+    return false;
   }
   if (!activity->engines)
     return false;
@@ -232,7 +264,7 @@ bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
 bool amdgpu_gpu_metrics_pcie_bandwidth(const void *metrics, size_t size, uint64_t *gigabytes_per_second) {
   struct amdgpu_metrics_table_header header;
   size = metrics_table_size(metrics, size, &header);
-  if (!size)
+  if (!size || header.format_revision != 1)
     return false;
   const unsigned char *table = metrics;
   uint64_t bandwidth;

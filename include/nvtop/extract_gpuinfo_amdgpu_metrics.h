@@ -21,11 +21,15 @@
 //   v1.7, v1.8   fixed, sharing their start           yes            MI300 on Linux 6.13 to 6.15 (v1.7) and 6.16 to
 //                                                                    6.18 (v1.8)
 //   v1.9 and on  stream of attributes                 yes            MI300 since Linux 6.19
-//   v2.x, v3.0   fixed, without a PCIe link           no             APUs
+//   v2.0         fixed, without a PCIe link           no             no driver found
+//   v2.1 - v2.4  fixed, sharing their start, without  no             Renoir, Van Gogh, Rembrandt, Mendocino, Phoenix
+//                a PCIe link
+//   v3.0         fixed, without a PCIe link           no             Strix Point, Krackan, Strix Halo and later
 //
-// The utilization of the video engines is decoded from v1.1 to v1.3, as a single value for the whole video block, and
-// per engine from v1.5, v1.7, v1.8 and v1.9 on. The PCIe bandwidth, not split by direction, is decoded from v1.5,
-// v1.7, v1.8 and v1.9 on.
+// The utilization of the video engines is decoded from v1.1 to v1.3 and v2.1, as a single value for the whole video
+// block, and per engine from v1.5, v1.7, v1.8 and v1.9 on. That of v3.0 is not: its unit depends on the driver
+// and the kernel version. The PCIe bandwidth, not split by direction,
+// is decoded from v1.5, v1.7, v1.8 and v1.9 on.
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
 // The layouts are those of a 64-bit kernel, where 64-bit fields are 8-byte aligned, whatever nvtop is built for. Only
@@ -130,6 +134,61 @@ struct amdgpu_gpu_metrics_v1_7_head {
 #define AMDGPU_METRICS_V1_8_XCP_VCN_BUSY 112
 #define AMDGPU_METRICS_XCP_COUNT 8
 #define AMDGPU_METRICS_XCP_VCN_COUNT 4
+
+// v2.1 to v2.4, up to the current clocks
+struct amdgpu_gpu_metrics_v2_1_head {
+  struct amdgpu_metrics_table_header common_header;
+  uint16_t temperature_gfx;
+  uint16_t temperature_soc;
+  uint16_t temperature_core[8];
+  uint16_t temperature_l3[2];
+  uint16_t average_gfx_activity;
+  uint16_t average_mm_activity; // UVD or VCN, in hundredths of a percent
+  AMDGPU_METRICS_U64 system_clock_counter;
+  uint16_t average_powers[12];
+  uint16_t average_clocks[6];
+  uint16_t current_gfxclk;
+  uint16_t current_socclk;
+  uint16_t current_uclk;
+  uint16_t current_fclk;
+  uint16_t current_vclk;
+  uint16_t current_dclk;
+};
+
+// v3.0, up to the average clocks
+struct amdgpu_gpu_metrics_v3_0_head {
+  struct amdgpu_metrics_table_header common_header;
+  uint16_t temperature_gfx;
+  uint16_t temperature_soc;
+  uint16_t temperature_core[16];
+  uint16_t temperature_skin;
+  uint16_t average_gfx_activity;
+  uint16_t average_vcn_activity;    // In a unit that depends on the driver and the kernel version
+  uint16_t average_ipu_activity[8]; // Per NPU column, in %
+  uint16_t average_core_c0_activity[16];
+  uint16_t average_dram_reads; // MB/s
+  uint16_t average_dram_writes;
+  uint16_t average_ipu_reads;
+  uint16_t average_ipu_writes;
+  AMDGPU_METRICS_U64 system_clock_counter;
+  uint32_t average_socket_power; // mW
+  uint16_t average_ipu_power;
+  uint32_t average_apu_power;
+  uint32_t average_gfx_power;
+  uint32_t average_dgpu_power;
+  uint32_t average_all_core_power;
+  uint16_t average_core_power[16];
+  uint16_t average_sys_power;
+  uint16_t stapm_power_limit;
+  uint16_t current_stapm_power_limit;
+  uint16_t average_gfxclk_frequency; // MHz
+  uint16_t average_socclk_frequency;
+  uint16_t average_vpeclk_frequency;
+  uint16_t average_ipuclk_frequency;
+  uint16_t average_fclk_frequency;
+  uint16_t average_vclk_frequency;
+  uint16_t average_uclk_frequency;
+};
 
 // From v1.9, the table is a packed stream of attributes after the header and a 32-bit attribute count. Each one is
 // a 64-bit encoding of its unit, type, ID and instance count, followed by the values of its instances.

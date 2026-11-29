@@ -42,6 +42,12 @@
 #define V1_7_XCP_VCN_BUSY 96 // 4 engines in each partition
 #define V1_8_XCP_VCN_BUSY 112
 #define V1_7_X86_32_SIZE 2192 // The table of a 32-bit x86 kernel, laid out differently
+// The APU tables (formats 2 and 3)
+#define V2_1_SIZE 120
+#define V2_4_SIZE 168
+#define V2_1_MM_ACTIVITY 30 // v2.2 to v2.4 as well
+#define V3_0_SIZE 264
+#define V3_0_VCN_ACTIVITY 44
 // The instantaneous PCIe bandwidth, in GB/s
 #define V1_5_PCIE_BANDWIDTH_INST 136
 #define V1_7_PCIE_BANDWIDTH_INST 96 // v1.8 as well
@@ -450,6 +456,59 @@ static bool metrics_pcie_bandwidth_v1_9(void) {
   return true;
 }
 
+static size_t apu_table(unsigned char *table, uint16_t size, uint8_t format_revision, uint8_t content_revision) {
+  memset(table, 0xff, size);
+  struct amdgpu_metrics_table_header header = {size, format_revision, content_revision};
+  memcpy(table, &header, sizeof(header));
+  return size;
+}
+
+/* Phoenix reports v2.1, with a single value for the whole video block, in hundredths of a percent */
+static bool metrics_video_apu(void) {
+  unsigned char table[512];
+  struct amdgpu_metrics_engine_activity activity;
+  const struct {
+    uint16_t size;
+    uint8_t format, content;
+    size_t offset;
+  } tables[] = {{V2_1_SIZE, 2, 1, V2_1_MM_ACTIVITY}};
+  for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
+    size_t size = apu_table(table, tables[i].size, tables[i].format, tables[i].content);
+    CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity)); // Not reported
+    put_u16(table, tables[i].offset, 6449);
+    CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity));
+    CHECK(activity.average == 64 && activity.busiest == 64 && activity.engines == 1);
+    put_u16(table, tables[i].offset, 50); // 0.5%
+    CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity) && activity.average == 1);
+    put_u16(table, tables[i].offset, 10000);
+    CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity) && activity.average == 100);
+    put_u16(table, tables[i].offset, 10001);
+    CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity));
+    // The APU tables have no PCIe link or bandwidth
+    nvtop_pcie_link link;
+    uint64_t bandwidth;
+    CHECK(!amdgpu_gpu_metrics_pcie_link(table, size, &link));
+    CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth));
+  }
+  // v2.2 to v2.4, which are not needed, v2.0, laid out differently, and unknown formats
+  for (uint8_t content = 2; content <= 4; ++content) {
+    apu_table(table, V2_4_SIZE, 2, content);
+    put_u16(table, V2_1_MM_ACTIVITY, 6400);
+    CHECK(!amdgpu_gpu_metrics_video_activity(table, V2_4_SIZE, &activity));
+  }
+  apu_table(table, V2_1_SIZE, 2, 0);
+  put_u16(table, V2_1_MM_ACTIVITY, 6400);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V2_1_SIZE, &activity));
+  apu_table(table, V3_0_SIZE, 4, 0);
+  put_u16(table, V3_0_VCN_ACTIVITY, 6400);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V3_0_SIZE, &activity));
+  // v3.0, whose unit depends on the driver and the kernel version
+  apu_table(table, V3_0_SIZE, 3, 0);
+  put_u16(table, V3_0_VCN_ACTIVITY, 6400);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V3_0_SIZE, &activity));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -470,6 +529,7 @@ int main(int argc, char **argv) {
       {"metrics_video_v1_5", metrics_video_v1_5},
       {"metrics_video_v1_7_v1_8", metrics_video_v1_7_v1_8},
       {"metrics_video_v1_9", metrics_video_v1_9},
+      {"metrics_video_apu", metrics_video_apu},
       {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
       {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };
