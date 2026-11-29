@@ -1126,6 +1126,14 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     }
   }
 
+  // The power sensor of an APU measures the whole socket, the CPU included: the firmware of some reports the power of
+  // the graphics block alone. A refresh whose table cannot be read keeps the socket power, as a value is better than
+  // none. There is no power cap of the graphics block alone: the socket one is only shown with the socket power.
+  unsigned gfx_power;
+  bool gfx_power_shown = amdgpu_gpu_metrics_gfx_power(gpu_metrics, gpu_metrics_size, &gfx_power);
+  if (gfx_power_shown)
+    SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, gfx_power);
+
   // The SoC, fabric and video clocks; those of the second video engine and of the video processing engine say less
   // about how the GPU performs
   static const struct {
@@ -1189,7 +1197,7 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     }
   }
 
-  if (havePowerCap) {
+  if (havePowerCap && !gfx_power_shown) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw_max, powerCap / 1000);
   }
 }

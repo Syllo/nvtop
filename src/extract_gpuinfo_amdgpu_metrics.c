@@ -421,3 +421,17 @@ bool amdgpu_gpu_metrics_clocks(const void *metrics, size_t size, unsigned clocks
       return true;
   return false;
 }
+
+bool amdgpu_gpu_metrics_gfx_power(const void *metrics, size_t size, unsigned *milliwatts) {
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size || !is_apu_v3_0(&header, size))
+    return false;
+  struct amdgpu_gpu_metrics_v3_0_head head;
+  memcpy(&head, metrics, sizeof(head));
+  // All ones when the firmware does not report it; an APU graphics block draws far less than 1 kW
+  if (head.average_gfx_power > 1000000)
+    return false;
+  *milliwatts = head.average_gfx_power;
+  return true;
+}

@@ -56,8 +56,9 @@
 #define V2_1_MM_ACTIVITY 30 // v2.2 to v2.4 as well
 #define V3_0_SIZE 264
 #define V3_0_VCN_ACTIVITY 44
-#define V2_1_SOCCLK 78  // Then the memory, fabric, VCLK and DCLK clocks
-#define V3_0_SOCCLK 176 // Then VPECLK, the NPU clock, fabric and VCLK
+#define V2_1_SOCCLK 78     // Then the memory, fabric, VCLK and DCLK clocks
+#define V3_0_SOCCLK 176    // Then VPECLK, the NPU clock, fabric and VCLK
+#define V3_0_GFX_POWER 124 // In mW, 4 bytes
 // The kernel's attribute IDs and unit of the v1.9 current clocks
 enum { ATTR_ID_CURRENT_SOCCLK = 34, ATTR_ID_CURRENT_VCLK0 = 35, ATTR_ID_CURRENT_DCLK0 = 36, UNIT_CLOCK_1 = 1 };
 // The instantaneous PCIe bandwidth, in GB/s
@@ -618,6 +619,24 @@ static bool metrics_clocks_apu(void) {
   return true;
 }
 
+static void put_u32(unsigned char *table, size_t offset, uint32_t value) {
+  memcpy(table + offset, &value, sizeof(value));
+}
+
+/* Strix Point reports the power of its graphics block; older APUs only that of a rail shared with the CPU cores */
+static bool metrics_gfx_power(void) {
+  unsigned char table[512];
+  unsigned milliwatts;
+  size_t size = apu_table(table, V3_0_SIZE, 3, 0);
+  CHECK(!amdgpu_gpu_metrics_gfx_power(table, size, &milliwatts)); // Not reported
+  put_u32(table, V3_0_GFX_POWER, 7500);
+  CHECK(amdgpu_gpu_metrics_gfx_power(table, size, &milliwatts) && milliwatts == 7500);
+  CHECK(!amdgpu_gpu_metrics_gfx_power(table, size - 1, &milliwatts)); // Truncated
+  CHECK(!amdgpu_gpu_metrics_gfx_power(table, apu_table(table, V2_4_SIZE, 2, 4), &milliwatts));
+  CHECK(!amdgpu_gpu_metrics_gfx_power(table, metrics_v1_3(table, 16, 160), &milliwatts));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -642,6 +661,7 @@ int main(int argc, char **argv) {
       {"metrics_clocks_dgpu", metrics_clocks_dgpu},
       {"metrics_clocks_mi300", metrics_clocks_mi300},
       {"metrics_clocks_apu", metrics_clocks_apu},
+      {"metrics_gfx_power", metrics_gfx_power},
       {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
       {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };
