@@ -577,7 +577,7 @@ static int readAttributeFromDevice(nvtop_device *dev, const char *sysAttr, const
 static bool amdgpuReadFirmwarePcieLink(struct gpu_info_amdgpu *gpu_info, nvtop_pcie_link *link) {
   if (gpu_info->gpuMetricsFD < 0)
     return false;
-  unsigned char metrics[256];
+  unsigned char metrics[4096]; // The kernel bounds the table to a page; v1.8 takes 3872 bytes
   ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, sizeof(metrics), 0);
   return nread > 0 && amdgpu_gpu_metrics_pcie_link(metrics, nread, link);
 }

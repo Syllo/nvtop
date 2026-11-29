@@ -16,6 +16,10 @@
 //   v1.0         fixed, 8-bit PCIe link fields        yes            Vega 12, Vega 20
 //   v1.1 - v1.3  fixed, each extending the previous   yes            Navi 1x, RDNA 2 to 4, MI100, MI200, and MI300
 //                                                                    on Linux 6.6
+//   v1.4, v1.6   fixed                                no             no driver found
+//   v1.5         fixed                                yes            MI300 on Linux 6.7 to 6.12
+//   v1.7, v1.8   fixed, sharing their start           yes            MI300 on Linux 6.13 to 6.15 (v1.7) and 6.16 to
+//                                                                    6.18 (v1.8)
 //   v2.x, v3.0   fixed, without a PCIe link           no             APUs
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
@@ -72,6 +76,37 @@ struct amdgpu_gpu_metrics_v1_1_head {
   uint16_t current_clocks[7];
   uint32_t throttle_status;
   uint16_t current_fan_speed;
+  uint16_t pcie_link_width;
+  uint16_t pcie_link_speed; // in 0.1 GT/s
+};
+
+// v1.5
+struct amdgpu_gpu_metrics_v1_5_head {
+  struct amdgpu_metrics_table_header common_header;
+  uint16_t temperatures[3];
+  uint16_t curr_socket_power;
+  uint16_t average_activities[2];
+  uint16_t vcn_activity[4];
+  uint16_t jpeg_activity[32];
+  AMDGPU_METRICS_U64 energy_accumulator;
+  AMDGPU_METRICS_U64 system_clock_counter;
+  uint32_t throttle_status;
+  uint32_t gfxclk_lock_status;
+  uint16_t pcie_link_width;
+  uint16_t pcie_link_speed; // in 0.1 GT/s
+};
+
+// v1.7 and v1.8, which share their start
+struct amdgpu_gpu_metrics_v1_7_head {
+  struct amdgpu_metrics_table_header common_header;
+  uint16_t temperatures[3];
+  uint16_t curr_socket_power;
+  uint16_t average_activities[2];
+  AMDGPU_METRICS_U64 mem_max_bandwidth;
+  AMDGPU_METRICS_U64 energy_accumulator;
+  AMDGPU_METRICS_U64 system_clock_counter;
+  uint32_t residencies[6];
+  uint32_t gfxclk_lock_status;
   uint16_t pcie_link_width;
   uint16_t pcie_link_speed; // in 0.1 GT/s
 };

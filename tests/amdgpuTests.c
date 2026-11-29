@@ -26,6 +26,13 @@
 #define V1_3_SIZE 120
 #define V1_3_WIDTH 74
 #define V1_3_SPEED 76
+#define V1_5_SIZE 360
+#define V1_5_WIDTH 112
+#define V1_5_SPEED 114
+#define V1_7_SIZE 2208
+#define V1_8_SIZE 3872
+#define V1_7_WIDTH 68 // v1.8 as well
+#define V1_7_SPEED 70
 
 static size_t metrics_table(unsigned char *table, uint16_t size, uint8_t content_revision) {
   memset(table, 0xff, size); // The kernel fills the fields the firmware does not report with all ones
@@ -46,6 +53,39 @@ static size_t metrics_v1_3(unsigned char *table, uint16_t width, uint16_t speed)
   memcpy(table + V1_3_WIDTH, &width, sizeof(width));
   memcpy(table + V1_3_SPEED, &speed, sizeof(speed));
   return size;
+}
+
+static size_t metrics_v1_5_to_v1_8_table(unsigned char *table, uint8_t content_revision, uint16_t width,
+                                         uint16_t speed) {
+  size_t width_offset, speed_offset, size;
+  if (content_revision == 5) {
+    size = metrics_table(table, V1_5_SIZE, 5);
+    width_offset = V1_5_WIDTH;
+    speed_offset = V1_5_SPEED;
+  } else {
+    size = metrics_table(table, content_revision == 7 ? V1_7_SIZE : V1_8_SIZE, content_revision);
+    width_offset = V1_7_WIDTH;
+    speed_offset = V1_7_SPEED;
+  }
+  memcpy(table + width_offset, &width, sizeof(width));
+  memcpy(table + speed_offset, &speed, sizeof(speed));
+  return size;
+}
+
+/* The v1.5, v1.7 and v1.8 tables, behind a Gen5 x16 link */
+static bool metrics_v1_5_to_v1_8(void) {
+  static unsigned char table[4096];
+  nvtop_pcie_link link;
+  const uint8_t revisions[] = {5, 7, 8};
+  for (size_t i = 0; i < sizeof(revisions); ++i) {
+    size_t size = metrics_v1_5_to_v1_8_table(table, revisions[i], 16, 320);
+    CHECK(amdgpu_gpu_metrics_pcie_link(table, size, &link));
+    CHECK(link.width == 16 && link.speed == 32);
+    CHECK(!amdgpu_gpu_metrics_pcie_link(table, size - 1, &link));
+    // SR-IOV virtual functions without the link in the firmware metrics
+    CHECK(!amdgpu_gpu_metrics_pcie_link(table, metrics_v1_5_to_v1_8_table(table, revisions[i], 0xffff, 0xffff), &link));
+  }
+  return true;
 }
 
 /* A Radeon RX 7900 XTX passed through to a virtual machine, behind a Gen3 x16 host link. */
@@ -113,8 +153,10 @@ static bool metrics_other_tables(void) {
   unsigned char table[256];
   nvtop_pcie_link link;
   size_t size = metrics_v1_3(table, 16, 160);
-  // v1.4 and later lay the table out differently, v2.x are APU tables without a PCIe link
+  // v1.4 and v1.6 lay the table out differently, v2.x are APU tables without a PCIe link
   table[offsetof(struct amdgpu_metrics_table_header, content_revision)] = 4;
+  CHECK(!amdgpu_gpu_metrics_pcie_link(table, size, &link));
+  table[offsetof(struct amdgpu_metrics_table_header, content_revision)] = 6;
   CHECK(!amdgpu_gpu_metrics_pcie_link(table, size, &link));
   table[offsetof(struct amdgpu_metrics_table_header, content_revision)] = 3;
   table[offsetof(struct amdgpu_metrics_table_header, format_revision)] = 2;
@@ -147,6 +189,7 @@ int main(int argc, char **argv) {
       {"metrics_unreported", metrics_unreported},
       {"metrics_other_tables", metrics_other_tables},
       {"metrics_truncated", metrics_truncated},
+      {"metrics_v1_5_to_v1_8", metrics_v1_5_to_v1_8},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))
