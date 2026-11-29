@@ -36,16 +36,25 @@ static uint64_t attribute_value(const unsigned char *value, unsigned type) {
   }
 }
 
-static bool gpu_metrics_v1_9_pcie_link(const unsigned char *metrics, size_t size, nvtop_pcie_link *link) {
+static size_t attribute_type_size(unsigned type) { return (size_t)1 << (type / 2); }
+
+// A v1.9 attribute: its encoding and its values
+struct metrics_attribute {
+  unsigned unit, type, instances;
+  const unsigned char *values;
+};
+
+// Finds the first attribute `id` with values in a v1.9 stream. Fails if it is missing, or if the stream is malformed
+// before it.
+static bool v1_9_find_attribute(const unsigned char *metrics, size_t size, unsigned id,
+                                struct metrics_attribute *attribute) {
   int32_t attr_count;
   size_t offset = sizeof(struct amdgpu_metrics_table_header);
   if (size < offset + sizeof(attr_count))
     return false;
   memcpy(&attr_count, metrics + offset, sizeof(attr_count));
   offset += sizeof(attr_count);
-  bool have_width = false, have_speed = false;
-  uint64_t width = 0, speed = 0;
-  for (int32_t i = 0; i < attr_count && !(have_width && have_speed); ++i) {
+  for (int32_t i = 0; i < attr_count; ++i) {
     uint64_t encoding;
     if (size - offset < sizeof(encoding))
       return false;
@@ -54,27 +63,47 @@ static bool gpu_metrics_v1_9_pcie_link(const unsigned char *metrics, size_t size
     unsigned type = AMDGPU_METRICS_ATTR_TYPE(encoding);
     if (type >= AMDGPU_METRICS_TYPE_MAX)
       return false;
-    size_t type_size = (size_t)1 << (type / 2);
-    size_t values_size = type_size * AMDGPU_METRICS_ATTR_INSTANCES(encoding);
+    unsigned instances = AMDGPU_METRICS_ATTR_INSTANCES(encoding);
+    size_t values_size = attribute_type_size(type) * instances;
     if (size - offset < values_size)
       return false;
-    if (values_size > 0) {
-      unsigned unit = AMDGPU_METRICS_ATTR_UNIT(encoding);
-      uint64_t value = attribute_value(metrics + offset, type);
-      switch (AMDGPU_METRICS_ATTR_ID(encoding)) {
-      case AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH:
-        have_width = unit == AMDGPU_METRICS_UNIT_NONE;
-        width = value;
-        break;
-      case AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED:
-        have_speed = unit == AMDGPU_METRICS_UNIT_SPEED_2 || unit == AMDGPU_METRICS_UNIT_SPEED_1;
-        speed = unit == AMDGPU_METRICS_UNIT_SPEED_1 && value < UINT64_MAX / 10 ? value * 10 : value;
-        break;
-      }
+    if (instances > 0 && AMDGPU_METRICS_ATTR_ID(encoding) == id) {
+      attribute->unit = AMDGPU_METRICS_ATTR_UNIT(encoding);
+      attribute->type = type;
+      attribute->instances = instances;
+      attribute->values = metrics + offset;
+      return true;
     }
     offset += values_size;
   }
-  return have_width && have_speed && valid_link(width, speed, link);
+  return false;
+}
+
+static uint64_t attribute_instance(const struct metrics_attribute *attribute, unsigned instance) {
+  return attribute_value(attribute->values + instance * attribute_type_size(attribute->type), attribute->type);
+}
+
+static bool gpu_metrics_v1_9_pcie_link(const unsigned char *metrics, size_t size, nvtop_pcie_link *link) {
+  struct metrics_attribute width, speed;
+  if (!v1_9_find_attribute(metrics, size, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH, &width) ||
+      width.unit != AMDGPU_METRICS_UNIT_NONE ||
+      !v1_9_find_attribute(metrics, size, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED, &speed) ||
+      (speed.unit != AMDGPU_METRICS_UNIT_SPEED_2 && speed.unit != AMDGPU_METRICS_UNIT_SPEED_1))
+    return false;
+  uint64_t speed_value = attribute_instance(&speed, 0);
+  if (speed.unit == AMDGPU_METRICS_UNIT_SPEED_1)
+    speed_value = speed_value < UINT64_MAX / 10 ? speed_value * 10 : speed_value;
+  return valid_link(attribute_instance(&width, 0), speed_value, link);
+}
+
+// Checks the header of a table, and returns the size it gives, 0 if the table cannot be decoded
+static size_t metrics_table_size(const void *metrics, size_t size, struct amdgpu_metrics_table_header *header) {
+  if (size < sizeof(*header))
+    return 0;
+  memcpy(header, metrics, sizeof(*header));
+  if (header->format_revision != 1 || header->structure_size > size)
+    return 0;
+  return header->structure_size;
 }
 
 // The firmware reads the link from the link controller of the GPU, so this is the link between the card and its
@@ -82,12 +111,9 @@ static bool gpu_metrics_v1_9_pcie_link(const unsigned char *metrics, size_t size
 // and some kernels stored the PCIe generation instead of the speed: only exact link values are accepted.
 bool amdgpu_gpu_metrics_pcie_link(const void *metrics, size_t size, nvtop_pcie_link *link) {
   struct amdgpu_metrics_table_header header;
-  if (size < sizeof(header))
+  size = metrics_table_size(metrics, size, &header);
+  if (!size)
     return false;
-  memcpy(&header, metrics, sizeof(header));
-  if (header.format_revision != 1 || header.structure_size > size)
-    return false;
-  size = header.structure_size;
   if (header.content_revision >= 9)
     return gpu_metrics_v1_9_pcie_link(metrics, size, link);
   unsigned width, speed;
@@ -124,4 +150,81 @@ bool amdgpu_gpu_metrics_pcie_link(const void *metrics, size_t size, nvtop_pcie_l
   }
 #undef READ_LINK
   return valid_link(width, speed, link);
+}
+
+static void add_engine_activity(struct amdgpu_metrics_engine_activity *activity, unsigned *sum, uint64_t value) {
+  if (value > 100) // All ones for the engines the firmware does not report
+    return;
+  *sum += value;
+  activity->busiest = value > activity->busiest ? value : activity->busiest;
+  activity->engines++;
+}
+
+static void add_engine_activities(struct amdgpu_metrics_engine_activity *activity, unsigned *sum,
+                                  const unsigned char *values, unsigned count) {
+  for (unsigned i = 0; i < count; ++i) {
+    uint16_t value;
+    memcpy(&value, values + i * sizeof(value), sizeof(value));
+    add_engine_activity(activity, sum, value);
+  }
+}
+
+bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
+                                       struct amdgpu_metrics_engine_activity *activity) {
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size)
+    return false;
+  const unsigned char *table = metrics;
+  unsigned sum = 0;
+  activity->busiest = 0;
+  activity->engines = 0;
+  switch (header.content_revision) {
+  case 1:
+  case 2:
+  case 3: {
+    struct amdgpu_gpu_metrics_v1_1_head head;
+    if (size < sizeof(head))
+      return false;
+    memcpy(&head, metrics, sizeof(head));
+    add_engine_activity(activity, &sum, head.average_activities[2]);
+    break;
+  }
+  case 5: {
+    struct amdgpu_gpu_metrics_v1_5_head head;
+    if (size < sizeof(head))
+      return false;
+    memcpy(&head, metrics, sizeof(head));
+    for (unsigned i = 0; i < sizeof(head.vcn_activity) / sizeof(*head.vcn_activity); ++i)
+      add_engine_activity(activity, &sum, head.vcn_activity[i]);
+    break;
+  }
+  case 7:
+  case 8: {
+    // The partitions are only laid out as in a 64-bit kernel table, which is larger than in a 32-bit one
+    bool v1_7 = header.content_revision == 7;
+    if (size < (v1_7 ? AMDGPU_METRICS_V1_7_SIZE : AMDGPU_METRICS_V1_8_SIZE))
+      return false;
+    size_t stride = v1_7 ? AMDGPU_METRICS_V1_7_XCP_STRIDE : AMDGPU_METRICS_V1_8_XCP_STRIDE;
+    size_t vcn_busy = v1_7 ? AMDGPU_METRICS_V1_7_XCP_VCN_BUSY : AMDGPU_METRICS_V1_8_XCP_VCN_BUSY;
+    for (unsigned xcp = 0; xcp < AMDGPU_METRICS_XCP_COUNT; ++xcp)
+      add_engine_activities(activity, &sum, table + AMDGPU_METRICS_V1_7_XCP_STATS + xcp * stride + vcn_busy,
+                            AMDGPU_METRICS_XCP_VCN_COUNT);
+    break;
+  }
+  default:
+    if (header.content_revision < 9)
+      return false;
+    struct metrics_attribute vcn_busy;
+    if (!v1_9_find_attribute(table, size, AMDGPU_METRICS_ATTR_ID_VCN_BUSY, &vcn_busy) ||
+        vcn_busy.unit != AMDGPU_METRICS_UNIT_PERCENT)
+      return false;
+    for (unsigned i = 0; i < vcn_busy.instances; ++i)
+      add_engine_activity(activity, &sum, attribute_instance(&vcn_busy, i));
+    break;
+  }
+  if (!activity->engines)
+    return false;
+  activity->average = (sum + activity->engines / 2) / activity->engines;
+  return true;
 }

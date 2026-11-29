@@ -135,6 +135,7 @@ struct gpu_info_amdgpu {
   unsigned memTempSensor;  // N of the hwmon tempN_* "mem" sensor, 0 if there is none
   FILE *PCIeBW;         // FILE* for this device PCIe bandwidth over one second
   int gpuMetricsFD;     // The power management firmware metrics, -1 if unavailable
+  FILE *vcnBusyFILE;    // The video engine utilization, in %
   FILE *powerCap;       // FILE* for this device power cap
   FILE *powerCapDefault;
 
@@ -276,6 +277,8 @@ static void gpuinfo_amdgpu_shutdown(void) {
       fclose(gpu_info->PCIeBW);
     if (gpu_info->gpuMetricsFD >= 0)
       close(gpu_info->gpuMetricsFD);
+    if (gpu_info->vcnBusyFILE)
+      fclose(gpu_info->vcnBusyFILE);
     if (gpu_info->powerCap)
       fclose(gpu_info->powerCap);
     if (gpu_info->powerCapDefault)
@@ -442,6 +445,13 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
       close(pcieBWFD);
   }
   gpu_info->gpuMetricsFD = openat(sysfsFD, "gpu_metrics", O_RDONLY);
+  gpu_info->vcnBusyFILE = NULL;
+  int vcnBusyFD = openat(sysfsFD, "vcn_busy_percent", O_RDONLY);
+  if (vcnBusyFD >= 0) {
+    gpu_info->vcnBusyFILE = fdopen(vcnBusyFD, "r");
+    if (!gpu_info->vcnBusyFILE)
+      close(vcnBusyFD);
+  }
 
   close(sysfsFD);
 }
@@ -574,12 +584,16 @@ static int readAttributeFromDevice(nvtop_device *dev, const char *sysAttr, const
   return nread;
 }
 
-static bool amdgpuReadFirmwarePcieLink(struct gpu_info_amdgpu *gpu_info, nvtop_pcie_link *link) {
+// The kernel bounds the table to a page; v1.8 takes 3872 bytes
+#define AMDGPU_GPU_METRICS_MAX_SIZE 4096
+
+// Reads the gpu_metrics table, returns its size, 0 if it is unavailable
+static size_t amdgpuReadGpuMetrics(struct gpu_info_amdgpu *gpu_info,
+                                   unsigned char metrics[AMDGPU_GPU_METRICS_MAX_SIZE]) {
   if (gpu_info->gpuMetricsFD < 0)
-    return false;
-  unsigned char metrics[4096]; // The kernel bounds the table to a page; v1.8 takes 3872 bytes
-  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, sizeof(metrics), 0);
-  return nread > 0 && amdgpu_gpu_metrics_pcie_link(metrics, nread, link);
+    return 0;
+  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, AMDGPU_GPU_METRICS_MAX_SIZE, 0);
+  return nread > 0 ? (size_t)nread : 0;
 }
 
 // Returns the N of the hwmon tempN_* sensor labelled `label`, or 0 if there is none.
@@ -1069,11 +1083,14 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, out32 * 1000);
   }
 
+  unsigned char gpu_metrics[AMDGPU_GPU_METRICS_MAX_SIZE];
+  size_t gpu_metrics_size = amdgpuReadGpuMetrics(gpu_info, gpu_metrics);
+
   // The PCI tree of a virtual machine does not contain the link of the card to the host, only emulated ports, but the
   // firmware reports it: it bounds the link as well.
   nvtop_pcie_link curr_link_characteristics, firmware_link;
   bool link_valid = nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics) >= 0;
-  if (amdgpuReadFirmwarePcieLink(gpu_info, &firmware_link)) {
+  if (amdgpu_gpu_metrics_pcie_link(gpu_metrics, gpu_metrics_size, &firmware_link)) {
     if (!link_valid || firmware_link.speed < curr_link_characteristics.speed)
       curr_link_characteristics.speed = firmware_link.speed;
     if (!link_valid || firmware_link.width < curr_link_characteristics.width)
@@ -1084,6 +1101,29 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_width, curr_link_characteristics.width);
     unsigned pcieGen = nvtop_pcie_gen_from_link_speed(curr_link_characteristics.speed);
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_gen, pcieGen);
+  }
+
+  // The video engine usage of the whole device, which also counts the processes nvtop cannot see, replaces the
+  // estimate from the processes. It is only used for the shared encode and decode meter, as the firmware does not tell
+  // encoding from decoding: both rates get it, and the meter shows the decoder one. The driver reports it in
+  // vcn_busy_percent, converting the value of the firmware: for some APUs since Linux 6.10, and for RDNA 3, RDNA 4 and
+  // the other APUs since 6.15. Otherwise, as on MI300, read gpu_metrics, which some tables only fill for the whole
+  // video block, RDNA 3 and 4 with their busier engine.
+  if (gpu_info->base.static_info.encode_decode_shared) {
+    unsigned vcn_busy;
+    struct amdgpu_metrics_engine_activity video_activity;
+    if (gpu_info->vcnBusyFILE && rewindAndReadPattern(gpu_info->vcnBusyFILE, "%u", &vcn_busy) == 1 && vcn_busy <= 100) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, vcn_busy);
+      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, vcn_busy);
+    } else if (amdgpu_gpu_metrics_video_activity(gpu_metrics, gpu_metrics_size, &video_activity)) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, video_activity.average);
+      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, video_activity.average);
+      // The average hides a single saturated engine, as a stream runs on one engine
+      if (video_activity.engines > 1) {
+        SET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate, video_activity.busiest);
+        SET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate, video_activity.busiest);
+      }
+    }
   }
 
   // PCIe bandwidth

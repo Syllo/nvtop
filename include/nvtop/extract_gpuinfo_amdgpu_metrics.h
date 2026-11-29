@@ -23,6 +23,9 @@
 //   v1.9 and on  stream of attributes                 yes            MI300 since Linux 6.19
 //   v2.x, v3.0   fixed, without a PCIe link           no             APUs
 //
+// The utilization of the video engines is decoded from v1.1 to v1.3, as a single value for the whole video block, and
+// per engine from v1.5, v1.7, v1.8 and v1.9 on.
+//
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
 // The layouts are those of a 64-bit kernel, where 64-bit fields are 8-byte aligned, whatever nvtop is built for. Only
 // v1.0 differs on a 32-bit x86 kernel, which aligns them to 4 bytes.
@@ -112,6 +115,17 @@ struct amdgpu_gpu_metrics_v1_7_head {
   uint16_t pcie_link_speed; // in 0.1 GT/s
 };
 
+// The per-partition statistics of v1.7 and v1.8, at the end of their tables, as laid out in a 64-bit kernel
+#define AMDGPU_METRICS_V1_7_SIZE 2208
+#define AMDGPU_METRICS_V1_8_SIZE 3872
+#define AMDGPU_METRICS_V1_7_XCP_STATS 344 // v1.8 as well
+#define AMDGPU_METRICS_V1_7_XCP_STRIDE 232
+#define AMDGPU_METRICS_V1_8_XCP_STRIDE 440
+#define AMDGPU_METRICS_V1_7_XCP_VCN_BUSY 96 // In each partition
+#define AMDGPU_METRICS_V1_8_XCP_VCN_BUSY 112
+#define AMDGPU_METRICS_XCP_COUNT 8
+#define AMDGPU_METRICS_XCP_VCN_COUNT 4
+
 // From v1.9, the table is a packed stream of attributes after the header and a 32-bit attribute count. Each one is
 // a 64-bit encoding of its unit, type, ID and instance count, followed by the values of its instances.
 #define AMDGPU_METRICS_ATTR_UNIT(encoding) (((encoding) >> 24) & 0xff)
@@ -125,6 +139,7 @@ struct amdgpu_gpu_metrics_v1_7_head {
 enum {
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH = 16,
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED = 17,
+  AMDGPU_METRICS_ATTR_ID_VCN_BUSY = 42,
 };
 enum {
   AMDGPU_METRICS_TYPE_U8,
@@ -141,10 +156,23 @@ enum {
   AMDGPU_METRICS_UNIT_NONE = 0,
   AMDGPU_METRICS_UNIT_SPEED_1 = 6, // GT/s
   AMDGPU_METRICS_UNIT_SPEED_2 = 7, // 0.1 GT/s
+  AMDGPU_METRICS_UNIT_PERCENT = 10,
 };
 
 // Decodes the current PCIe link from the gpu_metrics table of the amdgpu driver, the speed in the GT/s units of
 // the sysfs link attributes.
 bool amdgpu_gpu_metrics_pcie_link(const void *metrics, size_t size, nvtop_pcie_link *link);
+
+// The utilization of the video engines (VCN) of the whole device, in %. Engines the firmware does not report are left
+// out; v1.1 to v1.3 report a single value for the whole video block.
+struct amdgpu_metrics_engine_activity {
+  unsigned average;
+  unsigned busiest;
+  unsigned engines;
+};
+
+// Decodes the utilization of the video engines from the gpu_metrics table
+bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
+                                       struct amdgpu_metrics_engine_activity *activity);
 
 #endif // NVTOP_EXTRACT_GPUINFO_AMDGPU_METRICS_H__

@@ -33,6 +33,17 @@
 #define V1_8_SIZE 3872
 #define V1_7_WIDTH 68 // v1.8 as well
 #define V1_7_SPEED 70
+// The video engine utilization fields, in %
+#define V1_3_MM_ACTIVITY 20  // The whole video block, v1.1 and v1.2 as well
+#define V1_5_VCN_ACTIVITY 16 // 4 engines
+#define V1_7_XCP_STATS 344   // 8 partitions, v1.8 as well
+#define V1_7_XCP_STRIDE 232
+#define V1_8_XCP_STRIDE 440
+#define V1_7_XCP_VCN_BUSY 96 // 4 engines in each partition
+#define V1_8_XCP_VCN_BUSY 112
+#define V1_7_X86_32_SIZE 2192 // The table of a 32-bit x86 kernel, laid out differently
+// The kernel's attribute ID and unit of the v1.9 video engine utilization
+enum { ATTR_ID_VCN_BUSY = 42, UNIT_PERCENT = 10 };
 
 static size_t metrics_table(unsigned char *table, uint16_t size, uint8_t content_revision) {
   memset(table, 0xff, size); // The kernel fills the fields the firmware does not report with all ones
@@ -210,6 +221,16 @@ static void stream_attr(struct metrics_stream *stream, unsigned unit, unsigned t
   stream->attr_count++;
 }
 
+static void stream_u16_array(struct metrics_stream *stream, unsigned unit, unsigned id, const uint16_t *values,
+                             unsigned count) {
+  uint64_t encoding = AMDGPU_METRICS_ENCODE_ATTR(unit, AMDGPU_METRICS_TYPE_U16, id, count);
+  memcpy(stream->table + stream->size, &encoding, sizeof(encoding));
+  stream->size += sizeof(encoding);
+  memcpy(stream->table + stream->size, values, count * sizeof(*values));
+  stream->size += count * sizeof(*values);
+  stream->attr_count++;
+}
+
 static size_t stream_end(struct metrics_stream *stream) {
   struct amdgpu_metrics_table_header header = {stream->size, 1, 9};
   memcpy(stream->table, &header, sizeof(header));
@@ -291,6 +312,85 @@ static bool metrics_v1_9_malformed(void) {
   return true;
 }
 
+static void put_u16(unsigned char *table, size_t offset, uint16_t value) {
+  memcpy(table + offset, &value, sizeof(value));
+}
+
+/* An RX 7900 XTX reports the busier of its two video engines, for the whole video block */
+static bool metrics_video_v1_3(void) {
+  unsigned char table[256];
+  struct amdgpu_metrics_engine_activity activity;
+  size_t size = metrics_table(table, V1_3_SIZE, 3);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity)); // Not reported
+  put_u16(table, V1_3_MM_ACTIVITY, 37);
+  CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity));
+  CHECK(activity.average == 37 && activity.busiest == 37 && activity.engines == 1);
+  put_u16(table, V1_3_MM_ACTIVITY, 101);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity));
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V1_3_MM_ACTIVITY + 1, &activity)); // Truncated
+  // v1.0 has no video engine utilization that nvtop uses
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, metrics_v1_0(table, 16, 160), &activity));
+  return true;
+}
+
+/* Per engine tables, with the engines the firmware does not report left at all ones */
+static bool metrics_video_v1_5(void) {
+  unsigned char table[512];
+  struct amdgpu_metrics_engine_activity activity;
+  size_t size = metrics_table(table, V1_5_SIZE, 5);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity)); // No engine reported
+  put_u16(table, V1_5_VCN_ACTIVITY, 10);
+  put_u16(table, V1_5_VCN_ACTIVITY + 2, 91);
+  CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity));
+  CHECK(activity.average == 51 && activity.busiest == 91 && activity.engines == 2);
+  // A table cut before the PCIe link, past the engines
+  metrics_table(table, V1_5_WIDTH, 5);
+  put_u16(table, V1_5_VCN_ACTIVITY, 10);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V1_5_WIDTH, &activity));
+  return true;
+}
+
+static bool metrics_video_v1_7_v1_8(void) {
+  static unsigned char table[4096];
+  struct amdgpu_metrics_engine_activity activity;
+  const struct {
+    uint8_t revision;
+    uint16_t size;
+    size_t stride, vcn_busy;
+  } tables[] = {{7, V1_7_SIZE, V1_7_XCP_STRIDE, V1_7_XCP_VCN_BUSY}, {8, V1_8_SIZE, V1_8_XCP_STRIDE, V1_8_XCP_VCN_BUSY}};
+  for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
+    size_t size = metrics_table(table, tables[i].size, tables[i].revision);
+    CHECK(!amdgpu_gpu_metrics_video_activity(table, size, &activity));
+    // The first engine of the first partition, and the last one of the last partition
+    put_u16(table, V1_7_XCP_STATS + tables[i].vcn_busy, 20);
+    put_u16(table, V1_7_XCP_STATS + 7 * tables[i].stride + tables[i].vcn_busy + 3 * sizeof(uint16_t), 60);
+    CHECK(amdgpu_gpu_metrics_video_activity(table, size, &activity));
+    CHECK(activity.average == 40 && activity.busiest == 60 && activity.engines == 2);
+  }
+  // A 32-bit kernel lays out the partitions differently
+  metrics_table(table, V1_7_X86_32_SIZE, 7);
+  put_u16(table, V1_7_XCP_STATS + V1_7_XCP_VCN_BUSY, 20);
+  CHECK(!amdgpu_gpu_metrics_video_activity(table, V1_7_X86_32_SIZE, &activity));
+  return true;
+}
+
+static bool metrics_video_v1_9(void) {
+  struct metrics_stream stream;
+  struct amdgpu_metrics_engine_activity activity;
+  const uint16_t vcn_busy[] = {100, 0, 0xffff, 0xffff};
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_u16_array(&stream, UNIT_PERCENT, ATTR_ID_VCN_BUSY, vcn_busy, 4);
+  CHECK(amdgpu_gpu_metrics_video_activity(stream.table, stream_end(&stream), &activity));
+  CHECK(activity.average == 50 && activity.busiest == 100 && activity.engines == 2);
+  // In another unit, or missing
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_u16_array(&stream, UNIT_TEMP_1, ATTR_ID_VCN_BUSY, vcn_busy, 4);
+  CHECK(!amdgpu_gpu_metrics_video_activity(stream.table, stream_end(&stream), &activity));
+  CHECK(!amdgpu_gpu_metrics_video_activity(stream.table, typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320),
+                                           &activity));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -307,6 +407,10 @@ int main(int argc, char **argv) {
       {"metrics_v1_9_stream", metrics_v1_9_stream},
       {"metrics_v1_9_unreported", metrics_v1_9_unreported},
       {"metrics_v1_9_malformed", metrics_v1_9_malformed},
+      {"metrics_video_v1_3", metrics_video_v1_3},
+      {"metrics_video_v1_5", metrics_video_v1_5},
+      {"metrics_video_v1_7_v1_8", metrics_video_v1_7_v1_8},
+      {"metrics_video_v1_9", metrics_video_v1_9},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))
