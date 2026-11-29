@@ -834,6 +834,15 @@ static void print_data_at_scale(WINDOW *win, unsigned long long value) {
 // (identical scale logic, bounds check extended to prefix_off < 6 for TiB/s).
 // Takes unsigned long long to avoid 32-bit truncation on high-throughput hardware.
 
+// A power in watts, from milliwatts: with a tenth below 10 W, where whole watts say little (e.g. an NPU drawing 1.4 W),
+// else in whole watts, truncated
+static void format_power(char *buff, size_t size, unsigned milliwatts) {
+  if (milliwatts < 10000)
+    snprintf(buff, size, "%u.%u", milliwatts / 1000, milliwatts % 1000 / 100);
+  else
+    snprintf(buff, size, "%u", milliwatts / 1000);
+}
+
 static inline void werase_and_wnoutrefresh(WINDOW *w) {
   werase(w);
   wnoutrefresh(w);
@@ -1284,16 +1293,18 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
 
     // POWER
     werase(dev->power_info);
+    char power[16], power_max[16];
+    format_power(power, sizeof(power), device->dynamic_info.power_draw);
+    format_power(power_max, sizeof(power_max), device->dynamic_info.power_draw_max);
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
         GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3u / %3u W", device->dynamic_info.power_draw / 1000,
-                device->dynamic_info.power_draw_max / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW %3s / %3s W", power, power_max);
     else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
              !GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3u W", device->dynamic_info.power_draw / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW %3s W", power);
     else if (!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
              GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW N/A / %3u W", device->dynamic_info.power_draw_max / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW N/A / %3s W", power_max);
     else
       mvwprintw(dev->power_info, 0, 0, "POW N/A W");
     mvwchgat(dev->power_info, 0, 0, 3, 0, cyan_color, NULL);
@@ -3198,15 +3209,15 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
     else
       printf("%s\"fan_rpm\": null,\n", indent_level_four);
 
-    // Power draw, truncated to whole watts
+    // Power draw, in milliwatts as the backends report it
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw))
-      printf("%s\"%s\": \"%uW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw / 1000);
+      printf("%s\"%s\": \"%umW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw);
     else
       printf("%s\"%s\": null,\n", indent_level_four, power_field);
 
     // Maximum power draw
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      printf("%s\"power_draw_max\": \"%uW\",\n", indent_level_four, device->dynamic_info.power_draw_max / 1000);
+      printf("%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
       printf("%s\"power_draw_max\": null,\n", indent_level_four);
 
