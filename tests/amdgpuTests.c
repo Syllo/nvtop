@@ -42,8 +42,11 @@
 #define V1_7_XCP_VCN_BUSY 96 // 4 engines in each partition
 #define V1_8_XCP_VCN_BUSY 112
 #define V1_7_X86_32_SIZE 2192 // The table of a 32-bit x86 kernel, laid out differently
-// The kernel's attribute ID and unit of the v1.9 video engine utilization
-enum { ATTR_ID_VCN_BUSY = 42, UNIT_PERCENT = 10 };
+// The instantaneous PCIe bandwidth, in GB/s
+#define V1_5_PCIE_BANDWIDTH_INST 136
+#define V1_7_PCIE_BANDWIDTH_INST 96 // v1.8 as well
+// The kernel's attribute IDs and units of the v1.9 video engine utilization and PCIe bandwidth
+enum { ATTR_ID_PCIE_BANDWIDTH_INST = 23, ATTR_ID_VCN_BUSY = 42, UNIT_BW_1 = 8, UNIT_PERCENT = 10 };
 
 static size_t metrics_table(unsigned char *table, uint16_t size, uint8_t content_revision) {
   memset(table, 0xff, size); // The kernel fills the fields the firmware does not report with all ones
@@ -391,6 +394,62 @@ static bool metrics_video_v1_9(void) {
   return true;
 }
 
+static void put_u64(unsigned char *table, size_t offset, uint64_t value) {
+  memcpy(table + offset, &value, sizeof(value));
+}
+
+static bool metrics_pcie_bandwidth_fixed(void) {
+  static unsigned char table[4096];
+  uint64_t bandwidth;
+  const struct {
+    uint8_t revision;
+    uint16_t size;
+    size_t offset;
+  } tables[] = {{5, V1_5_SIZE, V1_5_PCIE_BANDWIDTH_INST},
+                {7, V1_7_SIZE, V1_7_PCIE_BANDWIDTH_INST},
+                {8, V1_8_SIZE, V1_7_PCIE_BANDWIDTH_INST}};
+  for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
+    size_t size = metrics_table(table, tables[i].size, tables[i].revision);
+    CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth)); // Not reported
+    put_u64(table, tables[i].offset, 12);
+    CHECK(amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth));
+    CHECK(bandwidth == 12);
+    put_u64(table, tables[i].offset, 0);
+    CHECK(amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth) && bandwidth == 0);
+  }
+  // Beyond what a PCIe link carries
+  size_t size = metrics_table(table, V1_5_SIZE, 5);
+  put_u64(table, V1_5_PCIE_BANDWIDTH_INST, 1024);
+  CHECK(amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth) && bandwidth == 1024);
+  put_u64(table, V1_5_PCIE_BANDWIDTH_INST, 1025);
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, size, &bandwidth));
+  // A table cut in the bandwidth
+  metrics_table(table, V1_5_PCIE_BANDWIDTH_INST + 4, 5);
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, V1_5_PCIE_BANDWIDTH_INST + 4, &bandwidth));
+  // A 32-bit kernel lays out v1.7 differently, and the dGPU tables do not have it
+  metrics_table(table, V1_7_X86_32_SIZE, 7);
+  put_u64(table, V1_7_PCIE_BANDWIDTH_INST, 12);
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, V1_7_X86_32_SIZE, &bandwidth));
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(table, metrics_v1_3(table, 16, 160), &bandwidth));
+  return true;
+}
+
+static bool metrics_pcie_bandwidth_v1_9(void) {
+  struct metrics_stream stream;
+  uint64_t bandwidth;
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_attr(&stream, UNIT_BW_1, AMDGPU_METRICS_TYPE_U64, ATTR_ID_PCIE_BANDWIDTH_INST, 1, 40);
+  CHECK(amdgpu_gpu_metrics_pcie_bandwidth(stream.table, stream_end(&stream), &bandwidth));
+  CHECK(bandwidth == 40);
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_attr(&stream, UNIT_BW_1, AMDGPU_METRICS_TYPE_U64, ATTR_ID_PCIE_BANDWIDTH_INST, 1, UINT64_MAX);
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(stream.table, stream_end(&stream), &bandwidth)); // Not reported
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_attr(&stream, UNIT_PERCENT, AMDGPU_METRICS_TYPE_U64, ATTR_ID_PCIE_BANDWIDTH_INST, 1, 40);
+  CHECK(!amdgpu_gpu_metrics_pcie_bandwidth(stream.table, stream_end(&stream), &bandwidth)); // Another unit
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -411,6 +470,8 @@ int main(int argc, char **argv) {
       {"metrics_video_v1_5", metrics_video_v1_5},
       {"metrics_video_v1_7_v1_8", metrics_video_v1_7_v1_8},
       {"metrics_video_v1_9", metrics_video_v1_9},
+      {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
+      {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))

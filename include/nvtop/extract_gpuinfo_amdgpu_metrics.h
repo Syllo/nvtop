@@ -24,7 +24,8 @@
 //   v2.x, v3.0   fixed, without a PCIe link           no             APUs
 //
 // The utilization of the video engines is decoded from v1.1 to v1.3, as a single value for the whole video block, and
-// per engine from v1.5, v1.7, v1.8 and v1.9 on.
+// per engine from v1.5, v1.7, v1.8 and v1.9 on. The PCIe bandwidth, not split by direction, is decoded from v1.5,
+// v1.7, v1.8 and v1.9 on.
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
 // The layouts are those of a 64-bit kernel, where 64-bit fields are 8-byte aligned, whatever nvtop is built for. Only
@@ -115,6 +116,10 @@ struct amdgpu_gpu_metrics_v1_7_head {
   uint16_t pcie_link_speed; // in 0.1 GT/s
 };
 
+// The instantaneous PCIe bandwidth, in GB/s, past the leading fields
+#define AMDGPU_METRICS_V1_5_PCIE_BANDWIDTH_INST 136
+#define AMDGPU_METRICS_V1_7_PCIE_BANDWIDTH_INST 96 // v1.8 as well, as laid out in a 64-bit kernel
+
 // The per-partition statistics of v1.7 and v1.8, at the end of their tables, as laid out in a 64-bit kernel
 #define AMDGPU_METRICS_V1_7_SIZE 2208
 #define AMDGPU_METRICS_V1_8_SIZE 3872
@@ -139,6 +144,7 @@ struct amdgpu_gpu_metrics_v1_7_head {
 enum {
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH = 16,
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED = 17,
+  AMDGPU_METRICS_ATTR_ID_PCIE_BANDWIDTH_INST = 23,
   AMDGPU_METRICS_ATTR_ID_VCN_BUSY = 42,
 };
 enum {
@@ -156,6 +162,7 @@ enum {
   AMDGPU_METRICS_UNIT_NONE = 0,
   AMDGPU_METRICS_UNIT_SPEED_1 = 6, // GT/s
   AMDGPU_METRICS_UNIT_SPEED_2 = 7, // 0.1 GT/s
+  AMDGPU_METRICS_UNIT_BW_1 = 8,    // GB/s
   AMDGPU_METRICS_UNIT_PERCENT = 10,
 };
 
@@ -174,5 +181,9 @@ struct amdgpu_metrics_engine_activity {
 // Decodes the utilization of the video engines from the gpu_metrics table
 bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
                                        struct amdgpu_metrics_engine_activity *activity);
+
+// Decodes the instantaneous PCIe bandwidth of the device from the gpu_metrics table, in whole GB/s, as the driver
+// rounds it. It is a single value: neither the driver nor the firmware headers say whether it sums both directions.
+bool amdgpu_gpu_metrics_pcie_bandwidth(const void *metrics, size_t size, uint64_t *gigabytes_per_second);
 
 #endif // NVTOP_EXTRACT_GPUINFO_AMDGPU_METRICS_H__

@@ -1144,6 +1144,12 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
       SET_GPUINFO_DYNAMIC(dynamic_info, pcie_rx, received);
       SET_GPUINFO_DYNAMIC(dynamic_info, pcie_tx, transmitted);
     }
+  } else {
+    // Without pcie_bw, as on MI300 since Linux 6.9, the firmware reports a single PCIe bandwidth, in whole GB/s. Light
+    // traffic reads 0, but a coarse value is better than none.
+    uint64_t firmware_bandwidth;
+    if (amdgpu_gpu_metrics_pcie_bandwidth(gpu_metrics, gpu_metrics_size, &firmware_bandwidth))
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_throughput, firmware_bandwidth * 1000000000 / 1024); // In KiB/s
   }
 
   unsigned powerCap = 0;

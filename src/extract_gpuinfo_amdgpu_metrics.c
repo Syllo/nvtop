@@ -228,3 +228,40 @@ bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
   activity->average = (sum + activity->engines / 2) / activity->engines;
   return true;
 }
+
+bool amdgpu_gpu_metrics_pcie_bandwidth(const void *metrics, size_t size, uint64_t *gigabytes_per_second) {
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size)
+    return false;
+  const unsigned char *table = metrics;
+  uint64_t bandwidth;
+  switch (header.content_revision) {
+  case 5:
+    if (size < AMDGPU_METRICS_V1_5_PCIE_BANDWIDTH_INST + sizeof(bandwidth))
+      return false;
+    memcpy(&bandwidth, table + AMDGPU_METRICS_V1_5_PCIE_BANDWIDTH_INST, sizeof(bandwidth));
+    break;
+  case 7:
+  case 8:
+    // Only laid out as in a 64-bit kernel table, which is larger than in a 32-bit one
+    if (size < (header.content_revision == 7 ? AMDGPU_METRICS_V1_7_SIZE : AMDGPU_METRICS_V1_8_SIZE))
+      return false;
+    memcpy(&bandwidth, table + AMDGPU_METRICS_V1_7_PCIE_BANDWIDTH_INST, sizeof(bandwidth));
+    break;
+  default: {
+    struct metrics_attribute attribute;
+    if (header.content_revision < 9 ||
+        !v1_9_find_attribute(table, size, AMDGPU_METRICS_ATTR_ID_PCIE_BANDWIDTH_INST, &attribute) ||
+        attribute.unit != AMDGPU_METRICS_UNIT_BW_1)
+      return false;
+    bandwidth = attribute_instance(&attribute, 0);
+    break;
+  }
+  }
+  // All ones when the firmware does not report it; far above what a PCIe 6 x16 link carries is not a bandwidth either
+  if (bandwidth > 1024)
+    return false;
+  *gigabytes_per_second = bandwidth;
+  return true;
+}
