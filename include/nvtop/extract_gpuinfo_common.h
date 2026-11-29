@@ -142,6 +142,7 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_power_draw_valid,
   gpuinfo_power_draw_max_valid,
   gpuinfo_effective_load_rate_valid,
+  gpuinfo_gpu_util_busiest_engine_rate_valid,
   gpuinfo_multi_instance_mode_valid,
   gpuinfo_ecc_corrected_valid,
   gpuinfo_ecc_uncorrected_valid,
@@ -170,6 +171,9 @@ struct gpuinfo_dynamic_info {
   unsigned int hvx_util_rate;         // Qualcomm NPU HVX utilization rate in %
   unsigned int hmx_util_rate;         // Qualcomm NPU HMX utilization rate in %
   unsigned int effective_load_rate;   // Effective load rate in %
+  // Busiest engine behind gpu_util_rate when it averages several engines, in %. Only set by backends that measure
+  // each engine.
+  unsigned int gpu_util_busiest_engine_rate;
   unsigned int encoder_rate;          // Encoder utilization rate in %
   unsigned int decoder_rate;          // Decoder utilization rate in %
   // Busiest engine behind encoder_rate and decoder_rate when these average
