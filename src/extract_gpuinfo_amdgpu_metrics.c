@@ -451,3 +451,27 @@ bool amdgpu_gpu_metrics_dram_throughput(const void *metrics, size_t size, unsign
   *writes = head.average_dram_writes;
   return true;
 }
+
+bool amdgpu_gpu_metrics_npu(const void *metrics, size_t size, struct amdgpu_metrics_npu *npu) {
+  memset(npu, 0, sizeof(*npu));
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size || !is_apu_v3_0(&header, size))
+    return false;
+  struct amdgpu_gpu_metrics_v3_0_head head;
+  memcpy(&head, metrics, sizeof(head));
+  unsigned sum = 0;
+  for (unsigned i = 0; i < sizeof(head.average_ipu_activity) / sizeof(*head.average_ipu_activity); ++i)
+    add_engine_activity(&npu->activity, &sum, head.average_ipu_activity[i]);
+  if (npu->activity.engines) {
+    npu->activity.average = (sum + npu->activity.engines / 2) / npu->activity.engines;
+    npu->activity_valid = true;
+  }
+  if (head.average_ipu_power != 0xffff) { // Not reported
+    npu->power = head.average_ipu_power;
+    npu->power_valid = true;
+  }
+  npu->clock = clock_mhz(head.average_ipuclk_frequency);
+  npu->clock_valid = npu->clock > 0;
+  return npu->activity_valid || npu->power_valid || npu->clock_valid;
+}

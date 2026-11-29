@@ -78,7 +78,9 @@ static int remove_entry(const char *path, const struct stat *st, int flag, struc
 
 static bool write_file(const char *dir, const char *name, const char *content) {
   char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/%s", dir, name);
+  int length = snprintf(path, sizeof(path), "%s/%s", dir, name);
+  if (length < 0 || (size_t)length >= sizeof(path))
+    return false;
   FILE *file = fopen(path, "w");
   if (!file)
     return false;
@@ -263,6 +265,10 @@ static bool device_discovery(void) {
   CHECK(write_file(dev_root, "accel0", ""));
   CHECK(write_file(dev_root, "accel2", ""));
   amd_npu_dev_root = dev_root;
+  /* Without the gpu_metrics table of an APU */
+  static char amdgpu_root[PATH_MAX];
+  snprintf(amdgpu_root, sizeof(amdgpu_root), "%s/amdgpu", root);
+  amd_npu_amdgpu_root = amdgpu_root;
 
   LIST_HEAD(devices);
   unsigned count = 0;
@@ -316,6 +322,220 @@ static bool device_discovery(void) {
   return true;
 }
 
+static bool write_binary(const char *dir, const char *name, const void *content, size_t size) {
+  char path[PATH_MAX];
+  int length = snprintf(path, sizeof(path), "%s/%s", dir, name);
+  if (length < 0 || (size_t)length >= sizeof(path))
+    return false;
+  FILE *file = fopen(path, "wb");
+  if (!file)
+    return false;
+  bool written = fwrite(content, 1, size, file) == size;
+  return fclose(file) == 0 && written;
+}
+
+/* A gpu_metrics table as the kernel lays it out, all ones for the fields the firmware does not report */
+static bool add_gpu_metrics(const char *amdgpu_root, const char *pci, uint16_t size, uint8_t format_revision,
+                            uint8_t content_revision, const unsigned char *fields, size_t fields_offset,
+                            size_t fields_size) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/%s", amdgpu_root, pci);
+  if (mkdir(path, 0755))
+    return false;
+  unsigned char table[264]; // The size of v3.0, the largest table used here
+  if (size > sizeof(table) || fields_offset + fields_size > size)
+    return false;
+  memset(table, 0xff, size);
+  struct amdgpu_metrics_table_header header = {size, format_revision, content_revision};
+  memcpy(table, &header, sizeof(header));
+  memcpy(table + fields_offset, fields, fields_size);
+  return write_binary(path, "gpu_metrics", table, size);
+}
+
+/* On Strix Point, Krackan and Strix Halo, the firmware reports the NPU in the gpu_metrics table of the GPU */
+static bool firmware_utilization(void) {
+  char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char path[PATH_MAX];
+  CHECK(mkdtemp(root) != NULL);
+  const char *dirs[] = {"devices", "class", "dev", "dev/accel", "amdgpu"};
+  for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+    snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+    CHECK(mkdir(path, 0755) == 0);
+  }
+  CHECK(add_accel_node(root, "accel0", "0000:c5:00.1", "amdxdna", "0x17f0\n", "0x10\n", NULL, "261:0\n"));
+  static char class_root[PATH_MAX], dev_root[PATH_MAX], amdgpu_root[PATH_MAX];
+  snprintf(class_root, sizeof(class_root), "%s/class", root);
+  snprintf(dev_root, sizeof(dev_root), "%s/dev/accel", root);
+  snprintf(amdgpu_root, sizeof(amdgpu_root), "%s/amdgpu", root);
+  CHECK(write_file(dev_root, "accel0", ""));
+  amd_npu_class_root = class_root;
+  amd_npu_dev_root = dev_root;
+  amd_npu_amdgpu_root = amdgpu_root;
+
+  /* A dGPU table in format 1, which has no NPU, and the v3.0 one of the APU: 8 NPU columns at 46, two reported,
+   * the NPU power in mW at 116 and the NPU clock in MHz at 180 */
+  const unsigned char dgpu_fields[2] = {0x10, 0x00};
+  CHECK(add_gpu_metrics(amdgpu_root, "0000:03:00.0", 120, 1, 3, dgpu_fields, 46, sizeof(dgpu_fields))); // v1.3
+  const uint16_t columns[2] = {40, 60}, power = 1500, clock = 1800;
+  unsigned char apu_fields[180 + 2 - 46];
+  memset(apu_fields, 0xff, sizeof(apu_fields));
+  memcpy(apu_fields, columns, sizeof(columns));
+  memcpy(apu_fields + 116 - 46, &power, sizeof(power));
+  memcpy(apu_fields + 180 - 46, &clock, sizeof(clock));
+  CHECK(add_gpu_metrics(amdgpu_root, "0000:c4:00.0", 264, 3, 0, apu_fields, 46, sizeof(apu_fields))); // v3.0
+
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(gpuinfo_amd_npu_get_device_handles(&devices, &count));
+  CHECK(count == 1);
+  CHECK(amd_npu_gpu_metrics_fd >= 0);
+  struct gpu_info_amd_npu *npu = &amd_npu_info[0];
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  const struct gpuinfo_dynamic_info *dynamic_info = &npu->base.dynamic_info;
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_util_rate) && dynamic_info->gpu_util_rate == 50);
+  CHECK(npu->base.gpu_util_rate_measured);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, power_draw) && dynamic_info->power_draw == 1500);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_clock_speed) && dynamic_info->gpu_clock_speed == 1800);
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_gpu_metrics_fd == -1);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
+/* Phoenix reports its gpu_metrics in format 2, without the NPU: the utilization stays the one of the processes */
+static bool firmware_utilization_absent(void) {
+  char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char path[PATH_MAX];
+  CHECK(mkdtemp(root) != NULL);
+  const char *dirs[] = {"devices", "class", "dev", "dev/accel", "amdgpu"};
+  for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+    snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+    CHECK(mkdir(path, 0755) == 0);
+  }
+  CHECK(add_accel_node(root, "accel0", "0000:c5:00.1", "amdxdna", "0x1502\n", "0x00\n", NULL, "261:0\n"));
+  static char class_root[PATH_MAX], dev_root[PATH_MAX], amdgpu_root[PATH_MAX];
+  snprintf(class_root, sizeof(class_root), "%s/class", root);
+  snprintf(dev_root, sizeof(dev_root), "%s/dev/accel", root);
+  snprintf(amdgpu_root, sizeof(amdgpu_root), "%s/amdgpu", root);
+  CHECK(write_file(dev_root, "accel0", ""));
+  amd_npu_class_root = class_root;
+  amd_npu_dev_root = dev_root;
+  amd_npu_amdgpu_root = amdgpu_root;
+  const uint16_t video = 1234;
+  CHECK(add_gpu_metrics(amdgpu_root, "0000:c4:00.0", 120, 2, 1, (const unsigned char *)&video, 30,
+                        sizeof(video))); // v2.1
+
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(gpuinfo_amd_npu_get_device_handles(&devices, &count));
+  CHECK(count == 1);
+  CHECK(amd_npu_gpu_metrics_fd == -1);
+  CHECK(!amd_npu_gpu_metrics_retry); // The table was read: it is not looked for again at each refresh
+  struct gpu_info_amd_npu *npu = &amd_npu_info[0];
+  npu->base.gpu_util_rate_measured = true; // As a previous refresh could have left it
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->base.dynamic_info, gpu_util_rate));
+  CHECK(!npu->base.gpu_util_rate_measured);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->base.dynamic_info, power_draw));
+
+  gpuinfo_amd_npu_shutdown();
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
+/* A table that cannot be read at first, as while its GPU is runtime suspended, is looked for again */
+static bool firmware_utilization_retry(void) {
+  char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char path[PATH_MAX];
+  CHECK(mkdtemp(root) != NULL);
+  const char *dirs[] = {"devices", "class", "dev", "dev/accel", "amdgpu", "amdgpu/0000:c4:00.0"};
+  for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+    snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+    CHECK(mkdir(path, 0755) == 0);
+  }
+  CHECK(add_accel_node(root, "accel0", "0000:c5:00.1", "amdxdna", "0x17f0\n", "0x10\n", NULL, "261:0\n"));
+  static char class_root[PATH_MAX], dev_root[PATH_MAX], amdgpu_root[PATH_MAX];
+  snprintf(class_root, sizeof(class_root), "%s/class", root);
+  snprintf(dev_root, sizeof(dev_root), "%s/dev/accel", root);
+  snprintf(amdgpu_root, sizeof(amdgpu_root), "%s/amdgpu", root);
+  CHECK(write_file(dev_root, "accel0", ""));
+  amd_npu_class_root = class_root;
+  amd_npu_dev_root = dev_root;
+  amd_npu_amdgpu_root = amdgpu_root;
+  /* A directory opens but fails to read, as the table of a suspended GPU */
+  char table_path[PATH_MAX];
+  int length = snprintf(table_path, sizeof(table_path), "%s/0000:c4:00.0/gpu_metrics", amdgpu_root);
+  CHECK(length > 0 && (size_t)length < sizeof(table_path));
+  CHECK(mkdir(table_path, 0755) == 0);
+
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(gpuinfo_amd_npu_get_device_handles(&devices, &count));
+  CHECK(count == 1);
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_retry);
+  struct gpu_info_amd_npu *npu = &amd_npu_info[0];
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->base.dynamic_info, power_draw));
+
+  /* Once the table reads, the next refresh finds it */
+  CHECK(rmdir(table_path) == 0);
+  snprintf(path, sizeof(path), "%s/0000:c4:00.0", amdgpu_root);
+  CHECK(rmdir(path) == 0);
+  const uint16_t power = 1500;
+  CHECK(add_gpu_metrics(amdgpu_root, "0000:c4:00.0", 264, 3, 0, (const unsigned char *)&power, 116, sizeof(power)));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  CHECK(amd_npu_gpu_metrics_fd >= 0 && !amd_npu_gpu_metrics_retry);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&npu->base.dynamic_info, power_draw) && npu->base.dynamic_info.power_draw == 1500);
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && !amd_npu_gpu_metrics_retry);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
+/* A table that stays unreadable, as the one of a suspended dGPU on an APU without a table with its NPU, is only looked
+ * for a limited number of times */
+static bool firmware_utilization_retry_limit(void) {
+  char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char path[PATH_MAX];
+  CHECK(mkdtemp(root) != NULL);
+  const char *dirs[] = {
+      "devices", "class", "dev", "dev/accel", "amdgpu", "amdgpu/0000:03:00.0", "amdgpu/0000:03:00.0/gpu_metrics"};
+  for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+    snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
+    CHECK(mkdir(path, 0755) == 0);
+  }
+  CHECK(add_accel_node(root, "accel0", "0000:c5:00.1", "amdxdna", "0x1502\n", "0x00\n", NULL, "261:0\n"));
+  static char class_root[PATH_MAX], dev_root[PATH_MAX], amdgpu_root[PATH_MAX];
+  snprintf(class_root, sizeof(class_root), "%s/class", root);
+  snprintf(dev_root, sizeof(dev_root), "%s/dev/accel", root);
+  snprintf(amdgpu_root, sizeof(amdgpu_root), "%s/amdgpu", root);
+  CHECK(write_file(dev_root, "accel0", ""));
+  amd_npu_class_root = class_root;
+  amd_npu_dev_root = dev_root;
+  amd_npu_amdgpu_root = amdgpu_root;
+
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(gpuinfo_amd_npu_get_device_handles(&devices, &count));
+  CHECK(count == 1 && amd_npu_gpu_metrics_retry);
+  struct gpu_info_amd_npu *npu = &amd_npu_info[0];
+  // The discovery was the first failed lookup
+  for (unsigned i = 1; i < AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS; ++i) {
+    CHECK(amd_npu_gpu_metrics_retry);
+    gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  }
+  CHECK(!amd_npu_gpu_metrics_retry && amd_npu_gpu_metrics_failed_lookups == AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS);
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
+  CHECK(amd_npu_gpu_metrics_failed_lookups == AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS); // Not looked for again
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_gpu_metrics_failed_lookups == 0);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -329,6 +549,10 @@ int main(int argc, char **argv) {
       {"process_utilization", process_utilization},
       {"memory_display", memory_display},
       {"device_discovery", device_discovery},
+      {"firmware_utilization", firmware_utilization},
+      {"firmware_utilization_absent", firmware_utilization_absent},
+      {"firmware_utilization_retry", firmware_utilization_retry},
+      {"firmware_utilization_retry_limit", firmware_utilization_retry_limit},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))

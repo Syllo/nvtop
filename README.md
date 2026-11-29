@@ -322,8 +322,9 @@ library is needed.
 The NPU only appears when `/dev/accel/accelN` can be opened (usually through
 membership in the `render` group). The processes using it are listed with the
 NPU memory they hold. NPU utilization, per process and for the device, requires
-Linux 7.4 or newer; earlier kernels show `N/A`. Frequency, temperature, and
-power are not reported.
+Linux 7.4 or newer; earlier kernels show `N/A`. On Strix, Krackan and Strix
+Halo, the utilization of the device is also reported on earlier kernels, along
+with the NPU power and frequency. Temperature is not reported.
 
 ### NVIDIA
 

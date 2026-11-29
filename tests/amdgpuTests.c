@@ -56,10 +56,13 @@
 #define V2_1_MM_ACTIVITY 30 // v2.2 to v2.4 as well
 #define V3_0_SIZE 264
 #define V3_0_VCN_ACTIVITY 44
-#define V2_1_SOCCLK 78     // Then the memory, fabric, VCLK and DCLK clocks
-#define V3_0_SOCCLK 176    // Then VPECLK, the NPU clock, fabric and VCLK
-#define V3_0_GFX_POWER 124 // In mW, 4 bytes
-#define V3_0_DRAM_READS 94 // Then the writes, in MB/s
+#define V2_1_SOCCLK 78       // Then the memory, fabric, VCLK and DCLK clocks
+#define V3_0_SOCCLK 176      // Then VPECLK, the NPU clock, fabric and VCLK
+#define V3_0_GFX_POWER 124   // In mW, 4 bytes
+#define V3_0_DRAM_READS 94   // Then the writes, in MB/s
+#define V3_0_NPU_ACTIVITY 46 // 8 NPU columns
+#define V3_0_NPU_POWER 116   // In mW
+#define V3_0_NPU_CLOCK 180   // In MHz
 // The kernel's attribute IDs and unit of the v1.9 current clocks
 enum { ATTR_ID_CURRENT_SOCCLK = 34, ATTR_ID_CURRENT_VCLK0 = 35, ATTR_ID_CURRENT_DCLK0 = 36, UNIT_CLOCK_1 = 1 };
 // The instantaneous PCIe bandwidth, in GB/s
@@ -653,6 +656,24 @@ static bool metrics_dram_throughput(void) {
   return true;
 }
 
+static bool metrics_npu(void) {
+  unsigned char table[512];
+  struct amdgpu_metrics_npu npu;
+  size_t size = apu_table(table, V3_0_SIZE, 3, 0);
+  CHECK(!amdgpu_gpu_metrics_npu(table, size, &npu)); // Not reported
+  put_u16(table, V3_0_NPU_CLOCK, 1800);
+  CHECK(amdgpu_gpu_metrics_npu(table, size, &npu));
+  CHECK(!npu.activity_valid && !npu.power_valid && npu.clock_valid && npu.clock == 1800);
+  for (unsigned i = 0; i < 8; ++i)
+    put_u16(table, V3_0_NPU_ACTIVITY + 2 * i, i < 4 ? 100 : 0);
+  put_u16(table, V3_0_NPU_POWER, 2500);
+  CHECK(amdgpu_gpu_metrics_npu(table, size, &npu));
+  CHECK(npu.activity_valid && npu.activity.average == 50 && npu.activity.busiest == 100 && npu.activity.engines == 8);
+  CHECK(npu.power_valid && npu.power == 2500);
+  CHECK(!amdgpu_gpu_metrics_npu(table, apu_table(table, V2_4_SIZE, 2, 4), &npu));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -679,6 +700,7 @@ int main(int argc, char **argv) {
       {"metrics_clocks_apu", metrics_clocks_apu},
       {"metrics_gfx_power", metrics_gfx_power},
       {"metrics_dram_throughput", metrics_dram_throughput},
+      {"metrics_npu", metrics_npu},
       {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
       {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };

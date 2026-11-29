@@ -24,11 +24,13 @@
  */
 
 #include "nvtop/common.h"
+#include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/time.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -80,6 +82,19 @@ struct amdxdna_fdinfo {
 
 static const char *amd_npu_class_root = "/sys/class/accel";
 static const char *amd_npu_dev_root = "/dev/accel";
+// The devices of the amdgpu driver, among which the graphics block of the APU of the NPU
+static const char *amd_npu_amdgpu_root = "/sys/bus/pci/drivers/amdgpu";
+
+// The firmware of an APU reports the utilization, power and clock of its NPU in the gpu_metrics table of the graphics
+// block, from v3.0 (Strix Point, Krackan and Strix Halo). A system has a single APU, and the dGPU tables have another
+// format, so the table in format 3 is the one of the NPU. -1 if there is none.
+static int amd_npu_gpu_metrics_fd = -1;
+// A table could not be read, e.g. while its GPU was runtime suspended: look for the table again at the next refresh,
+// for a number of failed lookups. The table that could not be read may be the one of a dGPU, on a system whose APU
+// has no table with its NPU.
+static bool amd_npu_gpu_metrics_retry = false;
+static unsigned amd_npu_gpu_metrics_failed_lookups = 0;
+#define AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS 10
 
 static struct gpu_info_amd_npu *amd_npu_info = NULL;
 static unsigned amd_npu_count = 0;
@@ -294,6 +309,46 @@ static void gpuinfo_amd_npu_shutdown(void) {
   free(amd_npu_info);
   amd_npu_info = NULL;
   amd_npu_count = 0;
+  if (amd_npu_gpu_metrics_fd >= 0)
+    close(amd_npu_gpu_metrics_fd);
+  amd_npu_gpu_metrics_fd = -1;
+  amd_npu_gpu_metrics_retry = false;
+  amd_npu_gpu_metrics_failed_lookups = 0;
+}
+
+// Opens the gpu_metrics table of the APU, -1 if there is none. Sets amd_npu_gpu_metrics_retry when a table could not
+// be read, as it may be the one.
+static int open_apu_gpu_metrics(void) {
+  amd_npu_gpu_metrics_retry = false;
+  DIR *dir = opendir(amd_npu_amdgpu_root);
+  if (!dir)
+    return -1;
+  int found = -1;
+  struct dirent *entry;
+  while (found < 0 && (entry = readdir(dir)) != NULL) {
+    if (entry->d_name[0] == '.')
+      continue;
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof(path), "%s/%s/gpu_metrics", amd_npu_amdgpu_root, entry->d_name);
+    if (length < 0 || (size_t)length >= sizeof(path))
+      continue;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+      continue;
+    struct amdgpu_metrics_table_header header;
+    ssize_t nread = pread(fd, &header, sizeof(header), 0);
+    if (nread == (ssize_t)sizeof(header) && header.format_revision == 3) {
+      found = fd;
+    } else {
+      amd_npu_gpu_metrics_retry |= nread < 0;
+      close(fd);
+    }
+  }
+  closedir(dir);
+  if (found < 0 && amd_npu_gpu_metrics_retry &&
+      ++amd_npu_gpu_metrics_failed_lookups >= AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS)
+    amd_npu_gpu_metrics_retry = false;
+  return found;
 }
 
 static const char *gpuinfo_amd_npu_last_error_string(void) { return "AMD NPU error"; }
@@ -361,6 +416,8 @@ static bool gpuinfo_amd_npu_get_device_handles(struct list_head *devices, unsign
   }
   closedir(dir);
 
+  if (amd_npu_count)
+    amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
   *count = amd_npu_count;
   return true;
 }
@@ -391,11 +448,31 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   struct gpuinfo_dynamic_info *dynamic_info = &npu->base.dynamic_info;
 
   RESET_ALL(dynamic_info->valid);
+  npu->base.gpu_util_rate_measured = false;
   // Kernels before 7.4 expose no busy time: utilization stays unset rather than
   // 0%. Newer kernels print drm-engine-npu in fdinfo; the process callback turns
   // it into a per-process rate and the generic code sums those rates.
   // The NPU allocates from system RAM, so report system-wide memory pressure.
   gpuinfo_refresh_system_memory(dynamic_info);
+
+  // The firmware measures the utilization of the whole NPU, which also counts the processes nvtop cannot see
+  if (amd_npu_gpu_metrics_fd < 0 && amd_npu_gpu_metrics_retry)
+    amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  if (amd_npu_gpu_metrics_fd < 0)
+    return;
+  unsigned char metrics[512]; // v3.0 takes 264 bytes
+  ssize_t nread = pread(amd_npu_gpu_metrics_fd, metrics, sizeof(metrics), 0);
+  struct amdgpu_metrics_npu firmware;
+  if (nread <= 0 || !amdgpu_gpu_metrics_npu(metrics, nread, &firmware))
+    return;
+  if (firmware.activity_valid) {
+    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, firmware.activity.average);
+    npu->base.gpu_util_rate_measured = true;
+  }
+  if (firmware.power_valid)
+    SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, firmware.power);
+  if (firmware.clock_valid)
+    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_clock_speed, firmware.clock);
 }
 
 struct gpu_vendor gpu_vendor_amd_npu = {.init = gpuinfo_amd_npu_init,

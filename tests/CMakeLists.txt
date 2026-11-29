@@ -201,6 +201,7 @@ endif()
 if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   add_executable(amdxdnaTests
     amdxdnaTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
@@ -216,7 +217,9 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   target_link_libraries(amdxdnaTests PRIVATE m ${CMAKE_DL_LIBS})
   add_sanitizers(amdxdnaTests)
   foreach (test_case fdinfo_idle fdinfo_active fdinfo_total_fallback fdinfo_other_driver
-                    fdinfo_callback process_utilization memory_display device_discovery)
+                    fdinfo_callback process_utilization memory_display device_discovery firmware_utilization
+                    firmware_utilization_absent firmware_utilization_retry
+                    firmware_utilization_retry_limit)
     add_test(NAME Amdxdna.${test_case} COMMAND amdxdnaTests ${test_case})
   endforeach()
 endif()
@@ -257,7 +260,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT)
                     metrics_video_v1_3 metrics_video_v1_5 metrics_video_v1_7_v1_8 metrics_video_v1_9 metrics_video_apu
                     metrics_pcie_bandwidth_fixed metrics_pcie_bandwidth_v1_9
                     metrics_clocks_dgpu metrics_clocks_mi300 metrics_clocks_apu metrics_gfx_power
-                    metrics_dram_throughput)
+                    metrics_dram_throughput metrics_npu)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()
