@@ -252,7 +252,8 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT)
   target_link_libraries(amdgpuTests PRIVATE m ${CMAKE_DL_LIBS})
   add_sanitizers(amdgpuTests)
   foreach (test_case metrics_navi31_passthrough metrics_speeds metrics_v1_0_layout metrics_v1_0_x86_32_layout
-                    metrics_unreported metrics_other_tables metrics_truncated metrics_v1_5_to_v1_8)
+                    metrics_unreported metrics_other_tables metrics_truncated metrics_v1_5_to_v1_8
+                    metrics_v1_9_stream metrics_v1_9_unreported metrics_v1_9_malformed)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()

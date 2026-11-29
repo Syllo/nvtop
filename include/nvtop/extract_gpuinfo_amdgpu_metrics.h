@@ -20,6 +20,7 @@
 //   v1.5         fixed                                yes            MI300 on Linux 6.7 to 6.12
 //   v1.7, v1.8   fixed, sharing their start           yes            MI300 on Linux 6.13 to 6.15 (v1.7) and 6.16 to
 //                                                                    6.18 (v1.8)
+//   v1.9 and on  stream of attributes                 yes            MI300 since Linux 6.19
 //   v2.x, v3.0   fixed, without a PCIe link           no             APUs
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
@@ -109,6 +110,37 @@ struct amdgpu_gpu_metrics_v1_7_head {
   uint32_t gfxclk_lock_status;
   uint16_t pcie_link_width;
   uint16_t pcie_link_speed; // in 0.1 GT/s
+};
+
+// From v1.9, the table is a packed stream of attributes after the header and a 32-bit attribute count. Each one is
+// a 64-bit encoding of its unit, type, ID and instance count, followed by the values of its instances.
+#define AMDGPU_METRICS_ATTR_UNIT(encoding) (((encoding) >> 24) & 0xff)
+#define AMDGPU_METRICS_ATTR_TYPE(encoding) (((encoding) >> 20) & 0xf)
+#define AMDGPU_METRICS_ATTR_ID(encoding) (((encoding) >> 10) & 0x3ff)
+#define AMDGPU_METRICS_ATTR_INSTANCES(encoding) ((encoding) & 0x3ff)
+#define AMDGPU_METRICS_ENCODE_ATTR(unit, type, id, instances)                                                          \
+  (((uint64_t)(unit) << 24) | ((uint64_t)(type) << 20) | ((uint64_t)(id) << 10) | (instances))
+
+// The kernel numbers attributes, types and units by their position in its enums
+enum {
+  AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH = 16,
+  AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED = 17,
+};
+enum {
+  AMDGPU_METRICS_TYPE_U8,
+  AMDGPU_METRICS_TYPE_S8,
+  AMDGPU_METRICS_TYPE_U16,
+  AMDGPU_METRICS_TYPE_S16,
+  AMDGPU_METRICS_TYPE_U32,
+  AMDGPU_METRICS_TYPE_S32,
+  AMDGPU_METRICS_TYPE_U64,
+  AMDGPU_METRICS_TYPE_S64,
+  AMDGPU_METRICS_TYPE_MAX,
+};
+enum {
+  AMDGPU_METRICS_UNIT_NONE = 0,
+  AMDGPU_METRICS_UNIT_SPEED_1 = 6, // GT/s
+  AMDGPU_METRICS_UNIT_SPEED_2 = 7, // 0.1 GT/s
 };
 
 // Decodes the current PCIe link from the gpu_metrics table of the amdgpu driver, the speed in the GT/s units of

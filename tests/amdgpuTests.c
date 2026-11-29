@@ -177,6 +177,120 @@ static bool metrics_truncated(void) {
   return true;
 }
 
+// A v1.9 attribute stream, starting as the kernel ones do: scalars, an array, then the PCIe link
+struct metrics_stream {
+  unsigned char table[512];
+  size_t size;
+  int32_t attr_count;
+};
+
+static void stream_begin(struct metrics_stream *stream) {
+  memset(stream, 0, sizeof(*stream));
+  stream->size = sizeof(struct amdgpu_metrics_table_header) + sizeof(int32_t);
+}
+
+static void stream_attr(struct metrics_stream *stream, unsigned unit, unsigned type, unsigned id, unsigned instances,
+                        uint64_t value) {
+  uint64_t encoding = AMDGPU_METRICS_ENCODE_ATTR(unit, type, id, instances);
+  memcpy(stream->table + stream->size, &encoding, sizeof(encoding));
+  stream->size += sizeof(encoding);
+  // The kernel writes the values in the byte order of the host, at the size of their type
+  uint8_t u8 = value;
+  uint16_t u16 = value;
+  uint32_t u32 = value;
+  const void *typed_value = type / 2 == 0   ? (const void *)&u8
+                            : type / 2 == 1 ? (const void *)&u16
+                            : type / 2 == 2 ? (const void *)&u32
+                                            : (const void *)&value;
+  size_t type_size = (size_t)1 << (type / 2);
+  for (unsigned i = 0; i < instances; ++i) {
+    memcpy(stream->table + stream->size, typed_value, type_size);
+    stream->size += type_size;
+  }
+  stream->attr_count++;
+}
+
+static size_t stream_end(struct metrics_stream *stream) {
+  struct amdgpu_metrics_table_header header = {stream->size, 1, 9};
+  memcpy(stream->table, &header, sizeof(header));
+  memcpy(stream->table + sizeof(header), &stream->attr_count, sizeof(stream->attr_count));
+  return stream->size;
+}
+
+enum { TEMPERATURE_HOTSPOT = 0, ENERGY_ACCUMULATOR = 7, UNIT_TEMP_1 = 2 };
+
+static size_t typical_stream(struct metrics_stream *stream, unsigned speed_unit, uint16_t width, uint16_t speed) {
+  stream_begin(stream);
+  stream_attr(stream, UNIT_TEMP_1, AMDGPU_METRICS_TYPE_U16, TEMPERATURE_HOTSPOT, 1, 45);
+  stream_attr(stream, AMDGPU_METRICS_UNIT_NONE, AMDGPU_METRICS_TYPE_U64, ENERGY_ACCUMULATOR, 8, 123456789);
+  stream_attr(stream, AMDGPU_METRICS_UNIT_NONE, AMDGPU_METRICS_TYPE_U16, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH, 1,
+              width);
+  stream_attr(stream, speed_unit, AMDGPU_METRICS_TYPE_U16, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED, 1, speed);
+  return stream_end(stream);
+}
+
+static bool metrics_v1_9_stream(void) {
+  struct metrics_stream stream;
+  nvtop_pcie_link link;
+  CHECK(
+      amdgpu_gpu_metrics_pcie_link(stream.table, typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320), &link));
+  CHECK(link.width == 16 && link.speed == 32);
+  CHECK(
+      amdgpu_gpu_metrics_pcie_link(stream.table, typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_1, 16, 16), &link));
+  CHECK(link.width == 16 && link.speed == 16);
+  // The attributes may come in any order
+  stream_begin(&stream);
+  stream_attr(&stream, AMDGPU_METRICS_UNIT_SPEED_2, AMDGPU_METRICS_TYPE_U32, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED, 1,
+              80);
+  stream_attr(&stream, UNIT_TEMP_1, AMDGPU_METRICS_TYPE_S16, TEMPERATURE_HOTSPOT, 0, 0);
+  stream_attr(&stream, AMDGPU_METRICS_UNIT_NONE, AMDGPU_METRICS_TYPE_U8, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH, 1, 4);
+  CHECK(amdgpu_gpu_metrics_pcie_link(stream.table, stream_end(&stream), &link));
+  CHECK(link.width == 4 && link.speed == 8);
+  return true;
+}
+
+static bool metrics_v1_9_unreported(void) {
+  struct metrics_stream stream;
+  nvtop_pcie_link link;
+  // The kernel leaves the link at all ones when the firmware does not report it, as for SR-IOV virtual functions
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table,
+                                      typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 0xffff, 0xffff), &link));
+  // A speed in an unknown unit
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table, typical_stream(&stream, UNIT_TEMP_1, 16, 320), &link));
+  // No speed at all
+  stream_begin(&stream);
+  stream_attr(&stream, AMDGPU_METRICS_UNIT_NONE, AMDGPU_METRICS_TYPE_U16, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH, 1,
+              16);
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table, stream_end(&stream), &link));
+  return true;
+}
+
+static bool metrics_v1_9_malformed(void) {
+  struct metrics_stream stream;
+  nvtop_pcie_link link;
+  size_t size = typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  // The table is cut in the speed value
+  struct amdgpu_metrics_table_header header = {size - 1, 1, 9};
+  memcpy(stream.table, &header, sizeof(header));
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table, size, &link));
+  // More attributes than the table holds
+  stream_begin(&stream);
+  stream_attr(&stream, UNIT_TEMP_1, AMDGPU_METRICS_TYPE_U16, TEMPERATURE_HOTSPOT, 1, 45);
+  stream.attr_count = 3;
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table, stream_end(&stream), &link));
+  // An unknown type, whose size cannot be skipped
+  stream_begin(&stream);
+  stream_attr(&stream, UNIT_TEMP_1, AMDGPU_METRICS_TYPE_U16, TEMPERATURE_HOTSPOT, 1, 45);
+  uint64_t encoding = AMDGPU_METRICS_ENCODE_ATTR(0, AMDGPU_METRICS_TYPE_MAX, TEMPERATURE_HOTSPOT, 1);
+  memcpy(stream.table + sizeof(header) + sizeof(int32_t), &encoding, sizeof(encoding));
+  stream_attr(&stream, AMDGPU_METRICS_UNIT_NONE, AMDGPU_METRICS_TYPE_U16, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH, 1,
+              16);
+  stream_attr(&stream, AMDGPU_METRICS_UNIT_SPEED_2, AMDGPU_METRICS_TYPE_U16, AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED, 1,
+              320);
+  CHECK(!amdgpu_gpu_metrics_pcie_link(stream.table, stream_end(&stream), &link));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -190,6 +304,9 @@ int main(int argc, char **argv) {
       {"metrics_other_tables", metrics_other_tables},
       {"metrics_truncated", metrics_truncated},
       {"metrics_v1_5_to_v1_8", metrics_v1_5_to_v1_8},
+      {"metrics_v1_9_stream", metrics_v1_9_stream},
+      {"metrics_v1_9_unreported", metrics_v1_9_unreported},
+      {"metrics_v1_9_malformed", metrics_v1_9_malformed},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))
