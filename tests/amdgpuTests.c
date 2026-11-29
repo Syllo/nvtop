@@ -59,6 +59,7 @@
 #define V2_1_SOCCLK 78     // Then the memory, fabric, VCLK and DCLK clocks
 #define V3_0_SOCCLK 176    // Then VPECLK, the NPU clock, fabric and VCLK
 #define V3_0_GFX_POWER 124 // In mW, 4 bytes
+#define V3_0_DRAM_READS 94 // Then the writes, in MB/s
 // The kernel's attribute IDs and unit of the v1.9 current clocks
 enum { ATTR_ID_CURRENT_SOCCLK = 34, ATTR_ID_CURRENT_VCLK0 = 35, ATTR_ID_CURRENT_DCLK0 = 36, UNIT_CLOCK_1 = 1 };
 // The instantaneous PCIe bandwidth, in GB/s
@@ -637,6 +638,21 @@ static bool metrics_gfx_power(void) {
   return true;
 }
 
+static bool metrics_dram_throughput(void) {
+  unsigned char table[512];
+  unsigned reads, writes;
+  size_t size = apu_table(table, V3_0_SIZE, 3, 0);
+  CHECK(!amdgpu_gpu_metrics_dram_throughput(table, size, &reads, &writes)); // Not reported
+  put_u16(table, V3_0_DRAM_READS, 12000);
+  CHECK(!amdgpu_gpu_metrics_dram_throughput(table, size, &reads, &writes)); // The writes are not
+  put_u16(table, V3_0_DRAM_READS + 2, 3000);
+  CHECK(amdgpu_gpu_metrics_dram_throughput(table, size, &reads, &writes) && reads == 12000 && writes == 3000);
+  put_u16(table, V3_0_DRAM_READS, 0);
+  CHECK(amdgpu_gpu_metrics_dram_throughput(table, size, &reads, &writes) && reads == 0); // Idle
+  CHECK(!amdgpu_gpu_metrics_dram_throughput(table, apu_table(table, V2_4_SIZE, 2, 4), &reads, &writes));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -662,6 +678,7 @@ int main(int argc, char **argv) {
       {"metrics_clocks_mi300", metrics_clocks_mi300},
       {"metrics_clocks_apu", metrics_clocks_apu},
       {"metrics_gfx_power", metrics_gfx_power},
+      {"metrics_dram_throughput", metrics_dram_throughput},
       {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
       {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };

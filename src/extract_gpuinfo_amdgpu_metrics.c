@@ -435,3 +435,19 @@ bool amdgpu_gpu_metrics_gfx_power(const void *metrics, size_t size, unsigned *mi
   *milliwatts = head.average_gfx_power;
   return true;
 }
+
+bool amdgpu_gpu_metrics_dram_throughput(const void *metrics, size_t size, unsigned *reads, unsigned *writes) {
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size || !is_apu_v3_0(&header, size))
+    return false;
+  struct amdgpu_gpu_metrics_v3_0_head head;
+  memcpy(&head, metrics, sizeof(head));
+  // All ones when the driver has no sample yet. The values are 16-bit: a throughput beyond 65535 MB/s does not fit, and
+  // some drivers let it wrap around.
+  if (head.average_dram_reads == 0xffff || head.average_dram_writes == 0xffff)
+    return false;
+  *reads = head.average_dram_reads;
+  *writes = head.average_dram_writes;
+  return true;
+}

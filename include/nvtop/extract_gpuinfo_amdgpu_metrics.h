@@ -34,6 +34,7 @@
 // in its place.
 // The power of the graphics block alone, on APUs, is decoded from v3.0: the graphics power of v2.1 to v2.4 is the one
 // of a rail the CPU cores share.
+// So is the DRAM throughput of the APUs, for the whole SoC.
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
 // The layouts are those of a 64-bit kernel, where 64-bit fields are 8-byte aligned, whatever nvtop is built for. Only
@@ -272,6 +273,9 @@ bool amdgpu_gpu_metrics_clocks(const void *metrics, size_t size, unsigned clocks
 
 // Decodes the power of the graphics block of an APU from the gpu_metrics table, in mW
 bool amdgpu_gpu_metrics_gfx_power(const void *metrics, size_t size, unsigned *milliwatts);
+
+// Decodes the DRAM read and write throughput of an APU from the gpu_metrics table, for the whole SoC, in MB/s
+bool amdgpu_gpu_metrics_dram_throughput(const void *metrics, size_t size, unsigned *reads, unsigned *writes);
 
 // Decodes the instantaneous PCIe bandwidth of the device from the gpu_metrics table, in whole GB/s, as the driver
 // rounds it. It is a single value: neither the driver nor the firmware headers say whether it sums both directions.

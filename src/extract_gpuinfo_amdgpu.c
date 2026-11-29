@@ -948,8 +948,11 @@ static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
     }
   }
 
+  // An APU has no PCIe link of its own: the one of its internal bridge does not bound its RX and TX, the throughput of
+  // its memory, which the interface would plot as a share of the link
   nvtop_pcie_link max_link_characteristics;
-  int ret = nvtop_device_maximum_pcie_link(gpu_info->amdgpuDevice, &max_link_characteristics);
+  bool is_apu = info_query_success && (info.ids_flags & AMDGPU_IDS_FLAGS_FUSION);
+  int ret = is_apu ? -ENOENT : nvtop_device_maximum_pcie_link(gpu_info->amdgpuDevice, &max_link_characteristics);
   if (ret >= 0) {
     SET_GPUINFO_STATIC(static_info, max_pcie_link_width, max_link_characteristics.width);
     unsigned pcieGen = nvtop_pcie_gen_from_link_speed(max_link_characteristics.speed);
@@ -1176,8 +1179,15 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     // Without pcie_bw, as on MI300 since Linux 6.9, the firmware reports a single PCIe bandwidth, in whole GB/s. Light
     // traffic reads 0, but a coarse value is better than none.
     uint64_t firmware_bandwidth;
-    if (amdgpu_gpu_metrics_pcie_bandwidth(gpu_metrics, gpu_metrics_size, &firmware_bandwidth))
+    unsigned dram_reads, dram_writes;
+    if (amdgpu_gpu_metrics_pcie_bandwidth(gpu_metrics, gpu_metrics_size, &firmware_bandwidth)) {
       SET_GPUINFO_DYNAMIC(dynamic_info, pcie_throughput, firmware_bandwidth * 1000000000 / 1024); // In KiB/s
+    } else if (gpu_info->base.static_info.integrated_graphics &&
+               amdgpu_gpu_metrics_dram_throughput(gpu_metrics, gpu_metrics_size, &dram_reads, &dram_writes)) {
+      // An APU has no PCIe link of its own: its memory traffic is the DRAM one, of the whole SoC, in MB/s
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_rx, dram_reads * 1000000ull / 1024);
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_tx, dram_writes * 1000000ull / 1024);
+    }
   }
 
   unsigned powerCap = 0;

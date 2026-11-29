@@ -186,8 +186,8 @@ struct gpuinfo_dynamic_info {
   unsigned long long ecc_uncorrected; // Total uncorrected ECC errors
   unsigned int pcie_link_gen;         // PCIe link generation used
   unsigned int pcie_link_width;       // PCIe line width used
-  unsigned int pcie_rx;               // PCIe throughput in KB/s
-  unsigned int pcie_tx;               // PCIe throughput in KB/s
+  unsigned int pcie_rx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
+  unsigned int pcie_tx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
   unsigned int pcie_throughput;       // PCIe throughput of both directions in KB/s, when not reported apart
   unsigned int fan_speed;             // Fan speed percentage
   unsigned int fan_rpm;               // Fan speed RPM
