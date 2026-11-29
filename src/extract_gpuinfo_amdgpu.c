@@ -127,6 +127,9 @@ struct gpu_info_amdgpu {
 
   // We poll the fan frequently enough and want to avoid the open/close overhead of the sysfs file
   FILE *fanSpeedFILE;   // FILE* for this device current fan speed
+  FILE *fanRPMFILE;     // FILE* for this device current fan speed in RPM, unless fanSpeedFILE reads it
+  bool fanSpeedIsRPM;   // fanSpeedFILE reads the fan speed in RPM
+  int fanHwmonFD;       // The hwmon directory, to choose the fan sensor again; -1 once chosen
   FILE *tempSensorFILE;    // FILE* for the hwmon edge temperature, fallback of the GPU_TEMP ioctl
   FILE *hotspotTempFILE;   // FILE* for the hwmon hotspot ("junction") temperature
   FILE *memTempFILE;       // FILE* for the hwmon device memory temperature
@@ -135,6 +138,7 @@ struct gpu_info_amdgpu {
   unsigned memTempSensor;  // N of the hwmon tempN_* "mem" sensor, 0 if there is none
   FILE *PCIeBW;         // FILE* for this device PCIe bandwidth over one second
   int gpuMetricsFD;     // The power management firmware metrics, -1 if unavailable
+  FILE *vcnBusyFILE;    // The video engine utilization, in %
   FILE *powerCap;       // FILE* for this device power cap
   FILE *powerCapDefault;
 
@@ -266,6 +270,10 @@ static void gpuinfo_amdgpu_shutdown(void) {
     struct gpu_info_amdgpu *gpu_info = &gpu_infos[i];
     if (gpu_info->fanSpeedFILE)
       fclose(gpu_info->fanSpeedFILE);
+    if (gpu_info->fanRPMFILE)
+      fclose(gpu_info->fanRPMFILE);
+    if (gpu_info->fanHwmonFD >= 0)
+      close(gpu_info->fanHwmonFD);
     if (gpu_info->tempSensorFILE)
       fclose(gpu_info->tempSensorFILE);
     if (gpu_info->hotspotTempFILE)
@@ -276,6 +284,8 @@ static void gpuinfo_amdgpu_shutdown(void) {
       fclose(gpu_info->PCIeBW);
     if (gpu_info->gpuMetricsFD >= 0)
       close(gpu_info->gpuMetricsFD);
+    if (gpu_info->vcnBusyFILE)
+      fclose(gpu_info->vcnBusyFILE);
     if (gpu_info->powerCap)
       fclose(gpu_info->powerCap);
     if (gpu_info->powerCapDefault)
@@ -355,6 +365,72 @@ static void authenticate_drm(int fd) {
   fprintf(stderr, "Failed to authenticate to DRM; XCB authentication unimplemented\n");
 }
 
+// Reads an unsigned value from a sysfs file, 0 or the negated errno
+static int readUnsignedAt(int dirFD, const char *name, unsigned *value) {
+  int fd = openat(dirFD, name, O_RDONLY);
+  if (fd < 0)
+    return -errno;
+  char buf[32];
+  ssize_t nread = read(fd, buf, sizeof(buf) - 1);
+  int err = nread < 0 ? -errno : 0;
+  close(fd);
+  if (err)
+    return err;
+  buf[nread] = '\0';
+  return sscanf(buf, "%u", value) == 1 ? 0 : -EINVAL;
+}
+
+// Since Linux 6.13, the driver refuses to read the fan while the GPU is runtime suspended (EPERM) or resets (EBUSY):
+// earlier kernels wake the GPU to read it
+static bool isTemporaryReadError(int err) { return err == -EPERM || err == -EBUSY || err == -EAGAIN; }
+
+// Chooses the source of the fan percentage: the speed the fan spins at, its RPM over the maximum one, when the driver
+// reports it, else the PWM duty cycle the fan is driven with. Also opens the file of the RPM, which the interface
+// shows when the percentage is unknown. pwm1_enable and fan1_enable give the fan control mode, not whether these are
+// reported: the driver hides the attributes it cannot report. Returns false when a source could not be read for now,
+// to choose again later rather than settle on the duty cycle.
+static bool chooseFanSensor(struct gpu_info_amdgpu *gpu_info, int hwmonFD) {
+  static const struct {
+    const char *speed, *max;
+  } fanSensors[] = {{"fan1_input", "fan1_max"}, {"pwm1", "pwm1_max"}};
+  bool chosen = true;
+  for (size_t i = 0; i < sizeof(fanSensors) / sizeof(*fanSensors) && !gpu_info->fanSpeedFILE; ++i) {
+    unsigned maxSpeedVal, speed;
+    int err = readUnsignedAt(hwmonFD, fanSensors[i].max, &maxSpeedVal);
+    if (!err && maxSpeedVal == 0)
+      continue;
+    if (!err)
+      err = readUnsignedAt(hwmonFD, fanSensors[i].speed, &speed);
+    if (isTemporaryReadError(err)) {
+      chosen = false;
+      break;
+    }
+    if (err)
+      continue;
+    int fanSpeedFD = openat(hwmonFD, fanSensors[i].speed, O_RDONLY);
+    gpu_info->fanSpeedFILE = fanSpeedFD >= 0 ? fdopen(fanSpeedFD, "r") : NULL;
+    if (!gpu_info->fanSpeedFILE) {
+      if (fanSpeedFD >= 0)
+        close(fanSpeedFD);
+      continue;
+    }
+    gpu_info->maxFanValue = maxSpeedVal;
+    gpu_info->fanSpeedIsRPM = !strcmp(fanSensors[i].speed, "fan1_input");
+  }
+  if (gpu_info->fanSpeedIsRPM && gpu_info->fanRPMFILE) {
+    fclose(gpu_info->fanRPMFILE); // Read once, through fanSpeedFILE
+    gpu_info->fanRPMFILE = NULL;
+  } else if (!gpu_info->fanSpeedIsRPM && !gpu_info->fanRPMFILE) {
+    int fanRPMFD = openat(hwmonFD, "fan1_input", O_RDONLY);
+    if (fanRPMFD >= 0) {
+      gpu_info->fanRPMFILE = fdopen(fanRPMFD, "r");
+      if (!gpu_info->fanRPMFILE)
+        close(fanRPMFD);
+    }
+  }
+  return chosen;
+}
+
 static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   // Open the device sys folder to gather information not available through the DRM driver
   char devicePath[22 + PDEV_LEN];
@@ -362,6 +438,7 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   nvtop_device_new_from_syspath(&gpu_info->amdgpuDevice, devicePath);
   assert(gpu_info->amdgpuDevice != NULL);
 
+  gpu_info->fanHwmonFD = -1;
   gpu_info->hwmonDevice = nvtop_device_get_hwmon(gpu_info->amdgpuDevice);
   if (gpu_info->hwmonDevice) {
     // Open the device hwmon folder (Fan speed are available there)
@@ -369,36 +446,12 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
     nvtop_device_get_syspath(gpu_info->hwmonDevice, &hwmonPath);
     int hwmonFD = open(hwmonPath, O_RDONLY);
 
-    // Look for which fan to use (PWM or RPM)
     gpu_info->fanSpeedFILE = NULL;
-    unsigned pwmIsEnabled;
-    int NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, "pwm1_enable", "%u", &pwmIsEnabled);
-    bool usePWMSensor = NreadPatterns == 1 && pwmIsEnabled > 0;
-
-    bool useRPMSensor = false;
-    if (!usePWMSensor) {
-      unsigned rpmIsEnabled;
-      NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, "fan1_enable", "%u", &rpmIsEnabled);
-      useRPMSensor = NreadPatterns && rpmIsEnabled > 0;
-    }
-    // Either RPM or PWM or neither
-    assert((useRPMSensor ^ usePWMSensor) || (!useRPMSensor && !usePWMSensor));
-    if (usePWMSensor || useRPMSensor) {
-      char *maxFanSpeedFile = usePWMSensor ? "pwm1_max" : "fan1_max";
-      char *fanSensorFile = usePWMSensor ? "pwm1" : "fan1_input";
-      unsigned maxSpeedVal;
-      NreadPatterns = readAttributeFromDevice(gpu_info->hwmonDevice, maxFanSpeedFile, "%u", &maxSpeedVal);
-      if (NreadPatterns == 1) {
-        gpu_info->maxFanValue = maxSpeedVal;
-        // Open the fan file for dynamic info gathering
-        int fanSpeedFD = openat(hwmonFD, fanSensorFile, O_RDONLY);
-        if (fanSpeedFD >= 0) {
-          gpu_info->fanSpeedFILE = fdopen(fanSpeedFD, "r");
-          if (!gpu_info->fanSpeedFILE)
-            close(fanSpeedFD);
-        }
-      }
-    }
+    gpu_info->fanRPMFILE = NULL;
+    gpu_info->fanSpeedIsRPM = false;
+    gpu_info->fanHwmonFD = -1;
+    if (!chooseFanSensor(gpu_info, hwmonFD))
+      gpu_info->fanHwmonFD = dup(hwmonFD);
     // Open the power cap file for dynamic info gathering
     gpu_info->powerCap = NULL;
     int powerCapFD = openat(hwmonFD, "power1_cap", O_RDONLY);
@@ -442,6 +495,13 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
       close(pcieBWFD);
   }
   gpu_info->gpuMetricsFD = openat(sysfsFD, "gpu_metrics", O_RDONLY);
+  gpu_info->vcnBusyFILE = NULL;
+  int vcnBusyFD = openat(sysfsFD, "vcn_busy_percent", O_RDONLY);
+  if (vcnBusyFD >= 0) {
+    gpu_info->vcnBusyFILE = fdopen(vcnBusyFD, "r");
+    if (!gpu_info->vcnBusyFILE)
+      close(vcnBusyFD);
+  }
 
   close(sysfsFD);
 }
@@ -574,12 +634,16 @@ static int readAttributeFromDevice(nvtop_device *dev, const char *sysAttr, const
   return nread;
 }
 
-static bool amdgpuReadFirmwarePcieLink(struct gpu_info_amdgpu *gpu_info, nvtop_pcie_link *link) {
+// The kernel bounds the table to a page; v1.8 takes 3872 bytes
+#define AMDGPU_GPU_METRICS_MAX_SIZE 4096
+
+// Reads the gpu_metrics table, returns its size, 0 if it is unavailable
+static size_t amdgpuReadGpuMetrics(struct gpu_info_amdgpu *gpu_info,
+                                   unsigned char metrics[AMDGPU_GPU_METRICS_MAX_SIZE]) {
   if (gpu_info->gpuMetricsFD < 0)
-    return false;
-  unsigned char metrics[4096]; // The kernel bounds the table to a page; v1.8 takes 3872 bytes
-  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, sizeof(metrics), 0);
-  return nread > 0 && amdgpu_gpu_metrics_pcie_link(metrics, nread, link);
+    return 0;
+  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, AMDGPU_GPU_METRICS_MAX_SIZE, 0);
+  return nread > 0 ? (size_t)nread : 0;
 }
 
 // Returns the N of the hwmon tempN_* sensor labelled `label`, or 0 if there is none.
@@ -934,8 +998,11 @@ static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
     }
   }
 
+  // An APU has no PCIe link of its own: the one of its internal bridge does not bound its RX and TX, the throughput of
+  // its memory, which the interface would plot as a share of the link
   nvtop_pcie_link max_link_characteristics;
-  int ret = nvtop_device_maximum_pcie_link(gpu_info->amdgpuDevice, &max_link_characteristics);
+  bool is_apu = info_query_success && (info.ids_flags & AMDGPU_IDS_FLAGS_FUSION);
+  int ret = is_apu ? -ENOENT : nvtop_device_maximum_pcie_link(gpu_info->amdgpuDevice, &max_link_characteristics);
   if (ret >= 0) {
     SET_GPUINFO_STATIC(static_info, max_pcie_link_width, max_link_characteristics.width);
     unsigned pcieGen = nvtop_pcie_gen_from_link_speed(max_link_characteristics.speed);
@@ -1053,11 +1120,22 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, mem_temp, out32 / 1000);
 
   // Fan speed
+  if (gpu_info->fanHwmonFD >= 0 && chooseFanSensor(gpu_info, gpu_info->fanHwmonFD)) {
+    close(gpu_info->fanHwmonFD);
+    gpu_info->fanHwmonFD = -1;
+  }
   unsigned currentFanSpeed;
   int patternsMatched = rewindAndReadPattern(gpu_info->fanSpeedFILE, "%u", &currentFanSpeed);
   if (patternsMatched == 1) {
-    SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, currentFanSpeed * 100 / gpu_info->maxFanValue);
+    // The maximum RPM of the fan table is not always the top speed of the fan
+    unsigned fanSpeed = currentFanSpeed * 100 / gpu_info->maxFanValue;
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, fanSpeed > 100 ? 100 : fanSpeed);
+    if (gpu_info->fanSpeedIsRPM)
+      SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, currentFanSpeed);
   }
+  unsigned fanRPM;
+  if (rewindAndReadPattern(gpu_info->fanRPMFILE, "%u", &fanRPM) == 1)
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fanRPM);
 
   // Device power usage
   if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
@@ -1069,11 +1147,14 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, out32 * 1000);
   }
 
+  unsigned char gpu_metrics[AMDGPU_GPU_METRICS_MAX_SIZE];
+  size_t gpu_metrics_size = amdgpuReadGpuMetrics(gpu_info, gpu_metrics);
+
   // The PCI tree of a virtual machine does not contain the link of the card to the host, only emulated ports, but the
   // firmware reports it: it bounds the link as well.
   nvtop_pcie_link curr_link_characteristics, firmware_link;
   bool link_valid = nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics) >= 0;
-  if (amdgpuReadFirmwarePcieLink(gpu_info, &firmware_link)) {
+  if (amdgpu_gpu_metrics_pcie_link(gpu_metrics, gpu_metrics_size, &firmware_link)) {
     if (!link_valid || firmware_link.speed < curr_link_characteristics.speed)
       curr_link_characteristics.speed = firmware_link.speed;
     if (!link_valid || firmware_link.width < curr_link_characteristics.width)
@@ -1084,6 +1165,57 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_width, curr_link_characteristics.width);
     unsigned pcieGen = nvtop_pcie_gen_from_link_speed(curr_link_characteristics.speed);
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_gen, pcieGen);
+  }
+
+  // The video engine usage of the whole device, which also counts the processes nvtop cannot see, replaces the
+  // estimate from the processes. It is only used for the shared encode and decode meter, as the firmware does not tell
+  // encoding from decoding: both rates get it, and the meter shows the decoder one. The driver reports it in
+  // vcn_busy_percent, converting the value of the firmware: for some APUs since Linux 6.10, and for RDNA 3, RDNA 4 and
+  // the other APUs since 6.15. Otherwise, as on MI300, read gpu_metrics, which some tables only fill for the whole
+  // video block, RDNA 3 and 4 with their busier engine.
+  if (gpu_info->base.static_info.encode_decode_shared) {
+    unsigned vcn_busy;
+    struct amdgpu_metrics_engine_activity video_activity;
+    if (gpu_info->vcnBusyFILE && rewindAndReadPattern(gpu_info->vcnBusyFILE, "%u", &vcn_busy) == 1 && vcn_busy <= 100) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, vcn_busy);
+      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, vcn_busy);
+    } else if (amdgpu_gpu_metrics_video_activity(gpu_metrics, gpu_metrics_size, &video_activity)) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, video_activity.average);
+      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, video_activity.average);
+      // The average hides a single saturated engine, as a stream runs on one engine
+      if (video_activity.engines > 1) {
+        SET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate, video_activity.busiest);
+        SET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate, video_activity.busiest);
+      }
+    }
+  }
+
+  // The power sensor of an APU measures the whole socket, the CPU included: the firmware of some reports the power of
+  // the graphics block alone. A refresh whose table cannot be read keeps the socket power, as a value is better than
+  // none. There is no power cap of the graphics block alone: the socket one is only shown with the socket power.
+  unsigned gfx_power;
+  bool gfx_power_shown = amdgpu_gpu_metrics_gfx_power(gpu_metrics, gpu_metrics_size, &gfx_power);
+  if (gfx_power_shown)
+    SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, gfx_power);
+
+  // The SoC, fabric and video clocks; those of the second video engine and of the video processing engine say less
+  // about how the GPU performs
+  static const struct {
+    enum amdgpu_metrics_clock clock;
+    const char *name;
+    bool secondary;
+  } extra_clocks[] = {
+      {AMDGPU_METRICS_CLOCK_SOC, "SOCCLK", false},  {AMDGPU_METRICS_CLOCK_FABRIC, "FCLK", false},
+      {AMDGPU_METRICS_CLOCK_VIDEO0, "VCLK", false}, {AMDGPU_METRICS_CLOCK_DECODE0, "DCLK", false},
+      {AMDGPU_METRICS_CLOCK_VIDEO1, "VCLK1", true}, {AMDGPU_METRICS_CLOCK_DECODE1, "DCLK1", true},
+      {AMDGPU_METRICS_CLOCK_VPE, "VPECLK", true},
+  };
+  unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT];
+  if (amdgpu_gpu_metrics_clocks(gpu_metrics, gpu_metrics_size, clocks)) {
+    for (size_t i = 0; i < sizeof(extra_clocks) / sizeof(*extra_clocks); ++i)
+      if (clocks[extra_clocks[i].clock])
+        gpuinfo_add_extra_clock(dynamic_info, extra_clocks[i].name, clocks[extra_clocks[i].clock],
+                                extra_clocks[i].secondary);
   }
 
   // PCIe bandwidth
@@ -1104,6 +1236,19 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
       SET_GPUINFO_DYNAMIC(dynamic_info, pcie_rx, received);
       SET_GPUINFO_DYNAMIC(dynamic_info, pcie_tx, transmitted);
     }
+  } else {
+    // Without pcie_bw, as on MI300 since Linux 6.9, the firmware reports a single PCIe bandwidth, in whole GB/s. Light
+    // traffic reads 0, but a coarse value is better than none.
+    uint64_t firmware_bandwidth;
+    unsigned dram_reads, dram_writes;
+    if (amdgpu_gpu_metrics_pcie_bandwidth(gpu_metrics, gpu_metrics_size, &firmware_bandwidth)) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_throughput, firmware_bandwidth * 1000000000 / 1024); // In KiB/s
+    } else if (gpu_info->base.static_info.integrated_graphics &&
+               amdgpu_gpu_metrics_dram_throughput(gpu_metrics, gpu_metrics_size, &dram_reads, &dram_writes)) {
+      // An APU has no PCIe link of its own: its memory traffic is the DRAM one, of the whole SoC, in MB/s
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_rx, dram_reads * 1000000ull / 1024);
+      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_tx, dram_writes * 1000000ull / 1024);
+    }
   }
 
   unsigned powerCap = 0;
@@ -1123,7 +1268,7 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     }
   }
 
-  if (havePowerCap) {
+  if (havePowerCap && !gfx_power_shown) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw_max, powerCap / 1000);
   }
 }

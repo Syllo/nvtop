@@ -133,6 +133,7 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_pcie_link_width_valid,
   gpuinfo_pcie_rx_valid,
   gpuinfo_pcie_tx_valid,
+  gpuinfo_pcie_throughput_valid,
   gpuinfo_fan_speed_valid,
   gpuinfo_fan_rpm_valid,
   gpuinfo_gpu_temp_valid,
@@ -141,6 +142,7 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_power_draw_valid,
   gpuinfo_power_draw_max_valid,
   gpuinfo_effective_load_rate_valid,
+  gpuinfo_gpu_util_busiest_engine_rate_valid,
   gpuinfo_multi_instance_mode_valid,
   gpuinfo_ecc_corrected_valid,
   gpuinfo_ecc_uncorrected_valid,
@@ -169,6 +171,9 @@ struct gpuinfo_dynamic_info {
   unsigned int hvx_util_rate;         // Qualcomm NPU HVX utilization rate in %
   unsigned int hmx_util_rate;         // Qualcomm NPU HMX utilization rate in %
   unsigned int effective_load_rate;   // Effective load rate in %
+  // Busiest engine behind gpu_util_rate when it averages several engines, in %. Only set by backends that measure
+  // each engine.
+  unsigned int gpu_util_busiest_engine_rate;
   unsigned int encoder_rate;          // Encoder utilization rate in %
   unsigned int decoder_rate;          // Decoder utilization rate in %
   // Busiest engine behind encoder_rate and decoder_rate when these average
@@ -185,8 +190,9 @@ struct gpuinfo_dynamic_info {
   unsigned long long ecc_uncorrected; // Total uncorrected ECC errors
   unsigned int pcie_link_gen;         // PCIe link generation used
   unsigned int pcie_link_width;       // PCIe line width used
-  unsigned int pcie_rx;               // PCIe throughput in KB/s
-  unsigned int pcie_tx;               // PCIe throughput in KB/s
+  unsigned int pcie_rx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
+  unsigned int pcie_tx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
+  unsigned int pcie_throughput;       // PCIe throughput of both directions in KB/s, when not reported apart
   unsigned int fan_speed;             // Fan speed percentage
   unsigned int fan_rpm;               // Fan speed RPM
   unsigned int gpu_temp;              // GPU temperature °Celsius (die/edge sensor)

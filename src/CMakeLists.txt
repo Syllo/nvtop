@@ -119,7 +119,6 @@ endif()
 if (AMDGPU_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu.c)
   target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_utils.c)
-  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c)
 endif()
 
 if (RADEON_SUPPORT)
@@ -204,6 +203,11 @@ endif()
 if(INTEL_NPU_SUPPORT)
   message(STATUS "Building with Intel NPU support")
   target_sources(nvtop PRIVATE extract_npuinfo_intel.c)
+endif()
+
+# The gpu_metrics table of amdgpu, which also has the NPU of the APUs
+if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT)
+  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c)
 endif()
 
 if(AMD_NPU_SUPPORT)

@@ -834,6 +834,15 @@ static void print_data_at_scale(WINDOW *win, unsigned long long value) {
 // (identical scale logic, bounds check extended to prefix_off < 6 for TiB/s).
 // Takes unsigned long long to avoid 32-bit truncation on high-throughput hardware.
 
+// A power in watts, from milliwatts: with a tenth below 10 W, where whole watts say little (e.g. an NPU drawing 1.4 W),
+// else in whole watts, truncated
+static void format_power(char *buff, size_t size, unsigned milliwatts) {
+  if (milliwatts < 10000)
+    snprintf(buff, size, "%u.%u", milliwatts / 1000, milliwatts % 1000 / 100);
+  else
+    snprintf(buff, size, "%u", milliwatts / 1000);
+}
+
 static inline void werase_and_wnoutrefresh(WINDOW *w) {
   werase(w);
   wnoutrefresh(w);
@@ -1034,11 +1043,11 @@ static struct gpu_info *get_device_by_id(struct list_head *devices, unsigned id)
   return NULL;
 }
 
-// Value of an encode or decode meter: the rate, followed by the busiest engine
-// when the backend measures it, with a shorter label, or not at all, when it
-// does not fit
-static void encode_decode_meter_value(char *buff, size_t size, WINDOW *win, const char *prelude, bool legacy,
-                                      unsigned rate, bool busiest_valid, unsigned busiest) {
+// Value of a meter averaging several engines, as the encode, decode or
+// utilization ones: the rate, followed by the busiest engine when the backend
+// measures it, with a shorter label, or not at all, when it does not fit
+static void busiest_engine_meter_value(char *buff, size_t size, WINDOW *win, const char *prelude, bool legacy,
+                                       unsigned rate, bool busiest_valid, unsigned busiest) {
   int value_space = nvtop_meter_value_space(win, prelude, legacy);
   snprintf(buff, size, "%u%%", rate);
   if (!busiest_valid)
@@ -1106,9 +1115,9 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     if (display_encode) {
       unsigned rate =
           GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate) ? device->dynamic_info.encoder_rate : 0;
-      encode_decode_meter_value(buff, sizeof(buff), encode_win, "ENC", legacy_meters, rate,
-                                GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate),
-                                device->dynamic_info.encoder_busiest_engine_rate);
+      busiest_engine_meter_value(buff, sizeof(buff), encode_win, "ENC", legacy_meters, rate,
+                                 GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate),
+                                 device->dynamic_info.encoder_busiest_engine_rate);
       nvtop_meter_draw(encode_win, "ENC", rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
     }
     if (display_decode) {
@@ -1116,13 +1125,23 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
           GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate) ? device->dynamic_info.decoder_rate : 0;
       // A shared meter shows the decoder values, like decoder_rate
       const char *prelude = device->static_info.encode_decode_shared ? "ENC/DEC" : "DEC";
-      encode_decode_meter_value(buff, sizeof(buff), decode_win, prelude, legacy_meters, rate,
-                                GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate),
-                                device->dynamic_info.decoder_busiest_engine_rate);
+      busiest_engine_meter_value(buff, sizeof(buff), decode_win, prelude, legacy_meters, rate,
+                                 GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate),
+                                 device->dynamic_info.decoder_busiest_engine_rate);
       nvtop_meter_draw(decode_win, prelude, rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
     }
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate)) {
-      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate)) {
+      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_busiest_engine_rate)) {
+        // The average of several engines hides a single busy one: the value gives the busiest
+        busiest_engine_meter_value(buff, sizeof(buff), gpu_util_win, DEVICE_UNIT_NAME(device), legacy_meters,
+                                   device->dynamic_info.gpu_util_rate, true,
+                                   device->dynamic_info.gpu_util_busiest_engine_rate);
+        bool effective = GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate);
+        nvtop_meter_draw(gpu_util_win, DEVICE_UNIT_NAME(device), device->dynamic_info.gpu_util_rate,
+                         effective && interface->options.meter_effective_load,
+                         effective ? device->dynamic_info.effective_load_rate : 0, buff, legacy_meters, meter_glyphs,
+                         meter_levels);
+      } else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate)) {
         int value_space = nvtop_meter_value_space(gpu_util_win, DEVICE_UNIT_NAME(device), legacy_meters);
         snprintf(buff, 1024, "%u%%(eff %u%%)", device->dynamic_info.gpu_util_rate,
                  device->dynamic_info.effective_load_rate);
@@ -1274,16 +1293,18 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
 
     // POWER
     werase(dev->power_info);
+    char power[16], power_max[16];
+    format_power(power, sizeof(power), device->dynamic_info.power_draw);
+    format_power(power_max, sizeof(power_max), device->dynamic_info.power_draw_max);
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
         GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3u / %3u W", device->dynamic_info.power_draw / 1000,
-                device->dynamic_info.power_draw_max / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW %3s / %3s W", power, power_max);
     else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
              !GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3u W", device->dynamic_info.power_draw / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW %3s W", power);
     else if (!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
              GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW N/A / %3u W", device->dynamic_info.power_draw_max / 1000);
+      mvwprintw(dev->power_info, 0, 0, "POW N/A / %3s W", power_max);
     else
       mvwprintw(dev->power_info, 0, 0, "POW N/A W");
     mvwchgat(dev->power_info, 0, 0, 3, 0, cyan_color, NULL);
@@ -1404,20 +1425,30 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     }
 #else
     if (!device->static_info.c2c_attachment) {
-      wcolor_set(dev->pcie_info, magenta_color, NULL);
-      wprintw(dev->pcie_info, " RX: ");
-      wstandend(dev->pcie_info);
-      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_rx))
-        print_data_at_scale(dev->pcie_info, device->dynamic_info.pcie_rx);
-      else
-        wprintw(dev->pcie_info, "N/A");
-      wcolor_set(dev->pcie_info, magenta_color, NULL);
-      wprintw(dev->pcie_info, " TX: ");
-      wstandend(dev->pcie_info);
-      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_tx))
-        print_data_at_scale(dev->pcie_info, device->dynamic_info.pcie_tx);
-      else
-        wprintw(dev->pcie_info, "N/A");
+      // Some devices only report the throughput of both directions together
+      if (!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_rx) &&
+          !GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_tx) &&
+          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_throughput)) {
+        wcolor_set(dev->pcie_info, magenta_color, NULL);
+        wprintw(dev->pcie_info, " Throughput: ");
+        wstandend(dev->pcie_info);
+        print_data_at_scale(dev->pcie_info, device->dynamic_info.pcie_throughput);
+      } else {
+        wcolor_set(dev->pcie_info, magenta_color, NULL);
+        wprintw(dev->pcie_info, " RX: ");
+        wstandend(dev->pcie_info);
+        if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_rx))
+          print_data_at_scale(dev->pcie_info, device->dynamic_info.pcie_rx);
+        else
+          wprintw(dev->pcie_info, "N/A");
+        wcolor_set(dev->pcie_info, magenta_color, NULL);
+        wprintw(dev->pcie_info, " TX: ");
+        wstandend(dev->pcie_info);
+        if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_tx))
+          print_data_at_scale(dev->pcie_info, device->dynamic_info.pcie_tx);
+        else
+          wprintw(dev->pcie_info, "N/A");
+      }
     }
 #endif
 
@@ -3178,15 +3209,15 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
     else
       printf("%s\"fan_rpm\": null,\n", indent_level_four);
 
-    // Power draw, truncated to whole watts
+    // Power draw, in milliwatts as the backends report it
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw))
-      printf("%s\"%s\": \"%uW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw / 1000);
+      printf("%s\"%s\": \"%umW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw);
     else
       printf("%s\"%s\": null,\n", indent_level_four, power_field);
 
     // Maximum power draw
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      printf("%s\"power_draw_max\": \"%uW\",\n", indent_level_four, device->dynamic_info.power_draw_max / 1000);
+      printf("%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
       printf("%s\"power_draw_max\": null,\n", indent_level_four);
 
@@ -3195,6 +3226,10 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("%s\"%s\": \"%u%%\",\n", indent_level_four, gpu_util_field, device->dynamic_info.gpu_util_rate);
     else
       printf("%s\"%s\": null,\n", indent_level_four, gpu_util_field);
+    // Only on devices that measure it, so the output is unchanged otherwise
+    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_busiest_engine_rate))
+      printf("%s\"%s_busiest_engine\": \"%u%%\",\n", indent_level_four, gpu_util_field,
+             device->dynamic_info.gpu_util_busiest_engine_rate);
 
     // Encode / Decode
     if (device->static_info.encode_decode_shared) {
@@ -3295,6 +3330,11 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("%s\"pcie_tx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_tx);
     else
       printf("%s\"pcie_tx\": null,\n", indent_level_four);
+
+    // Both directions together, only for the devices that do not report them apart, so the output is unchanged
+    // otherwise
+    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_throughput))
+      printf("%s\"pcie_throughput\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_throughput);
 
     // NVLink-C2C attachment, when the device uses one instead of a PCIe link
     printf("%s\"c2c_attachment\": %s,\n", indent_level_four, device->static_info.c2c_attachment ? "true" : "false");
