@@ -274,6 +274,19 @@ The GPU usage of ROCm/HIP processes is shown on these GPUs and kernels:
 On other GPUs and older kernels, ROCm/HIP processes are listed without their GPU
 usage.
 
+Depending on the GPU and the kernel, NVTOP also shows:
+
+| Information | GPUs |
+| --- | --- |
+| Encode/decode usage of the whole GPU, including the processes NVTOP cannot see | RDNA 3, RDNA 4, MI300, APUs from Phoenix to Strix Halo |
+| SoC, fabric and video clocks, in the GPU information bar (`-i`) | Radeon VII and later, Renoir and later APUs |
+| PCIe throughput, both directions together | MI300 |
+| Power of the graphics alone, rather than of the whole chip | Strix Point, Krackan, Strix Halo |
+| Memory traffic of the whole chip, as RX and TX | Strix Point, Krackan, Strix Halo and later APUs |
+
+The fan percentage follows the speed the fan spins at, when the GPU reports it,
+and the fan speed in RPM is shown when no percentage is available.
+
 ### Intel
 
 Intel GPUs are supported through the `i915` and `xe` drivers. Process monitoring
