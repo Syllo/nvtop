@@ -28,8 +28,10 @@
 //
 // The utilization of the video engines is decoded from v1.1 to v1.3 and v2.1, as a single value for the whole video
 // block, and per engine from v1.5, v1.7, v1.8 and v1.9 on. That of v3.0 is not: its unit depends on the driver
-// and the kernel version. The PCIe bandwidth, not split by direction,
-// is decoded from v1.5, v1.7, v1.8 and v1.9 on.
+// and the kernel version. The PCIe bandwidth, not split by direction, is decoded from v1.5, v1.7, v1.8 and v1.9 on.
+// The SoC and video clocks are decoded from every revision that has them: v1.0 to v1.3, v1.5, v1.7, v1.8, v1.9 on,
+// v2.1 to v2.4 and v3.0. The fabric clock is decoded from v3.0 only: most APUs of v2.1 to v2.4 hold the memory clock
+// in its place.
 //
 // The leading fields of the tables up to the PCIe link, as laid out in the kernel's kgd_pp_interface.h.
 // The layouts are those of a 64-bit kernel, where 64-bit fields are 8-byte aligned, whatever nvtop is built for. Only
@@ -124,6 +126,11 @@ struct amdgpu_gpu_metrics_v1_7_head {
 #define AMDGPU_METRICS_V1_5_PCIE_BANDWIDTH_INST 136
 #define AMDGPU_METRICS_V1_7_PCIE_BANDWIDTH_INST 96 // v1.8 as well, as laid out in a 64-bit kernel
 
+// The current SoC and video clocks of v1.5, v1.7 and v1.8, one per die or engine, in MHz
+#define AMDGPU_METRICS_V1_5_CURRENT_SOCCLK 328 // 4 instances, followed by those of VCLK and DCLK
+#define AMDGPU_METRICS_V1_7_CURRENT_SOCCLK 312 // v1.8 as well, as laid out in a 64-bit kernel
+#define AMDGPU_METRICS_CLOCK_INSTANCES 4
+
 // The per-partition statistics of v1.7 and v1.8, at the end of their tables, as laid out in a 64-bit kernel
 #define AMDGPU_METRICS_V1_7_SIZE 2208
 #define AMDGPU_METRICS_V1_8_SIZE 3872
@@ -204,6 +211,9 @@ enum {
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_WIDTH = 16,
   AMDGPU_METRICS_ATTR_ID_PCIE_LINK_SPEED = 17,
   AMDGPU_METRICS_ATTR_ID_PCIE_BANDWIDTH_INST = 23,
+  AMDGPU_METRICS_ATTR_ID_CURRENT_SOCCLK = 34,
+  AMDGPU_METRICS_ATTR_ID_CURRENT_VCLK0 = 35,
+  AMDGPU_METRICS_ATTR_ID_CURRENT_DCLK0 = 36,
   AMDGPU_METRICS_ATTR_ID_VCN_BUSY = 42,
 };
 enum {
@@ -219,6 +229,7 @@ enum {
 };
 enum {
   AMDGPU_METRICS_UNIT_NONE = 0,
+  AMDGPU_METRICS_UNIT_CLOCK_1 = 1, // MHz
   AMDGPU_METRICS_UNIT_SPEED_1 = 6, // GT/s
   AMDGPU_METRICS_UNIT_SPEED_2 = 7, // 0.1 GT/s
   AMDGPU_METRICS_UNIT_BW_1 = 8,    // GB/s
@@ -240,6 +251,22 @@ struct amdgpu_metrics_engine_activity {
 // Decodes the utilization of the video engines from the gpu_metrics table
 bool amdgpu_gpu_metrics_video_activity(const void *metrics, size_t size,
                                        struct amdgpu_metrics_engine_activity *activity);
+
+// The clock domains reported besides the graphics and memory ones
+enum amdgpu_metrics_clock {
+  AMDGPU_METRICS_CLOCK_SOC,
+  AMDGPU_METRICS_CLOCK_FABRIC,
+  AMDGPU_METRICS_CLOCK_VIDEO0, // VCLK and DCLK of the first video engine
+  AMDGPU_METRICS_CLOCK_DECODE0,
+  AMDGPU_METRICS_CLOCK_VIDEO1, // Of the second one
+  AMDGPU_METRICS_CLOCK_DECODE1,
+  AMDGPU_METRICS_CLOCK_VPE, // Video processing engine
+  AMDGPU_METRICS_CLOCK_COUNT,
+};
+
+// Decodes the clocks of the domains above from the gpu_metrics table, in MHz, 0 for those it does not report. Fails
+// when it reports none.
+bool amdgpu_gpu_metrics_clocks(const void *metrics, size_t size, unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT]);
 
 // Decodes the instantaneous PCIe bandwidth of the device from the gpu_metrics table, in whole GB/s, as the driver
 // rounds it. It is a single value: neither the driver nor the firmware headers say whether it sums both directions.

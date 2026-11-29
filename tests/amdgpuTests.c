@@ -42,12 +42,24 @@
 #define V1_7_XCP_VCN_BUSY 96 // 4 engines in each partition
 #define V1_8_XCP_VCN_BUSY 112
 #define V1_7_X86_32_SIZE 2192 // The table of a 32-bit x86 kernel, laid out differently
+// The current clocks, in MHz: SoC, then VCLK and DCLK of both video engines, 2 bytes apart from VCLK on
+#define V1_0_SOCCLK 56
+#define V1_0_X86_32_SOCCLK 52
+#define V1_3_SOCCLK 56 // v1.1 and v1.2 as well
+#define V1_3_VCLK0 60
+// Of MI300, 4 instances of SoC, VCLK and DCLK clocks
+#define V1_5_SOCCLK 328
+#define V1_7_SOCCLK 312 // v1.8 as well
 // The APU tables (formats 2 and 3)
 #define V2_1_SIZE 120
 #define V2_4_SIZE 168
 #define V2_1_MM_ACTIVITY 30 // v2.2 to v2.4 as well
 #define V3_0_SIZE 264
 #define V3_0_VCN_ACTIVITY 44
+#define V2_1_SOCCLK 78  // Then the memory, fabric, VCLK and DCLK clocks
+#define V3_0_SOCCLK 176 // Then VPECLK, the NPU clock, fabric and VCLK
+// The kernel's attribute IDs and unit of the v1.9 current clocks
+enum { ATTR_ID_CURRENT_SOCCLK = 34, ATTR_ID_CURRENT_VCLK0 = 35, ATTR_ID_CURRENT_DCLK0 = 36, UNIT_CLOCK_1 = 1 };
 // The instantaneous PCIe bandwidth, in GB/s
 #define V1_5_PCIE_BANDWIDTH_INST 136
 #define V1_7_PCIE_BANDWIDTH_INST 96 // v1.8 as well
@@ -509,6 +521,103 @@ static bool metrics_video_apu(void) {
   return true;
 }
 
+static bool clocks_are(const unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT], unsigned soc, unsigned fabric, unsigned vclk0,
+                       unsigned dclk0, unsigned vclk1, unsigned dclk1, unsigned vpe) {
+  return clocks[AMDGPU_METRICS_CLOCK_SOC] == soc && clocks[AMDGPU_METRICS_CLOCK_FABRIC] == fabric &&
+         clocks[AMDGPU_METRICS_CLOCK_VIDEO0] == vclk0 && clocks[AMDGPU_METRICS_CLOCK_DECODE0] == dclk0 &&
+         clocks[AMDGPU_METRICS_CLOCK_VIDEO1] == vclk1 && clocks[AMDGPU_METRICS_CLOCK_DECODE1] == dclk1 &&
+         clocks[AMDGPU_METRICS_CLOCK_VPE] == vpe;
+}
+
+/* The dGPUs report their current clocks, a gated video engine at 0 */
+static bool metrics_clocks_dgpu(void) {
+  unsigned char table[256];
+  unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT];
+  size_t size = metrics_table(table, V1_3_SIZE, 3);
+  CHECK(!amdgpu_gpu_metrics_clocks(table, size, clocks)); // Not reported
+  put_u16(table, V1_3_SOCCLK, 1200);
+  put_u16(table, V1_3_VCLK0, 900);
+  put_u16(table, V1_3_VCLK0 + 2, 800);
+  put_u16(table, V1_3_VCLK0 + 4, 0);
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks));
+  CHECK(clocks_are(clocks, 1200, 0, 900, 800, 0, 0, 0));
+  // v1.0, from 64-bit and 32-bit x86 kernels
+  size = metrics_table(table, V1_0_SIZE, 0);
+  put_u16(table, V1_0_SOCCLK, 1100);
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks) && clocks_are(clocks, 1100, 0, 0, 0, 0, 0, 0));
+  size = metrics_table(table, V1_0_X86_32_SIZE, 0);
+  put_u16(table, V1_0_X86_32_SOCCLK, 1000);
+  put_u16(table, V1_0_X86_32_SOCCLK + 10, 700); // DCLK1
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks) && clocks_are(clocks, 1000, 0, 0, 0, 0, 700, 0));
+  return true;
+}
+
+/* MI300 reports a clock per die or engine: the highest one is kept */
+static bool metrics_clocks_mi300(void) {
+  static unsigned char table[4096];
+  unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT];
+  const struct {
+    uint8_t revision;
+    uint16_t size;
+    size_t socclk;
+  } tables[] = {{5, V1_5_SIZE, V1_5_SOCCLK}, {7, V1_7_SIZE, V1_7_SOCCLK}, {8, V1_8_SIZE, V1_7_SOCCLK}};
+  for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
+    size_t size = metrics_table(table, tables[i].size, tables[i].revision);
+    put_u16(table, tables[i].socclk, 1100);
+    put_u16(table, tables[i].socclk + 2, 1300);
+    put_u16(table, tables[i].socclk + 8 + 6, 1500); // The last VCLK
+    put_u16(table, tables[i].socclk + 16, 1400);    // The first DCLK
+    CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks));
+    CHECK(clocks_are(clocks, 1300, 0, 1500, 1400, 0, 0, 0));
+  }
+  // A 32-bit kernel lays out v1.7 differently
+  metrics_table(table, V1_7_X86_32_SIZE, 7);
+  put_u16(table, V1_7_SOCCLK, 1100);
+  CHECK(!amdgpu_gpu_metrics_clocks(table, V1_7_X86_32_SIZE, &clocks[0]));
+  // v1.9
+  struct metrics_stream stream;
+  const uint16_t socclk[] = {1100, 1300, 0xffff, 0xffff}, vclk[] = {0, 0, 0, 0},
+                 dclk[] = {1400, 0xffff, 0xffff, 0xffff};
+  typical_stream(&stream, AMDGPU_METRICS_UNIT_SPEED_2, 16, 320);
+  stream_u16_array(&stream, UNIT_CLOCK_1, ATTR_ID_CURRENT_SOCCLK, socclk, 4);
+  stream_u16_array(&stream, UNIT_CLOCK_1, ATTR_ID_CURRENT_VCLK0, vclk, 4);
+  stream_u16_array(&stream, UNIT_TEMP_1, ATTR_ID_CURRENT_DCLK0, dclk, 4); // In another unit
+  CHECK(amdgpu_gpu_metrics_clocks(stream.table, stream_end(&stream), clocks));
+  CHECK(clocks_are(clocks, 1300, 0, 0, 0, 0, 0, 0));
+  return true;
+}
+
+static bool metrics_clocks_apu(void) {
+  unsigned char table[512];
+  unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT];
+  size_t size = apu_table(table, V2_4_SIZE, 2, 4);
+  CHECK(!amdgpu_gpu_metrics_clocks(table, size, clocks));
+  put_u16(table, V2_1_SOCCLK, 800);
+  put_u16(table, V2_1_SOCCLK + 2, 2800); // Memory, not an extra clock
+  put_u16(table, V2_1_SOCCLK + 4, 1600); // Fabric, the memory clock on most of these APUs: left out
+  put_u16(table, V2_1_SOCCLK + 6, 900);
+  put_u16(table, V2_1_SOCCLK + 8, 700);
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks));
+  CHECK(clocks_are(clocks, 800, 0, 900, 700, 0, 0, 0));
+  // Phoenix reports only the averaged clocks, 12 bytes before the current ones, in the same order
+  size = apu_table(table, V2_1_SIZE, 2, 1);
+  put_u16(table, V2_1_SOCCLK - 12, 700);
+  put_u16(table, V2_1_SOCCLK - 12 + 4, 1500);
+  put_u16(table, V2_1_SOCCLK - 12 + 6, 600);
+  put_u16(table, V2_1_SOCCLK - 12 + 8, 0); // Gated
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks));
+  CHECK(clocks_are(clocks, 700, 0, 600, 0, 0, 0, 0));
+  size = apu_table(table, V3_0_SIZE, 3, 0);
+  put_u16(table, V3_0_SOCCLK, 900);
+  put_u16(table, V3_0_SOCCLK + 2, 600);  // VPECLK
+  put_u16(table, V3_0_SOCCLK + 4, 1800); // The NPU clock, not one of the GPU
+  put_u16(table, V3_0_SOCCLK + 6, 2000);
+  put_u16(table, V3_0_SOCCLK + 8, 1000);
+  CHECK(amdgpu_gpu_metrics_clocks(table, size, clocks));
+  CHECK(clocks_are(clocks, 900, 2000, 1000, 0, 0, 0, 600));
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -530,6 +639,9 @@ int main(int argc, char **argv) {
       {"metrics_video_v1_7_v1_8", metrics_video_v1_7_v1_8},
       {"metrics_video_v1_9", metrics_video_v1_9},
       {"metrics_video_apu", metrics_video_apu},
+      {"metrics_clocks_dgpu", metrics_clocks_dgpu},
+      {"metrics_clocks_mi300", metrics_clocks_mi300},
+      {"metrics_clocks_apu", metrics_clocks_apu},
       {"metrics_pcie_bandwidth_fixed", metrics_pcie_bandwidth_fixed},
       {"metrics_pcie_bandwidth_v1_9", metrics_pcie_bandwidth_v1_9},
   };

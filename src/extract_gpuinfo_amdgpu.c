@@ -1126,6 +1126,26 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     }
   }
 
+  // The SoC, fabric and video clocks; those of the second video engine and of the video processing engine say less
+  // about how the GPU performs
+  static const struct {
+    enum amdgpu_metrics_clock clock;
+    const char *name;
+    bool secondary;
+  } extra_clocks[] = {
+      {AMDGPU_METRICS_CLOCK_SOC, "SOCCLK", false},  {AMDGPU_METRICS_CLOCK_FABRIC, "FCLK", false},
+      {AMDGPU_METRICS_CLOCK_VIDEO0, "VCLK", false}, {AMDGPU_METRICS_CLOCK_DECODE0, "DCLK", false},
+      {AMDGPU_METRICS_CLOCK_VIDEO1, "VCLK1", true}, {AMDGPU_METRICS_CLOCK_DECODE1, "DCLK1", true},
+      {AMDGPU_METRICS_CLOCK_VPE, "VPECLK", true},
+  };
+  unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT];
+  if (amdgpu_gpu_metrics_clocks(gpu_metrics, gpu_metrics_size, clocks)) {
+    for (size_t i = 0; i < sizeof(extra_clocks) / sizeof(*extra_clocks); ++i)
+      if (clocks[extra_clocks[i].clock])
+        gpuinfo_add_extra_clock(dynamic_info, extra_clocks[i].name, clocks[extra_clocks[i].clock],
+                                extra_clocks[i].secondary);
+  }
+
   // PCIe bandwidth
   if (gpu_info->PCIeBW) {
     // According to https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/pm/amdgpu_pm.c, under the pcie_bw

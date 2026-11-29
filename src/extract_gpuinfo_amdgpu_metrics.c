@@ -297,3 +297,127 @@ bool amdgpu_gpu_metrics_pcie_bandwidth(const void *metrics, size_t size, uint64_
   *gigabytes_per_second = bandwidth;
   return true;
 }
+
+// A clock in MHz, or 0 for all ones (not reported) and implausible values
+static unsigned clock_mhz(uint64_t value) { return value > 0 && value < 0xffff ? (unsigned)value : 0; }
+
+// The highest of the clocks reported for several dies or engines
+static unsigned highest_clock(const unsigned char *values, unsigned count) {
+  unsigned highest = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    uint16_t value;
+    memcpy(&value, values + i * sizeof(value), sizeof(value));
+    unsigned mhz = clock_mhz(value);
+    highest = mhz > highest ? mhz : highest;
+  }
+  return highest;
+}
+
+static unsigned highest_attribute_clock(const unsigned char *metrics, size_t size, unsigned id) {
+  struct metrics_attribute attribute;
+  if (!v1_9_find_attribute(metrics, size, id, &attribute) || attribute.unit != AMDGPU_METRICS_UNIT_CLOCK_1)
+    return 0;
+  unsigned highest = 0;
+  for (unsigned i = 0; i < attribute.instances; ++i) {
+    unsigned mhz = clock_mhz(attribute_instance(&attribute, i));
+    highest = mhz > highest ? mhz : highest;
+  }
+  return highest;
+}
+
+// v1.0 to v1.3: the current clocks are graphics, SoC, memory, then VCLK and DCLK of both video engines. RDNA 4 reports
+// those of the first video engine for the second one as well.
+static void dgpu_current_clocks(const uint16_t current_clocks[7], unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT]) {
+  clocks[AMDGPU_METRICS_CLOCK_SOC] = clock_mhz(current_clocks[1]);
+  clocks[AMDGPU_METRICS_CLOCK_VIDEO0] = clock_mhz(current_clocks[3]);
+  clocks[AMDGPU_METRICS_CLOCK_DECODE0] = clock_mhz(current_clocks[4]);
+  clocks[AMDGPU_METRICS_CLOCK_VIDEO1] = clock_mhz(current_clocks[5]);
+  clocks[AMDGPU_METRICS_CLOCK_DECODE1] = clock_mhz(current_clocks[6]);
+}
+
+bool amdgpu_gpu_metrics_clocks(const void *metrics, size_t size, unsigned clocks[AMDGPU_METRICS_CLOCK_COUNT]) {
+  memset(clocks, 0, AMDGPU_METRICS_CLOCK_COUNT * sizeof(*clocks));
+  struct amdgpu_metrics_table_header header;
+  size = metrics_table_size(metrics, size, &header);
+  if (!size)
+    return false;
+  const unsigned char *table = metrics;
+  if (header.format_revision == 2) {
+    if (!is_apu_v2_1(&header, size))
+      return false;
+    struct amdgpu_gpu_metrics_v2_1_head head;
+    memcpy(&head, metrics, sizeof(head));
+    // Renoir and Van Gogh report the current clocks, Rembrandt, Mendocino, Phoenix and the older Van Gogh firmware only
+    // the averaged ones, in the order graphics, SoC, memory, fabric, VCLK and DCLK. The fabric clock is left out: all
+    // but Renoir report the memory clock in its place.
+    const uint16_t current[] = {head.current_socclk, head.current_vclk, head.current_dclk};
+    const uint16_t averaged[] = {head.average_clocks[1], head.average_clocks[4], head.average_clocks[5]};
+    const enum amdgpu_metrics_clock domains[] = {AMDGPU_METRICS_CLOCK_SOC, AMDGPU_METRICS_CLOCK_VIDEO0,
+                                                 AMDGPU_METRICS_CLOCK_DECODE0};
+    for (size_t i = 0; i < sizeof(domains) / sizeof(*domains); ++i)
+      clocks[domains[i]] = current[i] != 0xffff ? clock_mhz(current[i]) : clock_mhz(averaged[i]);
+  } else if (header.format_revision == 3) {
+    if (!is_apu_v3_0(&header, size))
+      return false;
+    struct amdgpu_gpu_metrics_v3_0_head head; // Only time filtered clocks
+    memcpy(&head, metrics, sizeof(head));
+    clocks[AMDGPU_METRICS_CLOCK_SOC] = clock_mhz(head.average_socclk_frequency);
+    clocks[AMDGPU_METRICS_CLOCK_FABRIC] = clock_mhz(head.average_fclk_frequency);
+    clocks[AMDGPU_METRICS_CLOCK_VIDEO0] = clock_mhz(head.average_vclk_frequency);
+    clocks[AMDGPU_METRICS_CLOCK_VPE] = clock_mhz(head.average_vpeclk_frequency);
+  } else {
+    switch (header.content_revision) {
+    case 0:
+      if (size >= sizeof(struct amdgpu_gpu_metrics_v1_0_head)) {
+        struct amdgpu_gpu_metrics_v1_0_head head;
+        memcpy(&head, metrics, sizeof(head));
+        dgpu_current_clocks(head.current_clocks, clocks);
+      } else if (size >= sizeof(struct amdgpu_gpu_metrics_v1_0_x86_32_head)) { // A table from a 32-bit x86 kernel
+        struct amdgpu_gpu_metrics_v1_0_x86_32_head head;
+        memcpy(&head, metrics, sizeof(head));
+        dgpu_current_clocks(head.current_clocks, clocks);
+      }
+      break;
+    case 1:
+    case 2:
+    case 3:
+      if (size >= sizeof(struct amdgpu_gpu_metrics_v1_1_head)) {
+        struct amdgpu_gpu_metrics_v1_1_head head;
+        memcpy(&head, metrics, sizeof(head));
+        dgpu_current_clocks(head.current_clocks, clocks);
+      }
+      break;
+    case 5:
+    case 7:
+    case 8: {
+      size_t socclk = AMDGPU_METRICS_V1_5_CURRENT_SOCCLK;
+      size_t needed = socclk + 3 * AMDGPU_METRICS_CLOCK_INSTANCES * sizeof(uint16_t);
+      if (header.content_revision != 5) {
+        // Only laid out as in a 64-bit kernel table, which is larger than in a 32-bit one
+        socclk = AMDGPU_METRICS_V1_7_CURRENT_SOCCLK;
+        needed = header.content_revision == 7 ? AMDGPU_METRICS_V1_7_SIZE : AMDGPU_METRICS_V1_8_SIZE;
+      }
+      if (size < needed)
+        return false;
+      const size_t instances_size = AMDGPU_METRICS_CLOCK_INSTANCES * sizeof(uint16_t);
+      clocks[AMDGPU_METRICS_CLOCK_SOC] = highest_clock(table + socclk, AMDGPU_METRICS_CLOCK_INSTANCES);
+      clocks[AMDGPU_METRICS_CLOCK_VIDEO0] =
+          highest_clock(table + socclk + instances_size, AMDGPU_METRICS_CLOCK_INSTANCES);
+      clocks[AMDGPU_METRICS_CLOCK_DECODE0] =
+          highest_clock(table + socclk + 2 * instances_size, AMDGPU_METRICS_CLOCK_INSTANCES);
+      break;
+    }
+    default:
+      if (header.content_revision < 9)
+        return false;
+      clocks[AMDGPU_METRICS_CLOCK_SOC] = highest_attribute_clock(table, size, AMDGPU_METRICS_ATTR_ID_CURRENT_SOCCLK);
+      clocks[AMDGPU_METRICS_CLOCK_VIDEO0] = highest_attribute_clock(table, size, AMDGPU_METRICS_ATTR_ID_CURRENT_VCLK0);
+      clocks[AMDGPU_METRICS_CLOCK_DECODE0] = highest_attribute_clock(table, size, AMDGPU_METRICS_ATTR_ID_CURRENT_DCLK0);
+      break;
+    }
+  }
+  for (unsigned i = 0; i < AMDGPU_METRICS_CLOCK_COUNT; ++i)
+    if (clocks[i])
+      return true;
+  return false;
+}
