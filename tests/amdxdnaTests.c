@@ -393,6 +393,8 @@ static bool firmware_utilization(void) {
   gpuinfo_amd_npu_refresh_dynamic_info(&npu->base);
   const struct gpuinfo_dynamic_info *dynamic_info = &npu->base.dynamic_info;
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_util_rate) && dynamic_info->gpu_util_rate == 50);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_util_busiest_engine_rate) &&
+        dynamic_info->gpu_util_busiest_engine_rate == 60);
   CHECK(npu->base.gpu_util_rate_measured);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, power_draw) && dynamic_info->power_draw == 1500);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_clock_speed) && dynamic_info->gpu_clock_speed == 1800);

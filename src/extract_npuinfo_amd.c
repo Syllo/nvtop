@@ -466,7 +466,10 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   if (nread <= 0 || !amdgpu_gpu_metrics_npu(metrics, nread, &firmware))
     return;
   if (firmware.activity_valid) {
+    // The average over the columns, and the busiest column, which the average hides
     SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, firmware.activity.average);
+    if (firmware.activity.engines > 1)
+      SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_busiest_engine_rate, firmware.activity.busiest);
     npu->base.gpu_util_rate_measured = true;
   }
   if (firmware.power_valid)
