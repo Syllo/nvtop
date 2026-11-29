@@ -24,6 +24,7 @@
 
 #include "nvtop/common.h"
 #include "nvtop/device_discovery.h"
+#include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/time.h"
@@ -133,6 +134,7 @@ struct gpu_info_amdgpu {
   unsigned hotspotTempSensor; // N of the hwmon tempN_* "junction" sensor, 0 if there is none
   unsigned memTempSensor;  // N of the hwmon tempN_* "mem" sensor, 0 if there is none
   FILE *PCIeBW;         // FILE* for this device PCIe bandwidth over one second
+  int gpuMetricsFD;     // The power management firmware metrics, -1 if unavailable
   FILE *powerCap;       // FILE* for this device power cap
   FILE *powerCapDefault;
 
@@ -272,6 +274,8 @@ static void gpuinfo_amdgpu_shutdown(void) {
       fclose(gpu_info->memTempFILE);
     if (gpu_info->PCIeBW)
       fclose(gpu_info->PCIeBW);
+    if (gpu_info->gpuMetricsFD >= 0)
+      close(gpu_info->gpuMetricsFD);
     if (gpu_info->powerCap)
       fclose(gpu_info->powerCap);
     if (gpu_info->powerCapDefault)
@@ -437,6 +441,7 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
     if (!gpu_info->PCIeBW)
       close(pcieBWFD);
   }
+  gpu_info->gpuMetricsFD = openat(sysfsFD, "gpu_metrics", O_RDONLY);
 
   close(sysfsFD);
 }
@@ -567,6 +572,14 @@ static int readAttributeFromDevice(nvtop_device *dev, const char *sysAttr, const
   int nread = vsscanf(val, format, args);
   va_end(args);
   return nread;
+}
+
+static bool amdgpuReadFirmwarePcieLink(struct gpu_info_amdgpu *gpu_info, nvtop_pcie_link *link) {
+  if (gpu_info->gpuMetricsFD < 0)
+    return false;
+  unsigned char metrics[4096]; // The kernel bounds the table to a page; v1.8 takes 3872 bytes
+  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, sizeof(metrics), 0);
+  return nread > 0 && amdgpu_gpu_metrics_pcie_link(metrics, nread, link);
 }
 
 // Returns the N of the hwmon tempN_* sensor labelled `label`, or 0 if there is none.
@@ -1056,9 +1069,18 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, out32 * 1000);
   }
 
-  nvtop_pcie_link curr_link_characteristics;
-  int ret = nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics);
-  if (ret >= 0) {
+  // The PCI tree of a virtual machine does not contain the link of the card to the host, only emulated ports, but the
+  // firmware reports it: it bounds the link as well.
+  nvtop_pcie_link curr_link_characteristics, firmware_link;
+  bool link_valid = nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics) >= 0;
+  if (amdgpuReadFirmwarePcieLink(gpu_info, &firmware_link)) {
+    if (!link_valid || firmware_link.speed < curr_link_characteristics.speed)
+      curr_link_characteristics.speed = firmware_link.speed;
+    if (!link_valid || firmware_link.width < curr_link_characteristics.width)
+      curr_link_characteristics.width = firmware_link.width;
+    link_valid = true;
+  }
+  if (link_valid) {
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_width, curr_link_characteristics.width);
     unsigned pcieGen = nvtop_pcie_gen_from_link_speed(curr_link_characteristics.speed);
     SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_gen, pcieGen);

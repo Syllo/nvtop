@@ -221,6 +221,43 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   endforeach()
 endif()
 
+# The PCIe link lookup, checked on the PCI devices of the machine running the tests.
+if(BUILD_TESTING AND NVTOP_DEVICE_DISCOVERY_LIBRARY)
+  add_executable(pcieLinkTests pcieLinkTests.c ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c)
+  target_include_directories(pcieLinkTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(pcieLinkTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
+  set_property(TARGET pcieLinkTests PROPERTY C_STANDARD 11)
+  target_link_libraries(pcieLinkTests PRIVATE ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(pcieLinkTests)
+  add_test(NAME PcieLink.sysfs COMMAND pcieLinkTests)
+  set_tests_properties(PcieLink.sysfs PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# The amdgpu tests decode gpu_metrics tables and need no AMD GPU.
+if(BUILD_TESTING AND AMDGPU_SUPPORT)
+  add_executable(amdgpuTests
+    amdgpuTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(amdgpuTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(amdgpuTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(amdgpuTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET amdgpuTests PROPERTY C_STANDARD 11)
+  target_link_libraries(amdgpuTests PRIVATE m ${CMAKE_DL_LIBS})
+  add_sanitizers(amdgpuTests)
+  foreach (test_case metrics_navi31_passthrough metrics_speeds metrics_v1_0_layout metrics_v1_0_x86_32_layout
+                    metrics_unreported metrics_other_tables metrics_truncated metrics_v1_5_to_v1_8
+                    metrics_v1_9_stream metrics_v1_9_unreported metrics_v1_9_malformed)
+    add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
+  endforeach()
+endif()
+
 # The test target only runs the test programs. check builds the ones of this
 # directory first, then runs them all, for the configuration being built
 # (multi-configuration generators need it).

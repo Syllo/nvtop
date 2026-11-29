@@ -282,44 +282,54 @@ nvtop_device *nvtop_enumerator_get_device_next(nvtop_device_enumerator *enumerat
 
 #endif // elif USE_LIBSYSTEMD
 
-static int pcie_walker_helper(nvtop_device *dev, nvtop_pcie_link *pcie_info, const char *link_speed_attr,
-                              const char *link_width_attr) {
-  bool valid = false;
-  const char *driver;
-  int ret = nvtop_device_get_driver(dev, &driver);
-  if (ret < 0)
-    return ret;
-  if (!strcmp(driver, "pcieport")) {
-    const char *speed_str, *width_str;
-    unsigned speed, width;
-    ret = nvtop_device_get_sysattr_value(dev, link_speed_attr, &speed_str);
-    if (ret < 0)
-      return ret;
-    ret = nvtop_device_get_sysattr_value(dev, link_width_attr, &width_str);
-    if (ret < 0)
-      return ret;
-    ret = sscanf(speed_str, "%u", &speed);
-    if (ret != 1)
-      return -1;
-    ret = sscanf(width_str, "%u", &width);
-    if (ret != 1)
-      return -1;
-    pcie_info->speed = pcie_info->speed > speed ? speed : pcie_info->speed;
-    pcie_info->width = pcie_info->width > width ? width : pcie_info->width;
-    valid = true;
+// Reads one PCIe link from a device on the path. Devices without a link report "Unknown" speed and a zero width
+// (e.g. root complex integrated endpoints), and non-PCIe devices have no such attribute: those are skipped.
+static bool read_pcie_link(nvtop_device *dev, const char *link_speed_attr, const char *link_width_attr,
+                           nvtop_pcie_link *link) {
+  const char *speed_str, *width_str;
+  if (nvtop_device_get_sysattr_value(dev, link_speed_attr, &speed_str) < 0 ||
+      nvtop_device_get_sysattr_value(dev, link_width_attr, &width_str) < 0)
+    return false;
+  if (sscanf(speed_str, "%u", &link->speed) != 1 || sscanf(width_str, "%u", &link->width) != 1)
+    return false;
+  return link->speed > 0 && link->width > 0;
+}
+
+// The class is cached by the kernel: reading it does not access the device
+static bool is_pci_bridge(nvtop_device *dev) {
+  const char *class_str;
+  unsigned pci_class;
+  return nvtop_device_get_sysattr_value(dev, "class", &class_str) >= 0 && sscanf(class_str, "%x", &pci_class) == 1 &&
+         (pci_class >> 16) == 0x06;
+}
+
+// The bandwidth available to the device is bounded by the slowest link between it and the host, so take the minimum
+// over the links of the bridges above it. Every bridge with a link counts, whether bound to a PCIe port driver or not,
+// and a bridge without one does not end the walk. Without any upstream bridge with a link, nothing is reported.
+static int pcie_walker(nvtop_device *dev, nvtop_pcie_link *pcie_info, const char *link_speed_attr,
+                       const char *link_width_attr) {
+  pcie_info->speed = UINT_MAX;
+  pcie_info->width = UINT_MAX;
+  bool found = false;
+  // Skip the starting device unless it is a bridge: reading its PCIe link attributes can runtime-resume it. Its parent
+  // port reports the same negotiated link, though its maximum capabilities can be higher than the device's.
+  if (!is_pci_bridge(dev) && nvtop_device_get_parent(dev, &dev) < 0)
+    return -ENOENT;
+  while (dev) {
+    nvtop_pcie_link link;
+    if (read_pcie_link(dev, link_speed_attr, link_width_attr, &link)) {
+      pcie_info->speed = pcie_info->speed > link.speed ? link.speed : pcie_info->speed;
+      pcie_info->width = pcie_info->width > link.width ? link.width : pcie_info->width;
+      found = true;
+    }
+    if (nvtop_device_get_parent(dev, &dev) < 0)
+      break;
   }
-  nvtop_device *parent;
-  ret = nvtop_device_get_parent(dev, &parent);
-  if (ret < 0)
-    return valid;
-  ret = pcie_walker_helper(parent, pcie_info, link_speed_attr, link_width_attr);
-  return valid || ret >= 0;
+  return found ? 0 : -ENOENT;
 }
 
 int nvtop_device_maximum_pcie_link(nvtop_device *dev, nvtop_pcie_link *pcie_info) {
-  pcie_info->speed = UINT_MAX;
-  pcie_info->width = UINT_MAX;
-  return pcie_walker_helper(dev, pcie_info, "max_link_speed", "max_link_width");
+  return pcie_walker(dev, pcie_info, "max_link_speed", "max_link_width");
 }
 
 int nvtop_device_current_pcie_link(nvtop_device *dev, nvtop_pcie_link *pcie_info) {
@@ -330,9 +340,7 @@ int nvtop_device_current_pcie_link(nvtop_device *dev, nvtop_pcie_link *pcie_info
   int ret = nvtop_device_new_from_syspath(&dev_samepath, path);
   if (ret < 0)
     return ret;
-  pcie_info->speed = UINT_MAX;
-  pcie_info->width = UINT_MAX;
-  ret = pcie_walker_helper(dev_samepath, pcie_info, "current_link_speed", "current_link_width");
+  ret = pcie_walker(dev_samepath, pcie_info, "current_link_speed", "current_link_width");
   nvtop_device_unref(dev_samepath);
   return ret;
 }
