@@ -65,6 +65,7 @@ enum interface_color {
 
 struct device_window {
   WINDOW *name_win; // Name of the GPU
+  // These utilization windows also serve the backend-selected HVX/HMX bars.
   WINDOW *gpu_util_enc_dec;
   WINDOW *gpu_util_no_enc_or_dec;
   WINDOW *gpu_util_no_enc_and_dec;
