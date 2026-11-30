@@ -274,7 +274,7 @@ static void alloc_device_window(unsigned int start_row, unsigned int start_col, 
     dwin->nvlink_info = NULL;
   }
 
-  // Line 3 = GPU used | MEM used | Encoder | Decoder
+  // Line 3 = GPU used | MEM used | Auxiliary utilization bars
 
   int remaining_cols = totalcol - 3 * spacer;
   int size_gpu, size_mem, size_encode, size_decode;
@@ -1175,27 +1175,39 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
       wstandend(dev->name_win);
     }
     wnoutrefresh(dev->name_win);
-    bool display_encode = false;
-    bool display_decode = false;
-    encode_decode_show_select(dev, GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate),
-                              GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate),
-                              device->dynamic_info.encoder_rate, device->dynamic_info.decoder_rate,
-                              interface->options.encode_decode_hiding_timer, device->static_info.encode_decode_shared,
-                              &display_encode, &display_decode);
+    const bool hvx_hmx = device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx;
+    const bool shared = !hvx_hmx && device->static_info.encode_decode_shared;
+    const bool first_valid = hvx_hmx ? GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hvx_util_rate)
+                                     : GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate);
+    const bool second_valid = hvx_hmx ? GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hmx_util_rate)
+                                      : GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate);
+    const unsigned first_rate =
+        first_valid ? (hvx_hmx ? device->dynamic_info.hvx_util_rate : device->dynamic_info.encoder_rate) : 0;
+    const unsigned second_rate =
+        second_valid ? (hvx_hmx ? device->dynamic_info.hmx_util_rate : device->dynamic_info.decoder_rate) : 0;
+    bool display_first = false;
+    bool display_second = false;
+    if (hvx_hmx) {
+      // Keep compute utilization visible at idle and when telemetry is missing.
+      display_first = display_second = true;
+    } else {
+      encode_decode_show_select(dev, first_valid, second_valid, first_rate, second_rate,
+                                interface->options.encode_decode_hiding_timer, shared, &display_first, &display_second);
+    }
 
     WINDOW *gpu_util_win;
     WINDOW *mem_util_win;
-    WINDOW *encode_win = dev->encode_util;
-    WINDOW *decode_win = dev->decode_util;
-    if ((display_encode && display_decode) || (display_decode && device->static_info.encode_decode_shared)) {
+    WINDOW *first_win = dev->encode_util;
+    WINDOW *second_win = dev->decode_util;
+    if ((display_first && display_second) || (display_second && shared)) {
       gpu_util_win = dev->gpu_util_enc_dec;
       mem_util_win = dev->mem_util_enc_dec;
-      if (device->static_info.encode_decode_shared)
-        decode_win = dev->encdec_util;
+      if (shared)
+        second_win = dev->encdec_util;
     } else {
-      if (display_encode || display_decode) {
+      if (display_first || display_second) {
         // If encode only, place at decode location
-        encode_win = dev->decode_util;
+        first_win = dev->decode_util;
         gpu_util_win = dev->gpu_util_no_enc_or_dec;
         mem_util_win = dev->mem_util_no_enc_or_dec;
       } else {
@@ -1204,23 +1216,28 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
       }
     }
     char buff[1024];
-    if (display_encode) {
-      unsigned rate =
-          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate) ? device->dynamic_info.encoder_rate : 0;
-      busiest_engine_meter_value(buff, sizeof(buff), encode_win, "ENC", legacy_meters, rate,
-                                 GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate),
-                                 device->dynamic_info.encoder_busiest_engine_rate);
-      nvtop_meter_draw(encode_win, "ENC", rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
+    if (display_first) {
+      const char *label = hvx_hmx ? "HVX" : "ENC";
+      if (hvx_hmx && !first_valid)
+        snprintf(buff, sizeof(buff), "N/A");
+      else
+        busiest_engine_meter_value(buff, sizeof(buff), first_win, label, legacy_meters, first_rate,
+                                   !hvx_hmx &&
+                                       GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate),
+                                   device->dynamic_info.encoder_busiest_engine_rate);
+      nvtop_meter_draw(first_win, label, first_rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
     }
-    if (display_decode) {
-      unsigned rate =
-          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate) ? device->dynamic_info.decoder_rate : 0;
+    if (display_second) {
       // A shared meter shows the decoder values, like decoder_rate
-      const char *prelude = device->static_info.encode_decode_shared ? "ENC/DEC" : "DEC";
-      busiest_engine_meter_value(buff, sizeof(buff), decode_win, prelude, legacy_meters, rate,
-                                 GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate),
-                                 device->dynamic_info.decoder_busiest_engine_rate);
-      nvtop_meter_draw(decode_win, prelude, rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
+      const char *label = hvx_hmx ? "HMX" : (shared ? "ENC/DEC" : "DEC");
+      if (hvx_hmx && !second_valid)
+        snprintf(buff, sizeof(buff), "N/A");
+      else
+        busiest_engine_meter_value(buff, sizeof(buff), second_win, label, legacy_meters, second_rate,
+                                   !hvx_hmx &&
+                                       GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate),
+                                   device->dynamic_info.decoder_busiest_engine_rate);
+      nvtop_meter_draw(second_win, label, second_rate, false, 0, buff, legacy_meters, meter_glyphs, meter_levels);
     }
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate)) {
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_busiest_engine_rate)) {
@@ -3429,8 +3446,19 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("%s\"%s_busiest_engine\": \"%u%%\",\n", indent_level_four, gpu_util_field,
              device->dynamic_info.gpu_util_busiest_engine_rate);
 
-    // Encode / Decode
-    if (device->static_info.encode_decode_shared) {
+    // The backend chooses which auxiliary engine classes this device exposes.
+    if (device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx) {
+      printf("%s\"hvx\": ", indent_level_four);
+      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hvx_util_rate))
+        printf("\"%u%%\",\n", device->dynamic_info.hvx_util_rate);
+      else
+        printf("null,\n");
+      printf("%s\"hmx\": ", indent_level_four);
+      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hmx_util_rate))
+        printf("\"%u%%\",\n", device->dynamic_info.hmx_util_rate);
+      else
+        printf("null,\n");
+    } else if (device->static_info.encode_decode_shared) {
       printf("%s\"encode_decode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate))
         printf("\"%u%%\",\n", device->dynamic_info.decoder_rate);

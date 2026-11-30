@@ -73,6 +73,13 @@ enum gpuinfo_static_info_valid {
 
 #define MAX_DEVICE_NAME 128
 
+// Metrics shown in the two auxiliary utilization bars. Zero preserves the
+// encode/decode display for backends that leave this field unset.
+enum gpuinfo_auxiliary_utilization {
+  gpuinfo_auxiliary_utilization_encode_decode = 0,
+  gpuinfo_auxiliary_utilization_hvx_hmx,
+};
+
 struct gpuinfo_static_info {
   char device_name[MAX_DEVICE_NAME];
   char device_architecture[MAX_DEVICE_NAME];
@@ -90,7 +97,8 @@ struct gpuinfo_static_info {
   bool mem_temp_sensor;    // Reports a device memory temperature (mem_temp)
   unsigned c2c_link_count; // Number of NVLink-C2C links, 0 when unknown or none
   bool integrated_graphics;
-  bool encode_decode_shared;
+  enum gpuinfo_auxiliary_utilization auxiliary_utilization;
+  bool encode_decode_shared; // Applies to the encode/decode auxiliary bars only
   bool memory_shared_with_host; // True if device memory is shared with the host (e.g. UMA)
   char memory_type[8];
   // Apple chassis metadata, populated by the macOS backend from the GPU's
