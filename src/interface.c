@@ -1772,16 +1772,15 @@ static void sort_process(all_processes all_procs, enum process_field criterion, 
 }
 
 static void filter_out_nvtop_pid(all_processes *all_procs, struct nvtop_interface *interface) {
-  if (interface->options.filter_nvtop_pid) {
-    for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
-      if (all_procs->processes[procId].process->pid == nvtop_pid) {
-        memmove(&all_procs->processes[procId], &all_procs->processes[procId + 1],
-                (all_procs->processes_count - procId - 1) * sizeof(*all_procs->processes));
-        all_procs->processes_count = all_procs->processes_count - 1;
-        break;
-      }
-    }
+  if (!interface->options.filter_nvtop_pid)
+    return;
+  // The same PID can have one row per device. Remove every matching row.
+  unsigned kept = 0;
+  for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
+    if (all_procs->processes[procId].process->pid != nvtop_pid)
+      all_procs->processes[kept++] = all_procs->processes[procId];
   }
+  all_procs->processes_count = kept;
 }
 
 static const char *columnName[process_field_count] = {
