@@ -1,0 +1,213 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "nvtop/extract_gpuinfo.h"
+#include "nvtop/time.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static bool snapshot_test_init(unsigned *count, struct list_head *devices);
+static int snapshot_test_sleep(const struct timespec *delay, struct timespec *remaining);
+
+#define main nvtop_snapshot_main
+#define gpuinfo_init_info_extraction snapshot_test_init
+#define nanosleep snapshot_test_sleep
+#include "../src/nvtop.c"
+#undef nanosleep
+#undef gpuinfo_init_info_extraction
+#undef main
+
+#define CHECK(condition)                                                                                               \
+  do {                                                                                                                 \
+    if (!(condition)) {                                                                                                \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                                                  \
+      return EXIT_FAILURE;                                                                                             \
+    }                                                                                                                  \
+  } while (0)
+
+static const char *test_case;
+static unsigned elapsed_ms, starts, stops, num_devices;
+static struct gpu_info test_devices[2];
+static bool sampling;
+
+static bool mode(const char *name) { return strcmp(test_case, name) == 0; }
+static bool continuous(void) { return mode("loop") || mode("logging_loop"); }
+static bool logging(void) { return mode("logging") || mode("logging_loop"); }
+
+static void backend_log(const char *message) {
+  if (logging())
+    fputs(message, stdout);
+}
+
+static int snapshot_test_sleep(const struct timespec *delay, struct timespec *remaining) {
+  (void)remaining;
+  elapsed_ms += delay->tv_sec * 1000 + delay->tv_nsec / 1000000;
+  return 0;
+}
+
+static void set_monitored(struct gpu_info *device, bool monitored) {
+  (void)device;
+  if (monitored) {
+    ++starts;
+    sampling = !mode("missing");
+  } else {
+    ++stops;
+  }
+}
+
+static void static_info(struct gpu_info *device) {
+  snprintf(device->static_info.device_name, sizeof(device->static_info.device_name), "Snapshot fixture");
+  SET_VALID(gpuinfo_device_name_valid, device->static_info.valid);
+  device->static_info.auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
+  // Compute bars take precedence over this flag and unrelated video counters.
+  device->static_info.encode_decode_shared = true;
+  if (mode("video") || mode("shared")) {
+    device->static_info.auxiliary_utilization = gpuinfo_auxiliary_utilization_encode_decode;
+    device->static_info.encode_decode_shared = mode("shared");
+  }
+}
+
+static void refresh_device(struct gpu_info *device) {
+  backend_log("SDK refresh diagnostic\n");
+  struct gpuinfo_dynamic_info *dynamic = &device->dynamic_info;
+  RESET_ALL(dynamic->valid);
+  SET_GPUINFO_DYNAMIC(dynamic, mem_util_rate, 1);
+  SET_GPUINFO_DYNAMIC(dynamic, total_memory, 16ULL << 30);
+  SET_GPUINFO_DYNAMIC(dynamic, used_memory, 160ULL << 20);
+  SET_GPUINFO_DYNAMIC(dynamic, free_memory, (16ULL << 30) - (160ULL << 20));
+  SET_GPUINFO_DYNAMIC(dynamic, encoder_rate, 16);
+  SET_GPUINFO_DYNAMIC(dynamic, decoder_rate, 27);
+  if (mode("video") || mode("shared")) {
+    SET_GPUINFO_DYNAMIC(dynamic, gpu_util_rate, 45);
+    return;
+  }
+  if (!sampling)
+    return;
+  if (mode("partial")) {
+    SET_GPUINFO_DYNAMIC(dynamic, hvx_util_rate, 41);
+    return;
+  }
+  unsigned hvx = mode("idle") ? 0 : device == &test_devices[1] ? 25 : 41;
+  unsigned hmx = mode("idle") ? 0 : device == &test_devices[1] ? 75 : 73;
+  SET_GPUINFO_DYNAMIC(dynamic, hvx_util_rate, hvx);
+  SET_GPUINFO_DYNAMIC(dynamic, hmx_util_rate, hmx);
+  SET_GPUINFO_DYNAMIC(dynamic, gpu_util_rate, (hvx + hmx + 1) / 2);
+  device->gpu_util_rate_measured = true;
+  if (continuous() && elapsed_ms >= 300)
+    signal_exit = 1;
+}
+
+static void processes(struct gpu_info *device) { (void)device; }
+
+static void shutdown_backend(void) {
+  backend_log("SDK shutdown diagnostic\n");
+  for (unsigned i = 0; i < num_devices; ++i)
+    set_monitored(&test_devices[i], false);
+}
+
+static struct gpu_vendor test_vendor = {
+    .shutdown = shutdown_backend,
+    .populate_static_info = static_info,
+    .refresh_dynamic_info = refresh_device,
+    .refresh_running_processes = processes,
+    .set_monitored = set_monitored,
+    .name = "Snapshot fixture",
+    .processing_unit = gpu_processing_unit_npu,
+};
+
+static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
+  backend_log("SDK initialization diagnostic\n");
+  // Some SDKs also bypass stdio and write directly to descriptor 1.
+  if (logging()) {
+    const char message[] = "SDK descriptor diagnostic\n";
+    if (write(STDOUT_FILENO, message, sizeof(message) - 1) != sizeof(message) - 1)
+      return false;
+  }
+  register_gpu_vendor(&test_vendor);
+  num_devices = mode("dual") ? 2 : 1;
+  *count = num_devices;
+  for (unsigned i = 0; i < num_devices; ++i) {
+    test_devices[i].vendor = &test_vendor;
+    list_add_tail(&test_devices[i].list, devices);
+  }
+  return true;
+}
+
+static unsigned occurrences(const char *text, const char *needle) {
+  unsigned count = 0;
+  while ((text = strstr(text, needle))) {
+    ++count;
+    text += strlen(needle);
+  }
+  return count;
+}
+
+int main(int argc, char **argv) {
+  CHECK(argc >= 2);
+  test_case = argv[1];
+  FILE *capture = tmpfile();
+  FILE *diagnostics = tmpfile();
+  CHECK(capture && diagnostics);
+  fflush(stdout);
+  fflush(stderr);
+  int original_stdout = dup(STDOUT_FILENO);
+  int original_stderr = dup(STDERR_FILENO);
+  CHECK(original_stdout >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
+  CHECK(original_stderr >= 0 && dup2(fileno(diagnostics), STDERR_FILENO) >= 0);
+  char *args[] = {"nvtop", continuous() ? "-l" : "-s", "-P", NULL};
+  int result = nvtop_snapshot_main(3, args);
+  fflush(stdout);
+  fflush(stderr);
+  CHECK(dup2(original_stdout, STDOUT_FILENO) >= 0 && close(original_stdout) == 0);
+  CHECK(dup2(original_stderr, STDERR_FILENO) >= 0 && close(original_stderr) == 0);
+  rewind(capture);
+  char json[32768];
+  size_t length = fread(json, 1, sizeof(json) - 1, capture);
+  json[length] = '\0';
+  CHECK(!ferror(capture) && feof(capture));
+  fclose(capture);
+  rewind(diagnostics);
+  char diagnostic_text[4096];
+  size_t diagnostic_length = fread(diagnostic_text, 1, sizeof(diagnostic_text) - 1, diagnostics);
+  diagnostic_text[diagnostic_length] = '\0';
+  CHECK(!ferror(diagnostics) && feof(diagnostics));
+  fclose(diagnostics);
+  CHECK(!strstr(json, "SDK "));
+  if (logging()) {
+    CHECK(strstr(diagnostic_text, "SDK initialization diagnostic"));
+    CHECK(strstr(diagnostic_text, "SDK descriptor diagnostic"));
+    CHECK(strstr(diagnostic_text, "SDK refresh diagnostic"));
+    CHECK(strstr(diagnostic_text, "SDK shutdown diagnostic"));
+  }
+  CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
+  CHECK(strstr(json, "\"mem_util\": \"1%\""));
+  if (mode("video") || mode("shared")) {
+    CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
+    CHECK(strstr(json, "\"gpu_util\": \"45%\""));
+    if (mode("shared")) {
+      CHECK(strstr(json, "\"encode_decode\": \"27%\""));
+      CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
+    } else {
+      CHECK(strstr(json, "\"encode\": \"16%\"") && strstr(json, "\"decode\": \"27%\""));
+    }
+  } else {
+    CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
+    CHECK(!strstr(json, "\"encode_decode\"") && !strstr(json, "busiest_engine"));
+    if (mode("missing") || mode("partial")) {
+      CHECK(strstr(json, "\"gpu_util\": null") && strstr(json, "\"hmx\": null"));
+      CHECK(strstr(json, mode("partial") ? "\"hvx\": \"41%\"" : "\"hvx\": null"));
+      CHECK(elapsed_ms == 100);
+    } else {
+      CHECK(strstr(json, mode("idle") ? "\"hvx\": \"0%\"" : "\"hvx\": \"41%\""));
+      CHECK(strstr(json, mode("idle") ? "\"hmx\": \"0%\"" : "\"hmx\": \"73%\""));
+      CHECK(strstr(json, mode("idle") ? "\"gpu_util\": \"0%\"" : "\"gpu_util\": \"57%\""));
+      CHECK(elapsed_ms == (continuous() ? 300 : 100));
+      if (mode("dual"))
+        CHECK(strstr(json, "\"hvx\": \"25%\"") && strstr(json, "\"gpu_util\": \"50%\""));
+    }
+  }
+  CHECK(occurrences(json, "\"device_name\"") == (continuous() ? 3 : num_devices));
+  if (argc >= 3 && strcmp(argv[2], "--emit") == 0)
+    fputs(json, stdout);
+  return EXIT_SUCCESS;
+}

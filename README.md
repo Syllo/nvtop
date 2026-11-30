@@ -4,10 +4,10 @@ NVTOP stands for Neat Videocard TOP, a GPU and accelerator task monitor with an
 interface similar to htop. It displays utilization, memory, temperature, power,
 and running processes for multiple devices.
 
-NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno,
-Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent, Iluvatar CoreX,
-T-Head PPU, and Intel Gaudi devices. Available metrics depend on your hardware,
-driver, and operating system.
+NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno GPUs
+and AI accelerators, Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent,
+Iluvatar CoreX, T-Head PPU, and Intel Gaudi devices. Available metrics depend on
+your hardware, driver, and operating system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
 
@@ -375,6 +375,45 @@ requires Linux 6.0 or newer.
 The GPU temperature is the hottest of the GPU thermal zones. It turns yellow and
 red as it nears the point where the kernel starts throttling the GPU.
 
+### Qualcomm AI accelerators
+
+Qualcomm AI accelerator support currently covers Cloud AI 100 PCI devices
+(`17cb:a100`) through the Linux `qaic` driver. It is enabled by default; use
+`-DQUALCOMM_AI100_SUPPORT=OFF` to disable it. Building requires libsystemd or
+libudev. Available metrics depend on the device, firmware and driver.
+
+PCI detection works before the driver is bound. Memory allocations and clocks
+require an initialized device and permission to open `/dev/accel/accelN` for
+reading and writing. Temperature and board power appear when the driver exposes
+hwmon sensors. Processes holding the device nodes are listed when visible
+through `/proc`; per-process accelerator utilization and DDR usage are unavailable.
+
+Optional QMonitor support adds HVX and HMX utilization bars and plots. The
+NPU usage meter shows their rounded mean; both readings must be available.
+QMonitor requires an initialized device, a compatible Qualcomm SDK, and
+Qualcomm's QMonitor service at `127.0.0.1:62472`. Start the
+service separately and coordinate other Sysmon profiling sessions using the
+device. Hidden devices do not start QMonitor sampling. JSON snapshots report
+`hvx` and `hmx` percentages, with their mean in `gpu_util`. At startup, the
+first reading waits up to three seconds for utilization samples; unavailable
+snapshot readings remain `null`. SDK shutdown can take longer than this
+sampling wait.
+
+CMake searches `/opt/qti-aic` automatically, including its bundled Protobuf
+library. CMake determines its version from package metadata, a runtime probe,
+or the SDK example's CMake file, in that order. If compatible Protobuf
+development headers are missing, CMake downloads matching headers into
+nvtop's build directory. Subsequent configurations reuse those headers.
+Use `-DQMonitor_DOWNLOAD_PROTOBUF=OFF` to disable downloads; matching headers
+can also be supplied through `-DProtobuf_INCLUDE_DIR=/path/to/include`.
+CMake enables QMonitor when its build dependencies are compatible. If the
+Protobuf version or matching headers cannot be found, the build continues with
+the direct device queries.
+For an SDK outside `/opt/qti-aic`, use `-DQMonitor_ROOT=/path/to/sdk`. Use
+`-DQUALCOMM_AI100_QMONITOR_SUPPORT=OFF` to disable QMonitor. If it is unavailable,
+PCI detection and the direct memory, clock, temperature and power queries remain
+available. Missing utilization readings are shown as unavailable.
+
 ### Apple
 
 Apple support on macOS is experimental, including Apple Silicon and Intel Macs
@@ -509,6 +548,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | T-Head PPU | HGML (runtime) | `PPU_SUPPORT` |
 | Intel Gaudi | HLML (runtime) | `GAUDI_SUPPORT` |
 | Intel NPU, AMD NPU | none | `INTEL_NPU_SUPPORT`, `AMD_NPU_SUPPORT` |
+| Qualcomm AI accelerators | libsystemd or libudev; optional QMonitor SDK module | `QUALCOMM_AI100_SUPPORT` |
 
 Support for each vendor is enabled by default where available and can be turned
 off with `-D<OPTION>=OFF`. Then build:

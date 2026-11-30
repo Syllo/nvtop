@@ -2969,63 +2969,63 @@ static size_t utf8_sequence_length(const unsigned char *string) {
  * escape the former and replace the bytes that are not part of a valid
  * sequence, so the document stays parseable by strict readers.
  */
-static void print_json_string(const char *string) {
+static void print_json_string(FILE *output, const char *string) {
   const unsigned char *cursor = (const unsigned char *)string;
-  putchar('"');
+  fputc('"', output);
   while (*cursor) {
     switch (*cursor) {
     case '"':
-      fputs("\\\"", stdout);
+      fputs("\\\"", output);
       ++cursor;
       continue;
     case '\\':
-      fputs("\\\\", stdout);
+      fputs("\\\\", output);
       ++cursor;
       continue;
     case '\b':
-      fputs("\\b", stdout);
+      fputs("\\b", output);
       ++cursor;
       continue;
     case '\f':
-      fputs("\\f", stdout);
+      fputs("\\f", output);
       ++cursor;
       continue;
     case '\n':
-      fputs("\\n", stdout);
+      fputs("\\n", output);
       ++cursor;
       continue;
     case '\r':
-      fputs("\\r", stdout);
+      fputs("\\r", output);
       ++cursor;
       continue;
     case '\t':
-      fputs("\\t", stdout);
+      fputs("\\t", output);
       ++cursor;
       continue;
     default:
       break;
     }
     if (*cursor < 0x20 || *cursor == 0x7F) {
-      printf("\\u%04x", *cursor);
+      fprintf(output, "\\u%04x", *cursor);
       ++cursor;
       continue;
     }
     size_t length = utf8_sequence_length(cursor);
     if (length == 0) {
-      fputs("\\ufffd", stdout);
+      fputs("\\ufffd", output);
       ++cursor;
       continue;
     }
-    fwrite(cursor, 1, length, stdout);
+    fwrite(cursor, 1, length, output);
     cursor += length;
   }
-  putchar('"');
+  fputc('"', output);
 }
 
-void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option) {
+void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option) {
   struct gpu_info *device;
 
-  printf("[\n");
+  fprintf(output, "[\n");
   list_for_each_entry(device, devices, list) {
     const char *indent_level_two = "  ";
     const char *indent_level_four = "   ";
@@ -3049,265 +3049,267 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
     const char *mpx_die_index_field = "mpx_die_index";
 #endif
 
-    printf("%s{\n", indent_level_two);
+    fprintf(output, "%s{\n", indent_level_two);
 
     // Device Name
-    printf("%s\"%s\": ", indent_level_four, device_name_field);
+    fprintf(output, "%s\"%s\": ", indent_level_four, device_name_field);
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name)) {
-      print_json_string(device->static_info.device_name);
-      printf(",\n");
+      print_json_string(output, device->static_info.device_name);
+      fprintf(output, ",\n");
     } else {
-      printf("null,\n");
+      fprintf(output, "null,\n");
     }
 
     // Device Architecture
-    printf("%s\"%s\": ", indent_level_four, device_architecture_field);
+    fprintf(output, "%s\"%s\": ", indent_level_four, device_architecture_field);
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_architecture)) {
-      print_json_string(device->static_info.device_architecture);
-      printf(",\n");
+      print_json_string(output, device->static_info.device_architecture);
+      fprintf(output, ",\n");
     } else {
-      printf("null,\n");
+      fprintf(output, "null,\n");
     }
 
     // Memory Type
-    printf("%s\"memory_type\": ", indent_level_four);
+    fprintf(output, "%s\"memory_type\": ", indent_level_four);
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, memory_type)) {
-      print_json_string(device->static_info.memory_type);
-      printf(",\n");
+      print_json_string(output, device->static_info.memory_type);
+      fprintf(output, ",\n");
     } else {
-      printf("null,\n");
+      fprintf(output, "null,\n");
     }
 
     // PCI address, unset for devices that are not on a PCI bus
     if (device->pdev[0] != '\0')
-      printf("%s\"pci\": \"%s\",\n", indent_level_four, device->pdev);
+      fprintf(output, "%s\"pci\": \"%s\",\n", indent_level_four, device->pdev);
     else
-      printf("%s\"pci\": null,\n", indent_level_four);
+      fprintf(output, "%s\"pci\": null,\n", indent_level_four);
     // SR-IOV identity, only on SR-IOV devices so the output is unchanged otherwise
     if (device->sriov_vf) {
-      printf("%s\"sriov_pf_pci\": \"%s\",\n", indent_level_four, device->sriov_pf_pdev);
-      printf("%s\"sriov_vf\": %u,\n", indent_level_four, device->sriov_vf_index);
+      fprintf(output, "%s\"sriov_pf_pci\": \"%s\",\n", indent_level_four, device->sriov_pf_pdev);
+      fprintf(output, "%s\"sriov_vf\": %u,\n", indent_level_four, device->sriov_vf_index);
     } else if (device->sriov_pf) {
-      printf("%s\"sriov_pf\": true,\n", indent_level_four);
+      fprintf(output, "%s\"sriov_pf\": true,\n", indent_level_four);
     }
 
-    printf("%s\"integrated_graphics\": %s,\n", indent_level_four,
-           device->static_info.integrated_graphics ? "true" : "false");
-    printf("%s\"encode_decode_shared\": %s,\n", indent_level_four,
-           device->static_info.encode_decode_shared ? "true" : "false");
+    fprintf(output, "%s\"integrated_graphics\": %s,\n", indent_level_four,
+            device->static_info.integrated_graphics ? "true" : "false");
+    fprintf(output, "%s\"encode_decode_shared\": %s,\n", indent_level_four,
+            device->static_info.encode_decode_shared ? "true" : "false");
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, max_pcie_gen))
-      printf("%s\"max_pcie_gen\": %u,\n", indent_level_four, device->static_info.max_pcie_gen);
+      fprintf(output, "%s\"max_pcie_gen\": %u,\n", indent_level_four, device->static_info.max_pcie_gen);
     else
-      printf("%s\"max_pcie_gen\": null,\n", indent_level_four);
+      fprintf(output, "%s\"max_pcie_gen\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, max_pcie_link_width))
-      printf("%s\"max_pcie_link_width\": %u,\n", indent_level_four, device->static_info.max_pcie_link_width);
+      fprintf(output, "%s\"max_pcie_link_width\": %u,\n", indent_level_four, device->static_info.max_pcie_link_width);
     else
-      printf("%s\"max_pcie_link_width\": null,\n", indent_level_four);
+      fprintf(output, "%s\"max_pcie_link_width\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, n_shared_cores))
-      printf("%s\"n_shared_cores\": %u,\n", indent_level_four, device->static_info.n_shared_cores);
+      fprintf(output, "%s\"n_shared_cores\": %u,\n", indent_level_four, device->static_info.n_shared_cores);
     else
-      printf("%s\"n_shared_cores\": null,\n", indent_level_four);
+      fprintf(output, "%s\"n_shared_cores\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, l2cache_size))
-      printf("%s\"l2cache_size\": %u,\n", indent_level_four, device->static_info.l2cache_size);
+      fprintf(output, "%s\"l2cache_size\": %u,\n", indent_level_four, device->static_info.l2cache_size);
     else
-      printf("%s\"l2cache_size\": null,\n", indent_level_four);
+      fprintf(output, "%s\"l2cache_size\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, n_exec_engines))
-      printf("%s\"n_exec_engines\": %u,\n", indent_level_four, device->static_info.n_exec_engines);
+      fprintf(output, "%s\"n_exec_engines\": %u,\n", indent_level_four, device->static_info.n_exec_engines);
     else
-      printf("%s\"n_exec_engines\": null,\n", indent_level_four);
+      fprintf(output, "%s\"n_exec_engines\": null,\n", indent_level_four);
 
     // GPU Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_clock_speed))
-      printf("%s\"%s\": \"%uMHz\",\n", indent_level_four, gpu_clock_field, device->dynamic_info.gpu_clock_speed);
+      fprintf(output, "%s\"%s\": \"%uMHz\",\n", indent_level_four, gpu_clock_field,
+              device->dynamic_info.gpu_clock_speed);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, gpu_clock_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, gpu_clock_field);
 
     // Maximum GPU Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_clock_speed_max))
-      printf("%s\"gpu_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.gpu_clock_speed_max);
+      fprintf(output, "%s\"gpu_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.gpu_clock_speed_max);
     else
-      printf("%s\"gpu_clock_max\": null,\n", indent_level_four);
+      fprintf(output, "%s\"gpu_clock_max\": null,\n", indent_level_four);
 
     // MEM Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed))
-      printf("%s\"%s\": \"%uMHz\",\n", indent_level_four, mem_clock_field, device->dynamic_info.mem_clock_speed);
+      fprintf(output, "%s\"%s\": \"%uMHz\",\n", indent_level_four, mem_clock_field,
+              device->dynamic_info.mem_clock_speed);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mem_clock_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_clock_field);
 
     // Maximum MEM Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed_max))
-      printf("%s\"mem_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.mem_clock_speed_max);
+      fprintf(output, "%s\"mem_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.mem_clock_speed_max);
     else
-      printf("%s\"mem_clock_max\": null,\n", indent_level_four);
+      fprintf(output, "%s\"mem_clock_max\": null,\n", indent_level_four);
 
     // Vendor specific clock domains, keyed by the name the vendor gives them
     unsigned extra_clock_count =
         GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, extra_clocks) ? device->dynamic_info.extra_clock_count : 0;
     for (unsigned i = 0; i < extra_clock_count; ++i) {
       const struct gpuinfo_extra_clock *clock = &device->dynamic_info.extra_clocks[i];
-      printf("%s\"%s_clock\": \"%uMHz\",\n", indent_level_four, clock->name, clock->speed);
+      fprintf(output, "%s\"%s_clock\": \"%uMHz\",\n", indent_level_four, clock->name, clock->speed);
     }
 
     // GPU Temperature
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_temp)) {
-      printf("%s\"%s\": \"%u%s\",\n", indent_level_four, temp_field,
-             snapshot_temperature(device->dynamic_info.gpu_temp, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"%s\": \"%u%s\",\n", indent_level_four, temp_field,
+              snapshot_temperature(device->dynamic_info.gpu_temp, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     } else {
-      printf("%s\"%s\": null,\n", indent_level_four, temp_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, temp_field);
     }
 
     // Slowdown and shutdown thresholds
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_slowdown_threshold))
-      printf("%s\"temp_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->static_info.temperature_slowdown_threshold, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->static_info.temperature_slowdown_threshold, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"temp_slowdown_threshold\": null,\n", indent_level_four);
+      fprintf(output, "%s\"temp_slowdown_threshold\": null,\n", indent_level_four);
 
     // Hotspot (hottest point of the die) temperature and its slowdown threshold
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_hotspot_temp))
-      printf("%s\"hotspot_temp\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->dynamic_info.gpu_hotspot_temp, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"hotspot_temp\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->dynamic_info.gpu_hotspot_temp, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"hotspot_temp\": null,\n", indent_level_four);
+      fprintf(output, "%s\"hotspot_temp\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_hotspot_slowdown_threshold))
-      printf("%s\"temp_hotspot_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->static_info.temperature_hotspot_slowdown_threshold, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_hotspot_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->static_info.temperature_hotspot_slowdown_threshold, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"temp_hotspot_slowdown_threshold\": null,\n", indent_level_four);
+      fprintf(output, "%s\"temp_hotspot_slowdown_threshold\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_shutdown_threshold))
-      printf("%s\"temp_shutdown_threshold\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->static_info.temperature_shutdown_threshold, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_shutdown_threshold\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->static_info.temperature_shutdown_threshold, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"temp_shutdown_threshold\": null,\n", indent_level_four);
+      fprintf(output, "%s\"temp_shutdown_threshold\": null,\n", indent_level_four);
 
     // Device memory temperature and its max operating threshold
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_temp))
-      printf("%s\"mem_temp\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->dynamic_info.mem_temp, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"mem_temp\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->dynamic_info.mem_temp, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"mem_temp\": null,\n", indent_level_four);
+      fprintf(output, "%s\"mem_temp\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_mem_max_threshold))
-      printf("%s\"temp_mem_max_threshold\": \"%u%s\",\n", indent_level_four,
-             snapshot_temperature(device->static_info.temperature_mem_max_threshold, use_fahrenheit_option),
-             use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_mem_max_threshold\": \"%u%s\",\n", indent_level_four,
+              snapshot_temperature(device->static_info.temperature_mem_max_threshold, use_fahrenheit_option),
+              use_fahrenheit_option ? "F" : "C");
     else
-      printf("%s\"temp_mem_max_threshold\": null,\n", indent_level_four);
+      fprintf(output, "%s\"temp_mem_max_threshold\": null,\n", indent_level_four);
 
     // Fan speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_speed))
-      printf("%s\"%s\": \"%u%%\",\n", indent_level_four, fan_field,
-             device->dynamic_info.fan_speed > 100 ? 100 : device->dynamic_info.fan_speed);
+      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, fan_field,
+              device->dynamic_info.fan_speed > 100 ? 100 : device->dynamic_info.fan_speed);
     else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_rpm))
-      printf("%s\"%s\": \"%uRPM\",\n", indent_level_four, fan_field,
-             device->dynamic_info.fan_rpm > 9999 ? 9999 : device->dynamic_info.fan_rpm);
+      fprintf(output, "%s\"%s\": \"%uRPM\",\n", indent_level_four, fan_field,
+              device->dynamic_info.fan_rpm > 9999 ? 9999 : device->dynamic_info.fan_rpm);
     else if (device->static_info.integrated_graphics)
-      printf("%s\"%s\": \"System Fan\",\n", indent_level_four, fan_field);
+      fprintf(output, "%s\"%s\": \"System Fan\",\n", indent_level_four, fan_field);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, fan_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, fan_field);
 
     // Fan RPM, on top of the percentage above
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_rpm))
-      printf("%s\"fan_rpm\": \"%uRPM\",\n", indent_level_four, device->dynamic_info.fan_rpm);
+      fprintf(output, "%s\"fan_rpm\": \"%uRPM\",\n", indent_level_four, device->dynamic_info.fan_rpm);
     else
-      printf("%s\"fan_rpm\": null,\n", indent_level_four);
+      fprintf(output, "%s\"fan_rpm\": null,\n", indent_level_four);
 
     // Power draw, in milliwatts as the backends report it
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw))
-      printf("%s\"%s\": \"%umW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw);
+      fprintf(output, "%s\"%s\": \"%umW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, power_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, power_field);
 
     // Maximum power draw
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      printf("%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
+      fprintf(output, "%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
-      printf("%s\"power_draw_max\": null,\n", indent_level_four);
+      fprintf(output, "%s\"power_draw_max\": null,\n", indent_level_four);
 
     // GPU Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate))
-      printf("%s\"%s\": \"%u%%\",\n", indent_level_four, gpu_util_field, device->dynamic_info.gpu_util_rate);
+      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, gpu_util_field, device->dynamic_info.gpu_util_rate);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, gpu_util_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, gpu_util_field);
     // Only on devices that measure it, so the output is unchanged otherwise
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_busiest_engine_rate))
-      printf("%s\"%s_busiest_engine\": \"%u%%\",\n", indent_level_four, gpu_util_field,
-             device->dynamic_info.gpu_util_busiest_engine_rate);
+      fprintf(output, "%s\"%s_busiest_engine\": \"%u%%\",\n", indent_level_four, gpu_util_field,
+              device->dynamic_info.gpu_util_busiest_engine_rate);
 
     // The backend chooses which auxiliary engine classes this device exposes.
     if (device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx) {
-      printf("%s\"hvx\": ", indent_level_four);
+      fprintf(output, "%s\"hvx\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hvx_util_rate))
-        printf("\"%u%%\",\n", device->dynamic_info.hvx_util_rate);
+        fprintf(output, "\"%u%%\",\n", device->dynamic_info.hvx_util_rate);
       else
-        printf("null,\n");
-      printf("%s\"hmx\": ", indent_level_four);
+        fprintf(output, "null,\n");
+      fprintf(output, "%s\"hmx\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hmx_util_rate))
-        printf("\"%u%%\",\n", device->dynamic_info.hmx_util_rate);
+        fprintf(output, "\"%u%%\",\n", device->dynamic_info.hmx_util_rate);
       else
-        printf("null,\n");
+        fprintf(output, "null,\n");
     } else if (device->static_info.encode_decode_shared) {
-      printf("%s\"encode_decode\": ", indent_level_four);
+      fprintf(output, "%s\"encode_decode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate))
-        printf("\"%u%%\",\n", device->dynamic_info.decoder_rate);
+        fprintf(output, "\"%u%%\",\n", device->dynamic_info.decoder_rate);
       else
-        printf("null,\n");
+        fprintf(output, "null,\n");
       // Only on devices that measure it, so the output is unchanged otherwise
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate))
-        printf("%s\"encode_decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
-               device->dynamic_info.decoder_busiest_engine_rate);
+        fprintf(output, "%s\"encode_decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+                device->dynamic_info.decoder_busiest_engine_rate);
     } else {
-      printf("%s\"encode\": ", indent_level_four);
+      fprintf(output, "%s\"encode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate))
-        printf("\"%u%%\",\n", device->dynamic_info.encoder_rate);
+        fprintf(output, "\"%u%%\",\n", device->dynamic_info.encoder_rate);
       else
-        printf("null,\n");
+        fprintf(output, "null,\n");
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate))
-        printf("%s\"encode_busiest_engine\": \"%u%%\",\n", indent_level_four,
-               device->dynamic_info.encoder_busiest_engine_rate);
-      printf("%s\"decode\": ", indent_level_four);
+        fprintf(output, "%s\"encode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+                device->dynamic_info.encoder_busiest_engine_rate);
+      fprintf(output, "%s\"decode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate))
-        printf("\"%u%%\",\n", device->dynamic_info.decoder_rate);
+        fprintf(output, "\"%u%%\",\n", device->dynamic_info.decoder_rate);
       else
-        printf("null,\n");
+        fprintf(output, "null,\n");
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate))
-        printf("%s\"decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
-               device->dynamic_info.decoder_busiest_engine_rate);
+        fprintf(output, "%s\"decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+                device->dynamic_info.decoder_busiest_engine_rate);
     }
 
     // Memory Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_util_rate))
-      printf("%s\"%s\": \"%u%%\",\n", indent_level_four, mem_util_field, device->dynamic_info.mem_util_rate);
+      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, mem_util_field, device->dynamic_info.mem_util_rate);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mem_util_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_util_field);
     // Memory Total
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, total_memory))
-      printf("%s\"%s\": \"%llu\",\n", indent_level_four, mem_total_field, device->dynamic_info.total_memory);
+      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_total_field, device->dynamic_info.total_memory);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mem_total_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_total_field);
     // Memory Used
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, used_memory))
-      printf("%s\"%s\": \"%llu\",\n", indent_level_four, mem_used_field, device->dynamic_info.used_memory);
+      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_used_field, device->dynamic_info.used_memory);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mem_used_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_used_field);
     // Memory Available
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, free_memory))
-      printf("%s\"%s\": \"%llu\",\n", indent_level_four, mem_free_field, device->dynamic_info.free_memory);
+      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_free_field, device->dynamic_info.free_memory);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mem_free_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_free_field);
 
 #if defined(__APPLE__)
     // Apple chassis metadata. The PCI address is reported through the shared
@@ -3315,189 +3317,193 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
     // For multi-die cards the two dies share the label; mpx_die_index tells
     // them apart (parsed from the GD<nn> ACPI segment).
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, apple_slot)) {
-      printf("%s\"%s\": ", indent_level_four, apple_slot_field);
-      print_json_string(device->static_info.apple_slot);
-      printf(",\n");
+      fprintf(output, "%s\"%s\": ", indent_level_four, apple_slot_field);
+      print_json_string(output, device->static_info.apple_slot);
+      fprintf(output, ",\n");
     } else {
-      printf("%s\"%s\": null,\n", indent_level_four, apple_slot_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, apple_slot_field);
     }
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, mpx_die_index))
-      printf("%s\"%s\": %u,\n", indent_level_four, mpx_die_index_field, device->static_info.mpx_die_index);
+      fprintf(output, "%s\"%s\": %u,\n", indent_level_four, mpx_die_index_field, device->static_info.mpx_die_index);
     else
-      printf("%s\"%s\": null,\n", indent_level_four, mpx_die_index_field);
+      fprintf(output, "%s\"%s\": null,\n", indent_level_four, mpx_die_index_field);
 #endif
     // Keep system RAM counters distinct from GPU allocation accounting.
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, system_total_memory))
-      printf("%s\"system_total_memory\": \"%llu\",\n", indent_level_four, device->dynamic_info.system_total_memory);
+      fprintf(output, "%s\"system_total_memory\": \"%llu\",\n", indent_level_four,
+              device->dynamic_info.system_total_memory);
     else
-      printf("%s\"system_total_memory\": null,\n", indent_level_four);
+      fprintf(output, "%s\"system_total_memory\": null,\n", indent_level_four);
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, system_free_memory))
-      printf("%s\"system_free_memory\": \"%llu\",\n", indent_level_four, device->dynamic_info.system_free_memory);
+      fprintf(output, "%s\"system_free_memory\": \"%llu\",\n", indent_level_four,
+              device->dynamic_info.system_free_memory);
     else
-      printf("%s\"system_free_memory\": null,\n", indent_level_four);
+      fprintf(output, "%s\"system_free_memory\": null,\n", indent_level_four);
 
     // PCIe link status
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_link_gen))
-      printf("%s\"pcie_link_gen\": %u,\n", indent_level_four, device->dynamic_info.pcie_link_gen);
+      fprintf(output, "%s\"pcie_link_gen\": %u,\n", indent_level_four, device->dynamic_info.pcie_link_gen);
     else
-      printf("%s\"pcie_link_gen\": null,\n", indent_level_four);
+      fprintf(output, "%s\"pcie_link_gen\": null,\n", indent_level_four);
 
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_link_width))
-      printf("%s\"pcie_link_width\": %u,\n", indent_level_four, device->dynamic_info.pcie_link_width);
+      fprintf(output, "%s\"pcie_link_width\": %u,\n", indent_level_four, device->dynamic_info.pcie_link_width);
     else
-      printf("%s\"pcie_link_width\": null,\n", indent_level_four);
+      fprintf(output, "%s\"pcie_link_width\": null,\n", indent_level_four);
 
     // PCIe throughput, in KiB/s
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_rx))
-      printf("%s\"pcie_rx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_rx);
+      fprintf(output, "%s\"pcie_rx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_rx);
     else
-      printf("%s\"pcie_rx\": null,\n", indent_level_four);
+      fprintf(output, "%s\"pcie_rx\": null,\n", indent_level_four);
 
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_tx))
-      printf("%s\"pcie_tx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_tx);
+      fprintf(output, "%s\"pcie_tx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_tx);
     else
-      printf("%s\"pcie_tx\": null,\n", indent_level_four);
+      fprintf(output, "%s\"pcie_tx\": null,\n", indent_level_four);
 
     // Both directions together, only for the devices that do not report them apart, so the output is unchanged
     // otherwise
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_throughput))
-      printf("%s\"pcie_throughput\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_throughput);
+      fprintf(output, "%s\"pcie_throughput\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_throughput);
 
     // NVLink-C2C attachment, when the device uses one instead of a PCIe link
-    printf("%s\"c2c_attachment\": %s,\n", indent_level_four, device->static_info.c2c_attachment ? "true" : "false");
+    fprintf(output, "%s\"c2c_attachment\": %s,\n", indent_level_four,
+            device->static_info.c2c_attachment ? "true" : "false");
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, c2c_link_count))
-      printf("%s\"c2c_link_count\": %u,\n", indent_level_four, device->static_info.c2c_link_count);
+      fprintf(output, "%s\"c2c_link_count\": %u,\n", indent_level_four, device->static_info.c2c_link_count);
     else
-      printf("%s\"c2c_link_count\": null,\n", indent_level_four);
+      fprintf(output, "%s\"c2c_link_count\": null,\n", indent_level_four);
 
     // Effective load rate
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate))
-      printf("%s\"effective_load_rate\": \"%u%%\",\n", indent_level_four, device->dynamic_info.effective_load_rate);
+      fprintf(output, "%s\"effective_load_rate\": \"%u%%\",\n", indent_level_four,
+              device->dynamic_info.effective_load_rate);
     else
-      printf("%s\"effective_load_rate\": null,\n", indent_level_four);
+      fprintf(output, "%s\"effective_load_rate\": null,\n", indent_level_four);
 
     // ECC error counters
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_corrected))
-      printf("%s\"ecc_corrected\": \"%llu\",\n", indent_level_four, device->dynamic_info.ecc_corrected);
+      fprintf(output, "%s\"ecc_corrected\": \"%llu\",\n", indent_level_four, device->dynamic_info.ecc_corrected);
     else
-      printf("%s\"ecc_corrected\": null,\n", indent_level_four);
+      fprintf(output, "%s\"ecc_corrected\": null,\n", indent_level_four);
 
     // Last field unless the process list follows
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_uncorrected))
-      printf("%s\"ecc_uncorrected\": \"%llu\"", indent_level_four, device->dynamic_info.ecc_uncorrected);
+      fprintf(output, "%s\"ecc_uncorrected\": \"%llu\"", indent_level_four, device->dynamic_info.ecc_uncorrected);
     else
-      printf("%s\"ecc_uncorrected\": null", indent_level_four);
+      fprintf(output, "%s\"ecc_uncorrected\": null", indent_level_four);
 
     // Processes
     if (hide_processes_option) {
       // (Notice: no comma at the end as it's the last field here)
-      printf("\n");
+      fprintf(output, "\n");
     } else {
-      printf(",\n%s\"processes\" : [\n", indent_level_four);
+      fprintf(output, ",\n%s\"processes\" : [\n", indent_level_four);
       for (unsigned i = 0; i < device->processes_count; ++i) {
         struct gpu_process *proc = &device->processes[i];
-        printf("%s{\n", indent_level_six);
+        fprintf(output, "%s{\n", indent_level_six);
 
         // PID
-        printf("%s\"pid\": \"%d\",\n", indent_level_eight, proc->pid);
+        fprintf(output, "%s\"pid\": \"%d\",\n", indent_level_eight, proc->pid);
 
         if (GPUINFO_PROCESS_FIELD_VALID(proc, cmdline) && proc->cmdline) {
-          printf("%s\"cmdline\": ", indent_level_eight);
-          print_json_string(proc->cmdline);
-          printf(",\n");
+          fprintf(output, "%s\"cmdline\": ", indent_level_eight);
+          print_json_string(output, proc->cmdline);
+          fprintf(output, ",\n");
         } else {
-          printf("%s\"cmdline\": null,\n", indent_level_eight);
+          fprintf(output, "%s\"cmdline\": null,\n", indent_level_eight);
         }
 
-        printf("%s\"kind\": ", indent_level_eight);
+        fprintf(output, "%s\"kind\": ", indent_level_eight);
         if (proc->type != gpu_process_unknown) {
-          printf("\"");
+          fprintf(output, "\"");
           switch (proc->type) {
           case gpu_process_graphical:
-            printf("graphic");
+            fprintf(output, "graphic");
             break;
           case gpu_process_compute:
-            printf("compute");
+            fprintf(output, "compute");
             break;
           case gpu_process_graphical_compute:
-            printf("graphic & compute");
+            fprintf(output, "graphic & compute");
             break;
           default:
-            printf("N/A");
+            fprintf(output, "N/A");
             break;
           }
-          printf("\"");
+          fprintf(output, "\"");
         } else {
-          printf("null");
+          fprintf(output, "null");
         }
-        printf(",\n");
+        fprintf(output, ",\n");
 
         // GPU memory usage
-        printf("%s\"user\": ", indent_level_eight);
+        fprintf(output, "%s\"user\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, user_name) && proc->user_name) {
-          print_json_string(proc->user_name);
-          printf(",\n");
+          print_json_string(output, proc->user_name);
+          fprintf(output, ",\n");
         } else {
-          printf("null,\n");
+          fprintf(output, "null,\n");
         }
 
         // GPU usage
-        printf("%s\"gpu_usage\": ", indent_level_eight);
+        fprintf(output, "%s\"gpu_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_usage))
-          printf("\"%u%%\",\n", proc->gpu_usage);
+          fprintf(output, "\"%u%%\",\n", proc->gpu_usage);
         else
-          printf("null,\n");
+          fprintf(output, "null,\n");
 
         // GPU memory usage
-        printf("%s\"gpu_mem_bytes_alloc\": ", indent_level_eight);
+        fprintf(output, "%s\"gpu_mem_bytes_alloc\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_memory_usage))
-          printf("\"%llu\",\n", proc->gpu_memory_usage);
+          fprintf(output, "\"%llu\",\n", proc->gpu_memory_usage);
         else
-          printf("null,\n");
+          fprintf(output, "null,\n");
 
         // GPU memory usage
-        printf("%s\"gpu_mem_usage\": ", indent_level_eight);
+        fprintf(output, "%s\"gpu_mem_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_memory_percentage))
-          printf("\"%u%%\",\n", proc->gpu_memory_percentage);
+          fprintf(output, "\"%u%%\",\n", proc->gpu_memory_percentage);
         else
-          printf("null,\n");
+          fprintf(output, "null,\n");
 
         // Encode usage
         if (device->static_info.encode_decode_shared) {
           // (Notice: no comma at the end as it's the last field here)
-          printf("%s\"encode_decode\": ", indent_level_eight);
+          fprintf(output, "%s\"encode_decode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, decode_usage))
-            printf("\"%u%%\"\n", proc->decode_usage);
+            fprintf(output, "\"%u%%\"\n", proc->decode_usage);
           else
-            printf("null\n");
+            fprintf(output, "null\n");
         } else {
-          printf("%s\"encode\": ", indent_level_eight);
+          fprintf(output, "%s\"encode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, encode_usage))
-            printf("\"%u%%\",\n", proc->encode_usage);
+            fprintf(output, "\"%u%%\",\n", proc->encode_usage);
           else
-            printf("null,\n");
+            fprintf(output, "null,\n");
           // (Notice: no comma at the end as it's the last field here)
-          printf("%s\"decode\": ", indent_level_eight);
+          fprintf(output, "%s\"decode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, decode_usage))
-            printf("\"%u%%\"\n", proc->decode_usage);
+            fprintf(output, "\"%u%%\"\n", proc->decode_usage);
           else
-            printf("null\n");
+            fprintf(output, "null\n");
         }
 
-        printf("%s}", indent_level_six);
+        fprintf(output, "%s}", indent_level_six);
         if (i != device->processes_count - 1)
-          printf(",");
-        printf("\n");
+          fprintf(output, ",");
+        fprintf(output, "\n");
       }
       // (Notice: no comma at the end as it's the last field here)
-      printf("%s]\n", indent_level_four);
+      fprintf(output, "%s]\n", indent_level_four);
     }
 
     if (device->list.next == devices)
-      printf("%s}\n", indent_level_two);
+      fprintf(output, "%s}\n", indent_level_two);
     else
-      printf("%s},\n", indent_level_two);
+      fprintf(output, "%s},\n", indent_level_two);
   }
-  printf("]\n");
-  fflush(stdout);
+  fprintf(output, "]\n");
+  fflush(output);
 }

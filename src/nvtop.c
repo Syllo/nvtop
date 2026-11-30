@@ -27,6 +27,7 @@
 #include "nvtop/time.h"
 #include "nvtop/version.h"
 
+#include <fcntl.h>
 #include <getopt.h>
 #include <ncurses.h>
 #include <signal.h>
@@ -61,6 +62,36 @@ static void cont_handler(int signum) {
   signal_cont_received = 1;
 }
 
+static FILE *open_snapshot_output(void) {
+  fflush(stdout);
+  int fd = dup(STDOUT_FILENO);
+  if (fd < 0)
+    return NULL;
+  FILE *output = fdopen(fd, "w");
+  if (!output) {
+    close(fd);
+    return NULL;
+  }
+  // Keep diagnostics from SDKs on stderr, including logs from asynchronous
+  // workers. Snapshot JSON uses the saved stream for the entire backend
+  // lifetime; never switch stdout around individual queries or writes.
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+    fclose(output);
+    return NULL;
+  }
+  return output;
+}
+
+static void close_snapshot_output(FILE *output) {
+  if (!output)
+    return;
+  // Backends have stopped before restoring stdout. Flush any buffered SDK
+  // diagnostics while their destination is still stderr.
+  fflush(stdout);
+  dup2(fileno(output), STDOUT_FILENO);
+  fclose(output);
+}
+
 static const char helpstring[] = "Available options:\n"
                                  "  -d --delay                : Select the refresh rate (1 == 0.1s)\n"
                                  "  -v --version              : Print the version and exit\n"
@@ -92,7 +123,7 @@ static const char helpstring[] = "Available options:\n"
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
 // Backends that provide HVX/HMX metrics get the NPU-specific default plots.
-static const char *const npu_plot_vendor_names[] = {"QCOM-NPU"};
+static const char *const npu_plot_vendor_names[] = {"QCOM-NPU", "Qualcomm AI100"};
 
 static bool vendor_uses_npu_plots(const struct gpu_vendor *vendor) {
   if (!vendor->name)
@@ -287,17 +318,31 @@ int main(int argc, char **argv) {
   }
 
   raise_open_files_limit();
+  FILE *snapshot_output = NULL;
+  if (show_snapshot || loop_snapshot) {
+    snapshot_output = open_snapshot_output();
+    if (!snapshot_output) {
+      perror("Cannot prepare snapshot output");
+      return EXIT_FAILURE;
+    }
+  }
   unsigned allDevCount = 0;
   LIST_HEAD(monitoredGpus);
   LIST_HEAD(nonMonitoredGpus);
-  if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus))
+  if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus)) {
+    close_snapshot_output(snapshot_output);
     return EXIT_FAILURE;
+  }
   if (allDevCount == 0) {
-    fprintf(stdout, "No GPU to monitor.\n");
+    fprintf(snapshot_output ? snapshot_output : stdout, "No GPU to monitor.\n");
+    close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
   }
 
   if (show_snapshot || loop_snapshot) {
+    struct gpu_info *device;
+    list_for_each_entry(device, &monitoredGpus, list)
+      gpuinfo_set_device_monitored(device, true);
     gpuinfo_populate_static_infos(&monitoredGpus);
 
     // Always do a refresh followed by a short sleep to have valid cycle based
@@ -324,10 +369,13 @@ int main(int argc, char **argv) {
       gpuinfo_refresh_processes(&monitoredGpus);
       gpuinfo_utilisation_rate(&monitoredGpus);
       gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-      print_snapshot(&monitoredGpus, use_fahrenheit_option, hide_processes_option);
+      print_snapshot(snapshot_output, &monitoredGpus, use_fahrenheit_option, hide_processes_option);
+      // Deliver JSON to pipes before waiting for SDK workers during shutdown.
+      fflush(snapshot_output);
     } while (loop_snapshot && !signal_exit);
 
     gpuinfo_shutdown_info_extraction(&monitoredGpus);
+    close_snapshot_output(snapshot_output);
     if (gpuinfo_exit_request()) {
       fprintf(stderr, "%s\n", gpuinfo_exit_request());
       return EXIT_FAILURE;

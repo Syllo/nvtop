@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+{
+  global:
+    nvtop_qmonitor_abi_version;
+    nvtop_qmonitor_create;
+    nvtop_qmonitor_read;
+    nvtop_qmonitor_destroy;
+  local: *;
+};
