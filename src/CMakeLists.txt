@@ -243,6 +243,11 @@ if(IXML_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_ixml.c)
 endif()
 
+if(KUNLUNXIN_SUPPORT)
+  message(STATUS "Building with Kunlunxin XPU support")
+  target_sources(nvtop PRIVATE extract_gpuinfo_kunlunxin.c)
+endif()
+
 if(GAUDI_SUPPORT)
   message(STATUS "Building with Intel Gaudi HPU support")
   find_package(Threads REQUIRED)

@@ -188,6 +188,12 @@ else()
   set(TENSTORRENT_SUPPORT_DEFAULT OFF)
 endif()
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(KUNLUNXIN_SUPPORT_DEFAULT ON)
+else()
+  set(KUNLUNXIN_SUPPORT_DEFAULT OFF)
+endif()
+
 option(NVIDIA_SUPPORT "Build support for NVIDIA GPUs through libnvml" ${NVIDIA_SUPPORT_DEFAULT})
 option(AMDGPU_SUPPORT "Build support for AMD GPUs through amdgpu driver" ${AMDGPU_SUPPORT_DEFAULT})
 option(RADEON_SUPPORT "Build support for ATI/AMD GPUs through radeon driver" ${RADEON_SUPPORT_DEFAULT})
@@ -206,6 +212,7 @@ option(METAX_SUPPORT "Build support for MetaX GPUs through libmxsml" ${METAX_SUP
 option(ENFLAME_SUPPORT "Build support for Enflame GCUs through libefml" ${ENFLAME_SUPPORT_DEFAULT})
 option(TENSTORRENT_SUPPORT "Build support for Tenstorrent accelerators through tt-kmd" ${TENSTORRENT_SUPPORT_DEFAULT})
 option(IXML_SUPPORT "Build support for Iluvatar CoreX GPUs through libixml" ${IXML_SUPPORT_DEFAULT})
+option(KUNLUNXIN_SUPPORT "Build support for Kunlunxin XPUs through libxpunvidia-ml" ${KUNLUNXIN_SUPPORT_DEFAULT})
 option(GAUDI_SUPPORT "Build support for Intel Gaudi HPUs through libhlml" ${GAUDI_SUPPORT_DEFAULT})
 
 option(PPU_SUPPORT "Build support for T-Head PPUs through libhgml" ${PPU_SUPPORT_DEFAULT})
