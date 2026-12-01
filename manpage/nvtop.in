@@ -14,7 +14,7 @@ nvtop \- interactive GPU process viewer
 \fR[\fB\-E\fR \fIseconds\fR]
 
 .SH DESCRIPTION
-nvtop is a ncurses\-based GPU status viewer for AMD, Intel and NVIDIA GPUs.
+nvtop is a ncurses\-based GPU status viewer for AMD, Intel, NVIDIA and Kunlunxin XPUs, among other accelerator vendors (see the README for the full list).
 
 .SH COMMAND\-LINE OPTIONS
 .TP
