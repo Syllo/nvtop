@@ -1296,7 +1296,9 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     char power[16], power_max[16];
     format_power(power, sizeof(power), device->dynamic_info.power_draw);
     format_power(power_max, sizeof(power_max), device->dynamic_info.power_draw_max);
-    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
+    if (device->suspended)
+      mvwprintw(dev->power_info, 0, 0, "POW asleep");
+    else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
         GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
       mvwprintw(dev->power_info, 0, 0, "POW %3s / %3s W", power, power_max);
     else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
@@ -3220,6 +3222,9 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
       printf("%s\"power_draw_max\": null,\n", indent_level_four);
+
+    // Runtime suspended: the readings that would wake the device up are null
+    printf("%s\"suspended\": %s,\n", indent_level_four, device->suspended ? "true" : "false");
 
     // GPU Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate))
