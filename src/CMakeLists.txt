@@ -7,6 +7,7 @@ configure_file(
 
 add_executable(nvtop
   nvtop.c
+  kunlunxin_glibc_compat.c
   interface.c
   interface_layout_selection.c
   interface_options.c
@@ -243,6 +244,11 @@ if(IXML_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_ixml.c)
 endif()
 
+if(KUNLUNXIN_SUPPORT)
+  message(STATUS "Building with Kunlunxin XPU support")
+  target_sources(nvtop PRIVATE extract_gpuinfo_kunlunxin.c)
+endif()
+
 if(GAUDI_SUPPORT)
   message(STATUS "Building with Intel Gaudi HPU support")
   find_package(Threads REQUIRED)
@@ -262,6 +268,18 @@ set_property(TARGET nvtop PROPERTY C_STANDARD 11)
 
 target_compile_definitions(nvtop PRIVATE _GNU_SOURCE)
 
+# Lower the dl* symbol versions in every translation unit (see
+# kunlunxin_glibc_compat.h): machines running glibc older than the build
+# machine's cannot resolve the GLIBC_2.34 versions glibc >= 2.34 emits.
+target_compile_options(nvtop PRIVATE "$<$<COMPILE_LANGUAGE:C>:-include;${CMAKE_CURRENT_SOURCE_DIR}/kunlunxin_glibc_compat.h>")
+# The custom _start binds __libc_start_main to GLIBC_2.2.5, so link without
+# the build glibc's crt1.o (it would reintroduce the GLIBC_2.34 requirement).
+# -no-pie keeps main's address directly addressable from the entry point.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(nvtop PRIVATE nvtop_start.S nvtop_start_compat.c)
+  target_link_options(nvtop PRIVATE -no-pie -nostartfiles)
+  set_property(TARGET nvtop PROPERTY SKIP_BUILD_RPATH TRUE)
+endif()
 target_link_libraries(nvtop
   PRIVATE ncurses m ${CMAKE_DL_LIBS})
 

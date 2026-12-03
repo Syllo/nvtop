@@ -6,7 +6,7 @@ and running processes for multiple devices.
 
 NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno,
 Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent, Iluvatar CoreX,
-T-Head PPU, and Intel Gaudi devices. Available metrics depend on your hardware,
+Kunlunxin, T-Head PPU, and Intel Gaudi devices. Available metrics depend on your hardware,
 driver, and operating system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
@@ -452,6 +452,14 @@ Tenstorrent Blackhole, Wormhole, and Grayskull accelerators are supported throug
 the [tt-kmd driver](https://github.com/tenstorrent/tt-kmd), with temperature,
 power, clock, fan, PCIe, and process information. No extra library is required.
 
+### Kunlunxin
+
+Kunlunxin XPUs (P800 and other cards) are supported through the NVML-compatible
+management library (`libxpunvidia-ml.so.1`) shipped with the XRE (XPU Runtime
+Environment) driver packages. The library is loaded at runtime, so no Kunlunxin
+SDK is needed to build NVTOP. On machines without the driver, the backend
+simply reports no device.
+
 ### Intel Gaudi
 
 Intel Gaudi HPUs require the HLML library supplied with the Habana driver
@@ -506,6 +514,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | MetaX | MXSML | `METAX_SUPPORT` |
 | Enflame | EFML | `ENFLAME_SUPPORT` |
 | Iluvatar CoreX | ixML (runtime) | `IXML_SUPPORT` |
+| Kunlunxin | XPUMl / libxpunvidia-ml (runtime) | `KUNLUNXIN_SUPPORT` |
 | T-Head PPU | HGML (runtime) | `PPU_SUPPORT` |
 | Intel Gaudi | HLML (runtime) | `GAUDI_SUPPORT` |
 | Intel NPU, AMD NPU | none | `INTEL_NPU_SUPPORT`, `AMD_NPU_SUPPORT` |
