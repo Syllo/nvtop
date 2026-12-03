@@ -140,6 +140,10 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
     WINDOW *plot = interface->plots[i].win;
     CHECK(getbegx(plot) >= 0 && getbegx(plot) + getmaxx(plot) <= getmaxx(stdscr));
     CHECK(getbegy(plot) >= 0 && getbegy(plot) + getmaxy(plot) <= getmaxy(stdscr) - 1);
+    CHECK(getbegx(interface->plots[i].plot_window) == getbegx(plot) + 4);
+    char tick[4] = {0};
+    mvwinnstr(plot, 1, 0, tick, 3);
+    CHECK(strcmp(tick, "100") == 0);
   }
   draw_gpu_info_ncurses(device_count, &devices, interface);
   CHECK(layouts == 1);

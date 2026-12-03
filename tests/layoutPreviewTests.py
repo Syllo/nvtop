@@ -301,10 +301,12 @@ class LayoutPreviewTests(unittest.TestCase):
             bounds, inner = plot["bounds"], plot["inner"]
             self.assert_rectangle_inside(bounds, terminal)
             self.assert_rectangle_inside(inner, bounds)
-            self.assertEqual(inner["x"], bounds["x"] + 4)
-            self.assertEqual(inner["y"], bounds["y"] + 1)
-            self.assertEqual(inner["width"], bounds["width"] - 5)
-            self.assertEqual(inner["height"], bounds["height"] - 2)
+            tick_cols = 3
+            top = 1
+            self.assertEqual(inner["x"], bounds["x"] + tick_cols + 1)
+            self.assertEqual(inner["y"], bounds["y"] + top)
+            self.assertEqual(inner["width"], bounds["width"] - tick_cols - 2)
+            self.assertEqual(inner["height"], bounds["height"] - top - 1)
             self.assertTrue(plot["device_ids"])
             for device_id in plot["device_ids"]:
                 self.assertIn(device_id, monitored_ids)
@@ -625,6 +627,35 @@ class LayoutPreviewTests(unittest.TestCase):
             self.assertTrue(report["plots"])
         finally:
             self.assertEqual(session.close(), 0)
+
+    def test_legend_values_after_resize(self):
+        for hidden_headers in (False, True):
+            with self.subTest(hidden_headers=hidden_headers):
+                arguments = ["--gpus", "4", "--metrics", "2", "--no-processes"]
+                if hidden_headers:
+                    arguments.append("--no-headers")
+                session = PreviewSession(arguments)
+                try:
+                    session.wait_for(b"SIMULATED")
+                    session.send(b"\x1bOQ")
+                    session.wait_for(b"General Options")
+                    # Chart: enable legend values.
+                    session.send(b"jjljj\n\x1b")
+                    session.wait_for(b"SIMULATED")
+                    self.assertIn(b"GiB", session.output)
+                    rows, cols = (8, 100) if hidden_headers else (30, 136)
+                    session.resize(rows, cols)
+                    session.wait_for(b"SIMULATED")
+                    report = session.dump_report()
+                    self.assert_report_geometry(report, rows, cols)
+                    self.assertNotIn("compact_plots", report)
+                    self.assertTrue(report["legend_values"])
+                    self.assertEqual(len(report["plots"]), 4)
+                    if hidden_headers:
+                        self.assertEqual([p["inner"]["height"] for p in report["plots"]], [5] * 4)
+                        self.assertEqual([p["inner"]["width"] for p in report["plots"]], [20] * 4)
+                finally:
+                    self.assertEqual(session.close(), 0)
 
     def test_metric_changes_while_plots_are_hidden(self):
         session = PreviewSession(["--gpus", "4", "--metrics", "2", "--no-plot"])

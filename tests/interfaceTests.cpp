@@ -274,9 +274,10 @@ struct GroupedLayout {
       EXPECT_GE(plots[i].sizeY, 7u);
       EXPECT_GT(metrics_per_plot[i], 0u);
       EXPECT_LE(metrics_per_plot[i], MAX_LINES_PER_PLOT);
-      EXPECT_GE(plots[i].sizeX, 5 + 10 * metrics_per_plot[i]);
+      unsigned frame_cols = 5;
+      EXPECT_GE(plots[i].sizeX, frame_cols + 10 * metrics_per_plot[i]);
       ASSERT_GT(metrics_per_plot[i], 0u);
-      EXPECT_EQ((plots[i].sizeX - 5) % metrics_per_plot[i], 0u);
+      EXPECT_EQ((plots[i].sizeX - frame_cols) % metrics_per_plot[i], 0u);
       EXPECT_TRUE(check_window_below(process, plots[i]));
     }
     if (hide_processes || !process_field_displayed_count(process_fields))
@@ -299,6 +300,24 @@ struct GroupedLayout {
 };
 
 } // namespace
+
+TEST(InterfaceGroupedLayout, EachChartKeepsTicksInSmallTerminals) {
+  for (bool grouped : {false, true}) {
+    GroupedLayout layout(4, 7, 100, 0, 68);
+    layout.hide_processes = true;
+    layout.process_fields = 0;
+    layout.compute(grouped);
+    layout.check(false);
+    ASSERT_EQ(layout.plots.size(), 4u);
+    for (unsigned i = 0; i < layout.plots.size(); ++i) {
+      EXPECT_EQ(layout.plots[i].posY, 0u);
+      EXPECT_EQ(layout.plots[i].sizeY, 7u);
+      EXPECT_EQ(layout.plots[i].sizeX, 25u);
+      if (i)
+        EXPECT_EQ(layout.plots[i].posX, layout.plots[i - 1].posX + layout.plots[i - 1].sizeX);
+    }
+  }
+}
 
 TEST(InterfaceGroupedLayout, StacksEachHeaderAboveItsPlot) {
   GroupedLayout layout(3, 52, 180);
@@ -850,7 +869,7 @@ TEST(InterfaceGroupedLayout, MixedMetricCountsKeepChartsAndHeaders) {
     original.compute(false);
     grouped.check(false);
     EXPECT_GE(grouped.plots.size(), original.plots.size());
-    // The compact fallback keeps the compact charts and header slots. Any
+    // The compact fallback keeps the charts and header slots. Any
     // other layout is made of bands, single ones included.
     bool compact_fallback = grouped.plots.size() == original.plots.size();
     for (unsigned i = 0; i < grouped.plots.size() && compact_fallback; ++i)
@@ -1139,20 +1158,24 @@ TEST(InterfaceOptions, PanelVisibilityConfigPreservesMetrics) {
   EXPECT_FALSE(options.hide_processes_list);
   options.process_fields_displayed = process_default_displayed_field();
 
-  for (unsigned mask = 0; mask < 8; ++mask) {
+  EXPECT_FALSE(options.plot_legend_values);
+  for (unsigned mask = 0; mask < 16; ++mask) {
     options.hide_device_headers = mask & 1;
     options.hide_plots = mask & 2;
     options.hide_processes_list = mask & 4;
+    options.plot_legend_values = mask & 8;
     options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
     ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
     options.hide_device_headers = !options.hide_device_headers;
     options.hide_plots = !options.hide_plots;
     options.hide_processes_list = !options.hide_processes_list;
+    options.plot_legend_values = !options.plot_legend_values;
     options.gpu_specific_opts[0].to_draw = 0;
     ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
     EXPECT_EQ(options.hide_device_headers, bool(mask & 1));
     EXPECT_EQ(options.hide_plots, bool(mask & 2));
     EXPECT_EQ(options.hide_processes_list, bool(mask & 4));
+    EXPECT_EQ(options.plot_legend_values, bool(mask & 8));
     EXPECT_EQ(plot_remove_draw_info(plot_information_count, options.gpu_specific_opts[0].to_draw),
               plot_default_draw_info());
   }

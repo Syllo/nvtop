@@ -336,6 +336,7 @@ static void write_pending_settings(FILE *stream, const struct nvtop_interface *i
   PENDING_BOOL("processes_hidden", hide_processes_list)
   PENDING_BOOL("headers_hidden", hide_device_headers)
   PENDING_BOOL("plots_hidden", hide_plots)
+  PENDING_BOOL("legend_values", plot_legend_values)
 #undef PENDING_BOOL
   if (applied->plot_style != edited->plot_style) {
     fprintf(stream, "%s\"plot_style\":\"%s\"", separator ? "," : "",
@@ -372,7 +373,7 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
           "\"layout\":\"%s\",\"total_gpus\":%u,\"monitored_gpus\":%u,\"simulation_extra_rows\":%u,"
           "\"extra_header_rows\":%u,\"dynamic_info\":%s,\"static_info\":%s,\"plot_style\":\"%s\","
           "\"meter_style\":\"%s\",\"plot_left_to_right\":%s,\"processes_hidden\":%s,\"process_fields_mask\":%d,"
-          "\"headers_hidden\":%s,\"plots_hidden\":%s,"
+          "\"headers_hidden\":%s,\"plots_hidden\":%s,\"legend_values\":%s,"
           "\"devices\":[",
           getmaxy(stdscr), getmaxx(stdscr), options->group_headers_with_plots ? "grouped" : "original",
           interface->total_dev_count, interface->monitored_dev_count, simulation_extra_rows, interface->extra_info_rows,
@@ -382,7 +383,8 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
           interface->options.meter_style == nvtop_meter_style_graphical ? "graphical" : "legacy",
           options->plot_left_to_right ? "true" : "false", options->hide_processes_list ? "true" : "false",
           options->process_fields_displayed, options->hide_device_headers ? "true" : "false",
-          options->hide_plots ? "true" : "false");
+          options->hide_plots ? "true" : "false",
+          options->plot_legend_values ? "true" : "false");
   for (unsigned i = 0; i < interface->total_dev_count; ++i) {
     const nvtop_interface_gpu_opts *gpu = &options->gpu_specific_opts[i];
     bool monitored = i < interface->monitored_dev_count;

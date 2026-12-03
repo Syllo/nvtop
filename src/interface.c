@@ -434,17 +434,17 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
 
 static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_position *position,
                                     nvtop_interface_option *options) {
-  unsigned rows = position->sizeY;
-  unsigned cols = position->sizeX;
-  cols -= 5;
-  rows -= 2;
-  plot->plot_window = newwin(rows, cols, position->posY + 1, position->posX + 4);
-  draw_rectangle(plot->win, 3, 0, cols + 2, rows + 2);
-  mvwprintw(plot->win, 1 + rows * 3 / 4, 0, " 25");
-  mvwprintw(plot->win, 1 + rows / 4, 0, " 75");
-  mvwprintw(plot->win, 1 + rows / 2, 0, " 50");
-  mvwprintw(plot->win, 1, 0, "100");
-  mvwprintw(plot->win, rows, 0, "  0");
+  unsigned box_x = 3;
+  unsigned top = 1;
+  unsigned rows = position->sizeY - 1 - top;
+  unsigned cols = position->sizeX - box_x - 2;
+  plot->plot_window = newwin(rows, cols, position->posY + top, position->posX + box_x + 1);
+  draw_rectangle(plot->win, box_x, 0, cols + 2, rows + 2);
+  mvwprintw(plot->win, top + rows * 3 / 4, 0, " 25");
+  mvwprintw(plot->win, top + rows / 4, 0, " 75");
+  mvwprintw(plot->win, top + rows / 2, 0, " 50");
+  mvwprintw(plot->win, top, 0, "100");
+  mvwprintw(plot->win, top + rows - 1, 0, "  0");
   unsigned column_divisor = 0;
   for (unsigned i = 0; i < plot->num_devices_to_plot; ++i) {
     unsigned dev_id = plot->devices_ids[i];
@@ -474,7 +474,7 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
   }
 
   uint64_t axis_ms = (uint64_t)options->update_interval * axis_samples;
-  nvtop_plot_draw_time_axis(plot->win, 4, cols, axis_ms, options->plot_left_to_right);
+  nvtop_plot_draw_time_axis(plot->win, box_x + 1, cols, axis_ms, options->plot_left_to_right);
   wnoutrefresh(plot->win);
 }
 
@@ -2675,6 +2675,7 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
     unsigned dev_id = plot_win->devices_ids[i];
     plot_info_to_draw to_draw = interface->options.gpu_specific_opts[dev_id].to_draw;
     struct gpu_info *device = get_device_by_id(devices, dev_id);
+    // Compact legends drop the unit name: "0 45%"
     const char *unit = device ? DEVICE_UNIT_NAME(device) : "GPU";
     const char *memory_label = interface->devices_win[dev_id].memory_plot_system_memory ? "ram" : "mem";
     unsigned data_ring_index = 0;
@@ -2723,10 +2724,10 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
           snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u HMX%%", unit, dev_id);
           break;
         case plot_pcie_rx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe RX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe RX%%", unit, dev_id);
           break;
         case plot_pcie_tx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe TX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe TX%%", unit, dev_id);
           break;
         case plot_information_count:
           break;
