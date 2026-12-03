@@ -19,6 +19,6 @@ void compute_sizes_from_layout(unsigned monitored_dev_count, unsigned device_hea
                                struct window_position *device_positions, unsigned *num_plots,
                                struct window_position plot_positions[MAX_CHARTS], unsigned *map_device_to_plot,
                                struct window_position *process_position, struct window_position *setup_position,
-                               bool process_win_hide);
+                               bool process_win_hide, bool compact_plots);
 
 #endif // INTERFACE_LAYOUT_SELECTION_H__
