@@ -15,6 +15,4 @@ int __xstat(int ver, const char *path, struct stat *st);
 int __fxstatat(int ver, int fd, const char *path, struct stat *st, int flag);
 
 int stat(const char *path, struct stat *st) { return __xstat(1, path, st); }
-int fstatat(int fd, const char *path, struct stat *st, int flag) {
-  return __fxstatat(1, fd, path, st, flag);
-}
+int fstatat(int fd, const char *path, struct stat *st, int flag) { return __fxstatat(1, fd, path, st, flag); }

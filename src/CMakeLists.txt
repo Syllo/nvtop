@@ -271,7 +271,15 @@ target_compile_definitions(nvtop PRIVATE _GNU_SOURCE)
 # Lower the dl* symbol versions in every translation unit (see
 # kunlunxin_glibc_compat.h): machines running glibc older than the build
 # machine's cannot resolve the GLIBC_2.34 versions glibc >= 2.34 emits.
-target_compile_options(nvtop PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/kunlunxin_glibc_compat.h")
+target_compile_options(nvtop PRIVATE "$<$<COMPILE_LANGUAGE:C>:-include;${CMAKE_CURRENT_SOURCE_DIR}/kunlunxin_glibc_compat.h>")
+# The custom _start binds __libc_start_main to GLIBC_2.2.5, so link without
+# the build glibc's crt1.o (it would reintroduce the GLIBC_2.34 requirement).
+# -no-pie keeps main's address directly addressable from the entry point.
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(nvtop PRIVATE nvtop_start.S)
+  target_link_options(nvtop PRIVATE -no-pie -nostartfiles)
+  set_property(TARGET nvtop PROPERTY SKIP_BUILD_RPATH TRUE)
+endif()
 target_link_libraries(nvtop
   PRIVATE ncurses m ${CMAKE_DL_LIBS})
 

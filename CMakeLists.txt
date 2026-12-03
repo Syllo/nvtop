@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.18)
 #///////////////////////////////////////////////////////////////////#
 
 project(nvtop VERSION 3.4.0
-  LANGUAGES C CXX)
+  LANGUAGES C CXX ASM)
 
 set(default_build_type "Release")
 # Default build type
