@@ -7,6 +7,7 @@ configure_file(
 
 add_executable(nvtop
   nvtop.c
+  kunlunxin_glibc_compat.c
   interface.c
   interface_layout_selection.c
   interface_options.c
@@ -267,6 +268,10 @@ set_property(TARGET nvtop PROPERTY C_STANDARD 11)
 
 target_compile_definitions(nvtop PRIVATE _GNU_SOURCE)
 
+# Lower the dl* symbol versions in every translation unit (see
+# kunlunxin_glibc_compat.h): machines running glibc older than the build
+# machine's cannot resolve the GLIBC_2.34 versions glibc >= 2.34 emits.
+target_compile_options(nvtop PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/kunlunxin_glibc_compat.h")
 target_link_libraries(nvtop
   PRIVATE ncurses m ${CMAKE_DL_LIBS})
 

@@ -39,6 +39,11 @@ set_property(TARGET ncurses PROPERTY
   INTERFACE_INCLUDE_DIRECTORIES ${CURSES_INCLUDE_DIRS})
 set_property(TARGET ncurses PROPERTY
   INTERFACE_LINK_LIBRARIES ${CURSES_LIBRARIES})
+# Static ncurses archives need libtinfo alongside: their tinfo symbols were
+# split out, and a shared ncurses resolves them through its NEEDED entry.
+if (CURSES_NCURSES_LIBRARY MATCHES "\\.a$")
+  list(APPEND CURSES_LIBRARIES tinfo)
+endif()
 # Only use the wide character API when the curses library found provides it.
 # Which search succeeded does not tell: the header may enable the API for a
 # narrow library (e.g. with a curses.h shared by both), a narrow library found
