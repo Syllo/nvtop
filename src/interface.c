@@ -437,11 +437,22 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
   rows -= 2;
   plot->plot_window = newwin(rows, cols, position->posY + 1, position->posX + 4);
   draw_rectangle(plot->win, 3, 0, cols + 2, rows + 2);
-  mvwprintw(plot->win, 1 + rows * 3 / 4, 0, " 25");
-  mvwprintw(plot->win, 1 + rows / 4, 0, " 75");
-  mvwprintw(plot->win, 1 + rows / 2, 0, " 50");
-  mvwprintw(plot->win, 1, 0, "100");
-  mvwprintw(plot->win, rows, 0, "  0");
+  // Most important ticks first; a tick whose row is already taken is skipped,
+  // so short plots keep 100 and 0 (then 50) instead of overlapping labels
+  const struct {
+    unsigned row;
+    const char *label;
+  } ticks[] = {{1, "100"}, {rows, "  0"}, {1 + rows / 2, " 50"}, {1 + rows / 4, " 75"}, {1 + rows * 3 / 4, " 25"}};
+  unsigned used_rows[5], num_used = 0;
+  for (unsigned t = 0; t < 5; ++t) {
+    bool taken = false;
+    for (unsigned u = 0; u < num_used; ++u)
+      taken |= used_rows[u] == ticks[t].row;
+    if (taken)
+      continue;
+    used_rows[num_used++] = ticks[t].row;
+    mvwprintw(plot->win, ticks[t].row, 0, "%s", ticks[t].label);
+  }
   unsigned column_divisor = 0;
   for (unsigned i = 0; i < plot->num_devices_to_plot; ++i) {
     unsigned dev_id = plot->devices_ids[i];

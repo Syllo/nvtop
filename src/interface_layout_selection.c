@@ -17,7 +17,8 @@ static unsigned min_rows_taken_by_process(unsigned rows, unsigned num_devices) {
 }
 
 static const unsigned cols_needed_box_drawing = 5;
-static const unsigned min_plot_rows = 7;
+// Box borders plus 3 rows, enough for the legend of 2 metrics
+static const unsigned min_plot_rows = 5;
 static unsigned min_plot_cols(unsigned num_data_info_to_plot) {
   return cols_needed_box_drawing + 10 * num_data_info_to_plot;
 }
