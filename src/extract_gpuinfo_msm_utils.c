@@ -94,7 +94,9 @@ static const struct msm_id_struct msm_ids[] = {
    { 0x44050000, "Adreno (TM) 830" },
    { 0x44050001, "Adreno (TM) 830" },
    { 0xffff44050a31, "Adreno (TM) 840" },
-   { 0xffff44070041, "Adreno (TM) X2-85" },
+   { 0xffff44070031, "Adreno (TM) X2-85" },
+   { 0xffff44060030, "Adreno (TM) X2-85" },
+   { 0xffff44070041, "Adreno (TM) X2-90" },
 };
 
 const char * msm_parse_marketing_name(uint64_t chip_id);
