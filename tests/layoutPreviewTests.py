@@ -633,7 +633,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"\x1bOQ")
             session.wait_for(b"General Options")
             # Disable GPU 0 utilization in Chart, then show plots in General.
-            session.send(b"jjl" + b"j" * 7 + b"l\n\x1b")
+            session.send(b"jjl" + b"j" * 8 + b"l\n\x1b")
             session.wait_for(b"SIMULATED")
             session.send(b"\x1bOQ")
             session.wait_for(b"Hide plots")
@@ -654,7 +654,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"\x1bOQ")
             session.wait_for(b"General Options")
             # Select Chart, then GPU 0, and turn off its GPU utilization metric.
-            session.send(b"jjl" + b"j" * 7 + b"l\n\x1b")
+            session.send(b"jjl" + b"j" * 8 + b"l\n\x1b")
             session.wait_for(b"SIMULATED")
             report = session.dump_report()
             self.assert_report_geometry(report, 52, 180, grouped=True)
