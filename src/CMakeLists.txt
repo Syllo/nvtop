@@ -276,7 +276,7 @@ target_compile_options(nvtop PRIVATE "$<$<COMPILE_LANGUAGE:C>:-include;${CMAKE_C
 # the build glibc's crt1.o (it would reintroduce the GLIBC_2.34 requirement).
 # -no-pie keeps main's address directly addressable from the entry point.
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_sources(nvtop PRIVATE nvtop_start.S)
+  target_sources(nvtop PRIVATE nvtop_start.S nvtop_start_compat.c)
   target_link_options(nvtop PRIVATE -no-pie -nostartfiles)
   set_property(TARGET nvtop PROPERTY SKIP_BUILD_RPATH TRUE)
 endif()
