@@ -142,6 +142,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->dynamic_memory_units = false;
   options->hide_device_header = false;
   options->plot_legend_values = false;
+  options->compact_plots = false;
   options->gpu_plot_color_idx[0] = 1;  // Cyan
   options->gpu_plot_color_idx[1] = 3;  // Yellow
   options->gpu_plot_color_idx[2] = 2;  // Green
@@ -207,6 +208,7 @@ static const char chart_section[] = "ChartOption";
 static const char chart_value_reverse[] = "ReverseChart";
 static const char chart_value_graph_style[] = "GraphStyle";
 static const char chart_value_legend_values[] = "LegendValues";
+static const char chart_value_compact[] = "Compact";
 static const char *chart_graph_style_names[nvtop_plot_style_count] = {"fine", "legacy"};
 static const char *chart_value_gpu_plot_color[MAX_LINES_PER_PLOT] = {
     "GpuPlotColor0", "GpuPlotColor1", "GpuPlotColor2", "GpuPlotColor3"};
@@ -353,6 +355,8 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, chart_value_legend_values) == 0)
       ini_data->options->plot_legend_values = strcmp(value, "true") == 0;
+    if (strcmp(name, chart_value_compact) == 0)
+      ini_data->options->compact_plots = strcmp(value, "true") == 0;
     for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s) {
       if (strcmp(name, chart_value_gpu_plot_color[s]) == 0) {
         for (unsigned i = 0; i < plot_color_names_count; ++i) {
@@ -613,6 +617,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", chart_value_reverse, boolean_string(options->plot_left_to_right));
   fprintf(config_file, "%s = %s\n", chart_value_graph_style, chart_graph_style_names[options->plot_style]);
   fprintf(config_file, "%s = %s\n", chart_value_legend_values, boolean_string(options->plot_legend_values));
+  fprintf(config_file, "%s = %s\n", chart_value_compact, boolean_string(options->compact_plots));
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s)
     fprintf(config_file, "%s = %s\n", chart_value_gpu_plot_color[s],
             plot_color_names[options->gpu_plot_color_idx[s]]);

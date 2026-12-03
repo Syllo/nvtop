@@ -90,6 +90,7 @@ enum setup_chart_options {
   setup_chart_reverse,
   setup_chart_graph_style,
   setup_chart_legend_values,
+  setup_chart_compact,
   // One color row per plot line position, shown even when unused by the
   // current layout so every line color can be configured.
   setup_chart_color_start,
@@ -100,6 +101,7 @@ enum setup_chart_options {
 static const char *setup_chart_reverse_description = "Reverse plot direction";
 static const char *setup_chart_graph_style_description = "Finer plot lines (falls back without Unicode)";
 static const char *setup_chart_legend_values_description = "Show the latest value in the legend";
+static const char *setup_chart_compact_description = "Compact charts (shared ticks, no top border, no GPU name)";
 static const char *setup_chart_all_gpu_description  = "Displayed all GPUs";
 static const char *setup_chart_gpu_description      = "Displayed GPU";
 static const char *setup_chart_system_memory_description = "Show system RAM instead of device memory";
@@ -548,6 +550,15 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_legend_values) {
     mvwchgat(option_list_win, setup_chart_legend_values + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
+  // Compact charts
+  option_state = interface->options.compact_plots;
+  mvwprintw(option_list_win, setup_chart_compact + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_chart_compact_description);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_chart_compact) {
+    mvwchgat(option_list_win, setup_chart_compact + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Colors apply to line positions within each plot. Different GPUs and
@@ -1118,6 +1129,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           }
           if (interface->setup_win.options_selected[0] == setup_chart_legend_values) {
             interface->options.plot_legend_values = !interface->options.plot_legend_values;
+          }
+          if (interface->setup_win.options_selected[0] == setup_chart_compact) {
+            interface->options.compact_plots = !interface->options.compact_plots;
           }
           // Color rows
           unsigned sel = interface->setup_win.options_selected[0];

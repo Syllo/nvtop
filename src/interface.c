@@ -431,20 +431,35 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
 
 static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_position *position,
                                     nvtop_interface_option *options) {
-  unsigned rows = position->sizeY;
-  unsigned cols = position->sizeX;
-  cols -= 5;
-  rows -= 2;
-  plot->plot_window = newwin(rows, cols, position->posY + 1, position->posX + 4);
-  draw_rectangle(plot->win, 3, 0, cols + 2, rows + 2);
+  // Compact plots have no top border and share the tick labels of the first plot of their row
+  bool compact = options->compact_plots;
+  bool draw_ticks = !compact || position->posX == 0;
+  unsigned box_x = draw_ticks ? 3 : 0;
+  unsigned top = compact ? 0 : 1;
+  unsigned rows = position->sizeY - 1 - top;
+  unsigned cols = position->sizeX - box_x - 2;
+  plot->plot_window = newwin(rows, cols, position->posY + top, position->posX + box_x + 1);
+  if (compact) {
+    mvwvline(plot->win, 0, box_x, 0, rows);
+    mvwvline(plot->win, 0, box_x + cols + 1, 0, rows);
+    mvwhline(plot->win, rows, box_x + 1, 0, cols);
+    mvwaddch(plot->win, rows, box_x, ACS_LLCORNER);
+    mvwaddch(plot->win, rows, box_x + cols + 1, ACS_LRCORNER);
+  } else {
+    draw_rectangle(plot->win, box_x, 0, cols + 2, rows + 2);
+  }
   // Most important ticks first; a tick whose row is already taken is skipped,
   // so short plots keep 100 and 0 (then 50) instead of overlapping labels
   const struct {
     unsigned row;
     const char *label;
-  } ticks[] = {{1, "100"}, {rows, "  0"}, {1 + rows / 2, " 50"}, {1 + rows / 4, " 75"}, {1 + rows * 3 / 4, " 25"}};
+  } ticks[] = {{top, "100"},
+               {top + rows - 1, "  0"},
+               {top + rows / 2, " 50"},
+               {top + rows / 4, " 75"},
+               {top + rows * 3 / 4, " 25"}};
   unsigned used_rows[5], num_used = 0;
-  for (unsigned t = 0; t < 5; ++t) {
+  for (unsigned t = 0; draw_ticks && t < 5; ++t) {
     bool taken = false;
     for (unsigned u = 0; u < num_used; ++u)
       taken |= used_rows[u] == ticks[t].row;
@@ -482,77 +497,14 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
   }
 
   unsigned long long axis_ms = (unsigned long long)options->update_interval * axis_samples;
-  int total_seconds = (int)(axis_ms / 1000);
-  int quarter_seconds = (int)(axis_ms / 4 / 1000);
-  int half_seconds = (int)(axis_ms / 2 / 1000);
-  int three_quarter_seconds = (int)(axis_ms * 3 / 4 / 1000);
-
-  char elapsedSeconds[16];
-  char *err = "err";
-  char *zeroSec = "0s";
-  if (options->plot_left_to_right) {
-    char *toPrint = zeroSec;
-    mvwprintw(plot->win, position->sizeY - 1, 4, "%s", toPrint);
-
-    int retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", half_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 2 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", three_quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols * 3 / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", total_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols - strlen(toPrint), "%s", toPrint);
-  } else {
-    char *toPrint;
-    int retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", total_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", three_quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", half_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 2 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols * 3 / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    toPrint = zeroSec;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols - strlen(toPrint), "%s", toPrint);
+  // Five time labels: at both ends and at the quarters of the axis, the oldest one on the left by default
+  int axis_seconds[5] = {0, (int)(axis_ms / 4 / 1000), (int)(axis_ms / 2 / 1000), (int)(axis_ms * 3 / 4 / 1000),
+                         (int)(axis_ms / 1000)};
+  for (unsigned q = 0; q < 5; ++q) {
+    char label[16];
+    int len = snprintf(label, sizeof(label), "%ds", axis_seconds[options->plot_left_to_right ? q : 4 - q]);
+    int x = q == 0 ? 0 : q == 4 ? (int)cols - len : (int)(cols * q / 4) - len / 2;
+    mvwprintw(plot->win, position->sizeY - 1, (int)box_x + 1 + x, "%s", label);
   }
   wnoutrefresh(plot->win);
 }
@@ -624,7 +576,7 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
   compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols,
                             dwin->options.gpu_specific_opts, dwin->options.process_fields_displayed, device_positions,
                             &dwin->num_plots, plot_positions, map_device_to_plot, &process_position, &setup_position,
-                            dwin->options.hide_processes_list);
+                            dwin->options.hide_processes_list, dwin->options.compact_plots);
 
   alloc_plot_window(devices_count, plot_positions, map_device_to_plot, dwin);
 
@@ -2582,7 +2534,8 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
     unsigned dev_id = plot_win->devices_ids[i];
     plot_info_to_draw to_draw = interface->options.gpu_specific_opts[dev_id].to_draw;
     struct gpu_info *device = get_device_by_id(devices, dev_id);
-    const char *unit = device ? DEVICE_UNIT_NAME(device) : "GPU";
+    // Compact legends drop the unit name: "0 45%"
+    const char *unit = interface->options.compact_plots ? "" : device ? DEVICE_UNIT_NAME(device) : "GPU";
     const char *memory_label = interface->devices_win[dev_id].memory_plot_system_memory ? "ram" : "mem";
     unsigned data_ring_index = 0;
     for (enum plot_information info = plot_gpu_rate; info < plot_information_count; ++info) {
@@ -2630,10 +2583,10 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
           snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u HMX%%", unit, dev_id);
           break;
         case plot_pcie_rx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe RX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe RX%%", unit, dev_id);
           break;
         case plot_pcie_tx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe TX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe TX%%", unit, dev_id);
           break;
         case plot_information_count:
           break;
