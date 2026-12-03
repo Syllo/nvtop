@@ -609,7 +609,7 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
   // any_device_has_nvlink_active is set by the probe that runs before this function.
   nvtop_adjust_field_sizes_for_nvlink();
 
-  unsigned int device_rows = 3 + dwin->extra_info_rows;
+  unsigned int device_rows = dwin->options.hide_device_header ? 0 : 3 + dwin->extra_info_rows;
   compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols,
                             dwin->options.gpu_specific_opts, dwin->options.process_fields_displayed, device_positions,
                             &dwin->num_plots, plot_positions, map_device_to_plot, &process_position, &setup_position,
@@ -2533,6 +2533,22 @@ void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface
   }
 }
 
+// "GPU0 45%" and "GPU0 12.3GiB" for the usage and the device memory, the latest value appended to the label otherwise
+static void legend_with_latest_value(char legend[PLOT_MAX_LEGEND_SIZE], enum plot_information info, const char *unit,
+                                     unsigned dev_id, const struct gpu_info *device, bool system_memory,
+                                     unsigned latest) {
+  if (info == plot_gpu_rate) {
+    snprintf(legend, PLOT_MAX_LEGEND_SIZE, "%s%u %u%%", unit, dev_id, latest);
+  } else if (info == plot_gpu_mem_rate && !system_memory && device &&
+             GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, used_memory)) {
+    snprintf(legend, PLOT_MAX_LEGEND_SIZE, "%s%u %.1fGiB", unit, dev_id,
+             device->dynamic_info.used_memory / (1024. * 1024. * 1024.));
+  } else {
+    size_t len = strlen(legend);
+    snprintf(legend + len, PLOT_MAX_LEGEND_SIZE - len, " %u", latest);
+  }
+}
+
 static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, const struct nvtop_interface *interface,
                                                     struct plot_window *plot_win, unsigned size_data_buff,
                                                     double data[size_data_buff],
@@ -2613,6 +2629,11 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
         }
         // Copy the data
         unsigned data_in_ring = interface_ring_buffer_data_stored(&interface->saved_data_ring, dev_id, data_ring_index);
+        if (interface->options.plot_legend_values && data_in_ring > 0)
+          legend_with_latest_value(plot_legend[in_processing], info, unit, dev_id, device,
+                                   interface->devices_win[dev_id].memory_plot_system_memory,
+                                   interface_ring_buffer_get(&interface->saved_data_ring, dev_id, data_ring_index,
+                                                             data_in_ring - 1));
         if (interface->options.plot_left_to_right) {
           for (unsigned j = 0; j < data_in_ring && j < max_data_to_copy; ++j) {
             data_split[j][in_processing] =
@@ -2653,7 +2674,8 @@ static void draw_plots(struct list_head *devices, struct nvtop_interface *interf
 void draw_gpu_info_ncurses(unsigned devices_count, struct list_head *devices, struct nvtop_interface *interface) {
 
   update_extra_info_rows(devices, interface);
-  draw_devices(devices, interface);
+  if (!interface->options.hide_device_header)
+    draw_devices(devices, interface);
   if (!interface->setup_win.visible) {
     draw_plots(devices, interface);
     draw_processes(devices, interface);

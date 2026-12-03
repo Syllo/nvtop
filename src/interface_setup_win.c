@@ -61,6 +61,7 @@ enum setup_header_options {
   setup_header_enc_dec_timer,
   setup_header_gpu_info_bar,
   setup_header_all_info_bar,
+  setup_header_hide_header,
   setup_header_meter_style,
   setup_header_meter_effective_load,
   setup_header_meter_yellow,
@@ -77,6 +78,7 @@ static const char *setup_header_option_descriptions[setup_header_options_count] 
     "Keep displaying Encoder/Decoder rate (after reaching an idle state)",
     "Display dynamic GPU info (clock domains, NVLink errors)",
     "Display static GPU info and secondary clock domains",
+    "Hide the device header, keep only the charts",
     "Graphical utilization bars (falls back on low-color terminals)",
     "Utilization bars: effective load overlay",
     "Utilization bars: yellow from",
@@ -87,6 +89,7 @@ static const char *setup_header_option_descriptions[setup_header_options_count] 
 enum setup_chart_options {
   setup_chart_reverse,
   setup_chart_graph_style,
+  setup_chart_legend_values,
   // One color row per plot line position, shown even when unused by the
   // current layout so every line color can be configured.
   setup_chart_color_start,
@@ -96,6 +99,7 @@ enum setup_chart_options {
 
 static const char *setup_chart_reverse_description = "Reverse plot direction";
 static const char *setup_chart_graph_style_description = "Finer plot lines (falls back without Unicode)";
+static const char *setup_chart_legend_values_description = "Show the latest value in the legend";
 static const char *setup_chart_all_gpu_description  = "Displayed all GPUs";
 static const char *setup_chart_gpu_description      = "Displayed GPU";
 static const char *setup_chart_system_memory_description = "Show system RAM instead of device memory";
@@ -412,6 +416,15 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     mvwchgat(options_win, setup_header_all_info_bar + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
+  // Whole device header
+  option_state = interface->options.hide_device_header;
+  mvwprintw(options_win, setup_header_hide_header + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_header_option_descriptions[setup_header_hide_header]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_header_hide_header) {
+    mvwchgat(options_win, setup_header_hide_header + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
   // Graphical utilization bars
   if (interface->options.meter_style == nvtop_meter_style_graphical)
     option_state = interface_supports_graphical_meters(interface) ? option_on : option_partially_active;
@@ -526,6 +539,15 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_graph_style) {
     mvwchgat(option_list_win, setup_chart_graph_style + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
+  // Latest value in the legend
+  option_state = interface->options.plot_legend_values;
+  mvwprintw(option_list_win, setup_chart_legend_values + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_chart_legend_values_description);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+    mvwchgat(option_list_win, setup_chart_legend_values + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Colors apply to line positions within each plot. Different GPUs and
@@ -1053,6 +1075,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_all_info_bar) {
             interface->options.has_all_info_bar = !interface->options.has_all_info_bar;
           }
+          if (interface->setup_win.options_selected[0] == setup_header_hide_header) {
+            interface->options.hide_device_header = !interface->options.hide_device_header;
+          }
           if (interface->setup_win.options_selected[0] == setup_header_meter_style) {
             interface->options.meter_style = interface->options.meter_style == nvtop_meter_style_graphical
                                                  ? nvtop_meter_style_legacy
@@ -1090,6 +1115,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.plot_style = interface->options.plot_style == nvtop_plot_style_braille
                                                 ? nvtop_plot_style_line
                                                 : nvtop_plot_style_braille;
+          }
+          if (interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+            interface->options.plot_legend_values = !interface->options.plot_legend_values;
           }
           // Color rows
           unsigned sel = interface->setup_win.options_selected[0];

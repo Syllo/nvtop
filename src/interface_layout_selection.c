@@ -271,7 +271,8 @@ void compute_sizes_from_layout(unsigned devices_count, unsigned device_header_ro
 
   // Transfer some lines to the header to separate the devices
   unsigned transferable_lines = rows_for_plots - num_plot_stacks * min_plot_rows;
-  unsigned space_for_header = header_stacks == 0 ? 0 : header_stacks - 1;
+  // A hidden header (zero rows) has nothing to space apart
+  unsigned space_for_header = header_stacks == 0 || device_header_rows == 0 ? 0 : header_stacks - 1;
   bool space_between_header_stack = false;
   if (transferable_lines >= space_for_header) {
     rows_for_header += space_for_header;
