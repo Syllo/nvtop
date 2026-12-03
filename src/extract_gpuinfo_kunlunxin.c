@@ -202,13 +202,19 @@ __attribute__((constructor)) static void init_extract_gpuinfo_kunlunxin(void) {
 /* Library loading and symbol resolution                               */
 /* ------------------------------------------------------------------ */
 
-// Try the SONAME first (the runtime driver always installs it), then the
-// development symlink. The SONAME ordering follows the NVIDIA backend: an
+// Try the SONAME first (covers LD_LIBRARY_PATH and ldconfig-registered
+// directories), then well-known XRE install locations: some distributions
+// do not search /usr/lib64 by default (Ubuntu's loader has no entry for it),
+// and driver packages can leave the runtime library out of the system cache
+// entirely. The ordering follows the NVIDIA backend's SONAME-first rule: an
 // unversioned copy can be a stale SDK file that cannot talk to the local
 // kernel driver.
 static const char *const kunlunxin_ml_libs[] = {
     "libxpunvidia-ml.so.1",
     "libxpunvidia-ml.so",
+    "/usr/lib64/libxpunvidia-ml.so.1",
+    "/usr/lib/x86_64-linux-gnu/libxpunvidia-ml.so.1",
+    "/usr/local/xpu/so/libxpunvidia-ml.so.1",
 };
 
 static void *dlsym_optional(void *handle, const char *symbol) { return dlsym(handle, symbol); }
