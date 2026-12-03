@@ -45,6 +45,7 @@ enum nvtop_option_window_state {
   nvtop_option_state_hidden,
   nvtop_option_state_kill,
   nvtop_option_state_sort_by,
+  nvtop_option_state_filter,
 };
 
 enum interface_color {
@@ -108,6 +109,15 @@ struct option_window {
   unsigned int input_number;
 };
 
+struct text_entry_position {
+  size_t cursor;
+  size_t offset;
+};
+
+// Shared ASCII text editing and a viewport that keeps the cursor visible.
+bool interface_edit_text(char *text, size_t capacity, struct text_entry_position *position, int key);
+void interface_draw_text_entry(WINDOW *window, const char *text, struct text_entry_position *position, int width);
+
 struct process_window {
   unsigned offset;
   unsigned offset_column;
@@ -115,6 +125,8 @@ struct process_window {
   WINDOW *process_with_option_win;
   unsigned selected_row;
   pid_t selected_pid;
+  char filter[64]; // Live filter query, empty string when no process is filtered out
+  struct text_entry_position filter_position;
   struct option_window option_window;
 };
 

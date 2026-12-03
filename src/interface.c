@@ -1650,10 +1650,10 @@ static int compare_gpu_asc(const void *pp1, const void *pp2) { return -compare_g
 static int compare_process_type_desc(const void *pp1, const void *pp2) {
   const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
   const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return (p1->process->type == gpu_process_graphical) != (p2->process->type == gpu_process_graphical);
+  return (int)p2->process->type - (int)p1->process->type;
 }
 
-static int compare_process_type_asc(const void *pp1, const void *pp2) { return -compare_process_name_desc(pp1, pp2); }
+static int compare_process_type_asc(const void *pp1, const void *pp2) { return -compare_process_type_desc(pp1, pp2); }
 
 static int compare_process_gpu_rate_desc(const void *pp1, const void *pp2) {
   const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
@@ -1793,17 +1793,48 @@ static void sort_process(all_processes all_procs, enum process_field criterion, 
   qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), sort_fun);
 }
 
-static void filter_out_nvtop_pid(all_processes *all_procs, struct nvtop_interface *interface) {
-  if (interface->options.filter_nvtop_pid) {
-    for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
-      if (all_procs->processes[procId].process->pid == nvtop_pid) {
-        memmove(&all_procs->processes[procId], &all_procs->processes[procId + 1],
-                (all_procs->processes_count - procId - 1) * sizeof(*all_procs->processes));
-        all_procs->processes_count = all_procs->processes_count - 1;
-        break;
-      }
-    }
+// The filter query is typed in the shortcut bar, hence the process list keeps its full width
+static bool process_option_window_is_open(const struct process_window *process) {
+  return process->option_window.state == nvtop_option_state_kill ||
+         process->option_window.state == nvtop_option_state_sort_by;
+}
+
+static bool process_matches_filter(const struct gpu_process *process, const char *filter) {
+  if (GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && process->cmdline && strcasestr(process->cmdline, filter))
+    return true;
+  if (GPUINFO_PROCESS_FIELD_VALID(process, user_name) && process->user_name && strcasestr(process->user_name, filter))
+    return true;
+  return false;
+}
+
+static bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options) {
+  if (!options)
+    return true;
+  unsigned type_mask = (options->show_graphical_processes ? gpu_process_graphical : 0) |
+                       (options->show_compute_processes ? gpu_process_compute : 0);
+  // Processes of unknown type are always shown, there is nothing to filter on.
+  if (process->type != gpu_process_unknown && !(process->type & type_mask))
+    return false;
+  if (options->filter_user_name[0] && (!GPUINFO_PROCESS_FIELD_VALID(process, user_name) || !process->user_name ||
+                                       strcmp(process->user_name, options->filter_user_name) != 0))
+    return false;
+  return true;
+}
+
+static void filter_processes(all_processes *all_procs, struct nvtop_interface *interface) {
+  const nvtop_interface_option *options = &interface->options;
+  unsigned kept = 0;
+  for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
+    struct gpu_process *process = all_procs->processes[procId].process;
+    if (options->filter_nvtop_pid && process->pid == nvtop_pid)
+      continue;
+    if (!process_matches_options(process, options))
+      continue;
+    if (interface->process.filter[0] && !process_matches_filter(process, interface->process.filter))
+      continue;
+    all_procs->processes[kept++] = all_procs->processes[procId];
   }
+  all_procs->processes_count = kept;
 }
 
 static const char *columnName[process_field_count] = {
@@ -1835,8 +1866,7 @@ static char process_print_buffer[process_buffer_line_size];
 static void print_processes_on_screen(all_processes all_procs, struct process_window *process,
                                       enum process_field sort_criterion, process_field_displayed fields_to_display,
                                       bool dynamic_memory_units) {
-  WINDOW *win = process->option_window.state == nvtop_option_state_hidden ? process->process_win
-                                                                          : process->process_with_option_win;
+  WINDOW *win = process_option_window_is_open(process) ? process->process_with_option_win : process->process_win;
   struct gpuid_and_process *processes = all_procs.processes;
   bool show_pf_column = process_pf_column_shown;
 
@@ -2078,11 +2108,11 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
     wclear(interface->process.process_with_option_win);
     wnoutrefresh(interface->process.option_window.option_win);
   }
-  if (interface->process.option_window.state != nvtop_option_state_hidden)
+  if (process_option_window_is_open(&interface->process))
     update_process_option_win(interface);
 
   all_processes all_procs = all_processes_array(devices, interface);
-  filter_out_nvtop_pid(&all_procs, interface);
+  filter_processes(&all_procs, interface);
   sort_process(all_procs, interface->options.sort_processes_by, !interface->options.sort_descending_order);
 
   if (all_procs.processes_count > 0) {
@@ -2243,10 +2273,10 @@ static void update_process_option_win(struct nvtop_interface *interface) {
 }
 
 static const char *option_selection_hidden[] = {
-    "Setup", "Sort", "Kill", "Quit", "Save Config",
+    "Setup", "Filter", "Sort", "Kill", "Quit", "Save Config",
 };
 static const char *option_selection_hidden_num[] = {
-    "2", "6", "9", "10", "12",
+    "2", "4", "6", "9", "10", "12",
 };
 
 static const char *option_selection_sort[][2] = {
@@ -2263,41 +2293,162 @@ static const char *option_selection_kill[][2] = {
 
 static const unsigned int option_selection_width = 8;
 
+bool interface_edit_text(char *text, size_t capacity, struct text_entry_position *position, int key) {
+  size_t length = strlen(text);
+  if (position->cursor > length)
+    position->cursor = length;
+  switch (key) {
+  case KEY_LEFT:
+    if (position->cursor)
+      --position->cursor;
+    break;
+  case KEY_RIGHT:
+    if (position->cursor < length)
+      ++position->cursor;
+    break;
+  case KEY_HOME:
+  case 1: // Ctrl+A
+    position->cursor = 0;
+    break;
+  case KEY_END:
+  case 5: // Ctrl+E
+    position->cursor = length;
+    break;
+  case 21: // Ctrl+U
+    text[0] = '\0';
+    *position = (struct text_entry_position){0};
+    return true;
+  case KEY_BACKSPACE:
+  case 127:
+  case 8:
+    if (position->cursor) {
+      --position->cursor;
+      memmove(text + position->cursor, text + position->cursor + 1, length - position->cursor);
+      return true;
+    }
+    break;
+  case KEY_DC:
+    if (position->cursor < length) {
+      memmove(text + position->cursor, text + position->cursor + 1, length - position->cursor);
+      return true;
+    }
+    break;
+  default:
+    if (key >= ' ' && key <= '~' && length + 1 < capacity) {
+      memmove(text + position->cursor + 1, text + position->cursor, length - position->cursor + 1);
+      text[position->cursor++] = (char)key;
+      return true;
+    }
+    break;
+  }
+  return false;
+}
+
+void interface_draw_text_entry(WINDOW *window, const char *text, struct text_entry_position *position, int width) {
+  if (width <= 0)
+    return;
+  size_t length = strlen(text);
+  if (position->cursor > length)
+    position->cursor = length;
+  // Reserve a cell for the cursor after the last character. On resize or
+  // deletion, pull the viewport back so it does not show unnecessary blanks.
+  size_t last_offset = length + 1 > (size_t)width ? length + 1 - width : 0;
+  if (position->offset > last_offset)
+    position->offset = last_offset;
+  if (position->cursor < position->offset)
+    position->offset = position->cursor;
+  if (position->cursor - position->offset >= (size_t)width)
+    position->offset = position->cursor - width + 1;
+  int row = getcury(window), col = getcurx(window);
+  wattr_set(window, A_NORMAL, cyan_color, NULL);
+  whline(window, ' ', width);
+  waddnstr(window, text + position->offset, width);
+  mvwchgat(window, row, col + position->cursor - position->offset, 1, A_STANDOUT, cyan_color, NULL);
+  wstandend(window);
+  wmove(window, row, col + width);
+}
+
+// Leave the final cell unused so a one-row window never wraps while drawing.
+static void draw_bounded_shortcut(WINDOW *window, const char *key, const char *description) {
+  char label[64];
+  snprintf(label, sizeof(label), "%s: ", key);
+  int available = getmaxx(window) - getcurx(window) - 1;
+  if (available <= 0)
+    return;
+  waddnstr(window, label, available);
+  available = getmaxx(window) - getcurx(window) - 1;
+  if (available <= 0)
+    return;
+  wattr_set(window, A_NORMAL, cyan_color, NULL);
+  snprintf(label, sizeof(label), "%-*s", option_selection_width, description);
+  waddnstr(window, label, available);
+  wstandend(window);
+}
+
 static void draw_process_shortcuts(struct nvtop_interface *interface) {
-  if (interface->process.option_window.state == interface->process.option_window.previous_state)
+  if (interface->process.option_window.state == interface->process.option_window.previous_state &&
+      interface->process.option_window.state != nvtop_option_state_filter)
     return;
   WINDOW *win = interface->shortcut_window;
   enum nvtop_option_window_state current_state = interface->process.option_window.state;
   wmove(win, 0, 0);
   switch (current_state) {
   case nvtop_option_state_hidden:
-    for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
-      if (interface->options.hide_processes_list &&
-          (strcmp(option_selection_hidden_num[i], "6") == 0 || strcmp(option_selection_hidden_num[i], "9") == 0))
-        continue;
-
-      if (process_field_displayed_count(interface->options.process_fields_displayed) > 0 || (i != 1 && i != 2)) {
-        wprintw(win, "F%s: ", option_selection_hidden_num[i]);
+    if (interface->process.filter[0]) {
+      // Put the active query first, so it remains visible on narrow terminals.
+      int available = getmaxx(win) - 1;
+      waddnstr(win, "Filter: ", available);
+      int query_cols = available / 2 - getcurx(win) - 2;
+      if (query_cols < 1)
+        query_cols = available - getcurx(win);
+      if (query_cols > 0) {
+        size_t length = strlen(interface->process.filter);
         wattr_set(win, A_NORMAL, cyan_color, NULL);
-        wprintw(win, "%-*s", option_selection_width, option_selection_hidden[i]);
+        waddnstr(win, interface->process.filter, query_cols);
+        if (length > (size_t)query_cols && query_cols >= 3) {
+          int end_col = getcurx(win);
+          mvwhline(win, 0, end_col - 3, '.', 3);
+          wmove(win, 0, end_col);
+        }
         wstandend(win);
       }
+      available = getmaxx(win) - getcurx(win) - 1;
+      if (available > 0)
+        waddnstr(win, "  ", available);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
+      // Filter, Sort and Kill are meaningless without a process list on screen
+      const char *num = option_selection_hidden_num[i];
+      bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
+      if (needs_process_list && (interface->options.hide_processes_list ||
+                                 process_field_displayed_count(interface->options.process_fields_displayed) == 0))
+        continue;
+
+      char key[8];
+      snprintf(key, sizeof(key), "F%s", num);
+      draw_bounded_shortcut(win, key, option_selection_hidden[i]);
     }
     break;
+  case nvtop_option_state_filter: {
+    int available = getmaxx(win) - 1;
+    waddnstr(win, "Filter: ", available);
+    available -= getcurx(win);
+    const char *hint = "  Enter: Apply  ESC: Clear";
+    if (available < (int)strlen(hint) + 8)
+      hint = available >= 21 ? "  Enter: Apply" : "";
+    int field_width = available - strlen(hint);
+    interface_draw_text_entry(win, interface->process.filter, &interface->process.filter_position, field_width);
+    waddnstr(win, hint, getmaxx(win) - getcurx(win) - 1);
+    break;
+  }
   case nvtop_option_state_kill:
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_kill); ++i) {
-      wprintw(win, "%s: ", option_selection_kill[i][0]);
-      wattr_set(win, A_NORMAL, cyan_color, NULL);
-      wprintw(win, "%-*s", option_selection_width, option_selection_kill[i][1]);
-      wstandend(win);
+      draw_bounded_shortcut(win, option_selection_kill[i][0], option_selection_kill[i][1]);
     }
     break;
   case nvtop_option_state_sort_by:
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_sort); ++i) {
-      wprintw(win, "%s: ", option_selection_sort[i][0]);
-      wattr_set(win, A_NORMAL, cyan_color, NULL);
-      wprintw(win, "%-*s", option_selection_width, option_selection_sort[i][1]);
-      wstandend(win);
+      draw_bounded_shortcut(win, option_selection_sort[i][0], option_selection_sort[i][1]);
     }
     break;
   default:
@@ -2644,12 +2795,55 @@ static void option_change_sort(struct nvtop_interface *interface) {
   }
 }
 
+// While the filter is being typed every key edits the query, only the process list selection keeps moving
+static void handle_process_filter_keypress(int keyId, struct nvtop_interface *interface) {
+  struct process_window *process = &interface->process;
+  switch (keyId) {
+  case 27: // ESC
+    process->filter[0] = '\0';
+    process->filter_position = (struct text_entry_position){0};
+    process->option_window.state = nvtop_option_state_hidden;
+    break;
+  case '\n':
+  case KEY_ENTER:
+    process->option_window.state = nvtop_option_state_hidden;
+    break;
+  case KEY_UP:
+    if (process->selected_row != 0)
+      process->selected_row--;
+    break;
+  case KEY_DOWN:
+    process->selected_row++;
+    break;
+  default:
+    interface_edit_text(process->filter, sizeof(process->filter), &process->filter_position, keyId);
+    break;
+  }
+}
+
+bool interface_is_typing_filter(const struct nvtop_interface *interface) {
+  return !interface->setup_win.visible && interface->process.option_window.state == nvtop_option_state_filter;
+}
+
 void interface_key(int keyId, struct nvtop_interface *interface) {
   if (interface->setup_win.visible) {
     handle_setup_win_keypress(keyId, interface);
     return;
   }
+  if (interface->process.option_window.state == nvtop_option_state_filter) {
+    handle_process_filter_keypress(keyId, interface);
+    return;
+  }
   switch (keyId) {
+  case KEY_F(4):
+  case '/':
+    if (!interface->options.hide_processes_list &&
+        process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
+        interface->process.option_window.state == nvtop_option_state_hidden) {
+      interface->process.option_window.state = nvtop_option_state_filter;
+      interface->process.filter_position.cursor = strlen(interface->process.filter);
+    }
+    break;
   case KEY_F(2):
     if (interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible) {
       show_setup_window(interface);
@@ -3034,7 +3228,8 @@ static void print_json_string(const char *string) {
   putchar('"');
 }
 
-void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option) {
+void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
+                    const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
 
   printf("[\n");
@@ -3401,8 +3596,14 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("\n");
     } else {
       printf(",\n%s\"processes\" : [\n", indent_level_four);
+      bool first_process = true;
       for (unsigned i = 0; i < device->processes_count; ++i) {
         struct gpu_process *proc = &device->processes[i];
+        if (!process_matches_options(proc, process_filter_options))
+          continue;
+        if (!first_process)
+          printf(",\n");
+        first_process = false;
         printf("%s{\n", indent_level_six);
 
         // PID
@@ -3492,10 +3693,9 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
         }
 
         printf("%s}", indent_level_six);
-        if (i != device->processes_count - 1)
-          printf(",");
-        printf("\n");
       }
+      if (!first_process)
+        printf("\n");
       // (Notice: no comma at the end as it's the last field here)
       printf("%s]\n", indent_level_four);
     }

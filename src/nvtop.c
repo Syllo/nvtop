@@ -89,7 +89,9 @@ static const char helpstring[] =
     "  -h --help                 : Print help and exit\n"
     "  -s --snapshot             : Output the current gpu stats without ncurses"
     "(useful for scripting)\n"
-    "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n";
+    "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n"
+    "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
+    "     --user                 : Show only the processes of this user\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -105,6 +107,9 @@ static bool vendor_uses_npu_plots(const struct gpu_vendor *vendor) {
   }
   return false;
 }
+
+// Long-only options take a value past any short option character
+enum { OPT_USER = 256 };
 
 static const struct option long_opts[] = {
     {.name = "delay", .has_arg = required_argument, .flag = NULL, .val = 'd'},
@@ -127,10 +132,12 @@ static const struct option long_opts[] = {
     {.name = "legacy-bars", .has_arg = no_argument, .flag = NULL, .val = 'B'},
     {.name = "snapshot", .has_arg = no_argument, .flag = NULL, .val = 's'},
     {.name = "loop", .has_arg = no_argument, .flag = NULL, .val = 'l'},
+    {.name = "type", .has_arg = required_argument, .flag = NULL, .val = 't'},
+    {.name = "user", .has_arg = required_argument, .flag = NULL, .val = OPT_USER},
     {0, 0, 0, 0},
 };
 
-static const char opts[] = "hvd:c:CfE:pPrislXuMLB";
+static const char opts[] = "hvd:c:CfE:pPrislXuMLBt:";
 
 // Some backends keep many file descriptors open, e.g. Intel xe opens a perf
 // counter per engine and per SR-IOV function, which can go past the usual soft
@@ -169,6 +176,9 @@ int main(int argc, char **argv) {
   bool loop_snapshot = false;
   double encode_decode_hide_time = -1.;
   char *custom_config_file_path = NULL;
+  char *filter_user_option = NULL;
+  nvtop_interface_option process_filter_options = {.show_graphical_processes = true, .show_compute_processes = true};
+  bool filter_type_option_set = false;
   while (true) {
     int optchar = getopt_long(argc, argv, opts, long_opts, NULL);
     if (optchar == -1)
@@ -251,6 +261,23 @@ int main(int argc, char **argv) {
     case 'l':
       loop_snapshot = true;
       break;
+    case 't':
+      if (strcmp(optarg, "graphics") != 0 && strcmp(optarg, "compute") != 0 && strcmp(optarg, "all") != 0) {
+        fprintf(stderr, "Error: The process type must be one of graphics, compute or all\n");
+        exit(EXIT_FAILURE);
+      }
+      process_filter_options.show_graphical_processes = strcmp(optarg, "compute") != 0;
+      process_filter_options.show_compute_processes = strcmp(optarg, "graphics") != 0;
+      filter_type_option_set = true;
+      break;
+    case OPT_USER:
+      filter_user_option = optarg;
+      if (strlen(optarg) >= sizeof(process_filter_options.filter_user_name)) {
+        fprintf(stderr, "Error: The process user name is too long\n");
+        exit(EXIT_FAILURE);
+      }
+      snprintf(process_filter_options.filter_user_name, sizeof(process_filter_options.filter_user_name), "%s", optarg);
+      break;
     case ':':
     case '?':
       switch (optopt) {
@@ -331,7 +358,7 @@ int main(int argc, char **argv) {
       gpuinfo_refresh_processes(&monitoredGpus);
       gpuinfo_utilisation_rate(&monitoredGpus);
       gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-      print_snapshot(&monitoredGpus, use_fahrenheit_option, hide_processes_option);
+      print_snapshot(&monitoredGpus, use_fahrenheit_option, hide_processes_option, &process_filter_options);
     } while (loop_snapshot && !signal_exit);
 
     gpuinfo_shutdown_info_extraction(&monitoredGpus);
@@ -376,6 +403,13 @@ int main(int argc, char **argv) {
     allDevicesOptions.hide_device_headers = true;
   if (hide_processes_option)
     allDevicesOptions.hide_processes_list = true;
+  if (filter_type_option_set) {
+    allDevicesOptions.show_graphical_processes = process_filter_options.show_graphical_processes;
+    allDevicesOptions.show_compute_processes = process_filter_options.show_compute_processes;
+  }
+  if (filter_user_option)
+    snprintf(allDevicesOptions.filter_user_name, sizeof(allDevicesOptions.filter_user_name), "%s",
+             process_filter_options.filter_user_name);
   if (encode_decode_timer_option_set) {
     allDevicesOptions.encode_decode_hiding_timer = encode_decode_hide_time;
     if (allDevicesOptions.encode_decode_hiding_timer < 0.)
@@ -470,6 +504,11 @@ int main(int argc, char **argv) {
     int input_char = getch();
     nvtop_get_current_time(&time_after_sleep);
     time_slept += nvtop_difftime(time_before_sleep, time_after_sleep) * 1000;
+    // The filter query swallows the keyboard, else typing "q" would quit instead of filtering
+    if (interface_is_typing_filter(interface) && input_char != ERR && input_char != KEY_RESIZE) {
+      interface_key(input_char, interface);
+      continue;
+    }
     switch (input_char) {
     case 27: // ESC
     {
@@ -494,6 +533,8 @@ int main(int argc, char **argv) {
       update_window_size_to_terminal_size(interface);
       break;
     case KEY_F(2):
+    case KEY_F(4):
+    case '/':
     case KEY_F(5):
     case KEY_F(9):
     case KEY_F(6):
