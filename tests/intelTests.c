@@ -40,6 +40,7 @@ static nvtop_time sample_time;
 static const char *runtime_status, *pm_control, *pm_delay, *meminfo;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
+static uint64_t energy_uj;
 
 int intel_test_clock_gettime(clockid_t clock_id, struct timespec *out) {
   (void)clock_id;
@@ -115,8 +116,11 @@ int test_get_sysattr_value(nvtop_device *device, const char *attr, const char **
     *value = "1200";
   else if (!strcmp(attr, "power1_max"))
     *value = "190000000";
-  else if (!strcmp(attr, "energy1_input"))
-    *value = "1000000";
+  else if (!strcmp(attr, "energy1_input")) {
+    static char energy[24];
+    snprintf(energy, sizeof(energy), "%" PRIu64, energy_uj);
+    *value = energy;
+  }
   else {
     *value = NULL;
     return -ENOENT;
@@ -171,6 +175,7 @@ static void init_gpu(void) {
   pm_delay = "1000\n";
   meminfo = "MemTotal: 16384 kB\nMemAvailable: 6144 kB\n";
   clock_mhz = 900;
+  energy_uj = 1000000;
   sensor_reads = ioctl_reads = link_reads = accounting_reads = meminfo_reads = sensor_delay_ms = 0;
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed, 900);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed_max, 1800);
@@ -622,6 +627,44 @@ static bool grace_process_values(void) {
   return true;
 }
 
+// A long autosuspend delay stretches the grace period, and the energy delta
+// across it past 2^32 µJ (and the old µJ * 1e9 product past 2^63).
+static bool energy_long_pause(void) {
+  init_gpu();
+  pm_delay = "60000\n";
+  clock_mhz = 0;
+  baseline_read();
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(gpu.runtime_pm.idle_at_last_read);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw) && gpu.base.dynamic_info.power_draw == 0);
+  // 60 s + 25% + 200 ms: still within the grace period
+  sample_time = (nvtop_time){175, 199999999};
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.base.device_reads_skipped);
+  // 300 W over the 75.2 s pause: 22.56 kJ
+  sample_time = (nvtop_time){175, 200000000};
+  energy_uj += UINT64_C(300) * 75200000;
+  clock_mhz = 900;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw) &&
+        gpu.base.dynamic_info.power_draw == 300000);
+  // A counter reset by a suspend nvtop did not see gives no average
+  sample_time.tv_sec++;
+  energy_uj = 1000;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw));
+  sample_time.tv_sec++;
+  energy_uj += 45000000;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw) &&
+        gpu.base.dynamic_info.power_draw == 45000);
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -638,7 +681,8 @@ int main(int argc, char **argv) {
                {"decreasing_counters", decreasing_counters},
                {"baseline_required", baseline_required},
                {"busy_clients", busy_clients},
-               {"grace_process_values", grace_process_values}};
+               {"grace_process_values", grace_process_values},
+               {"energy_long_pause", energy_long_pause}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

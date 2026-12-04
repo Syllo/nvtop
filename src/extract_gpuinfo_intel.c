@@ -689,13 +689,15 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     if (hwmon_energy != NULL) {
       nvtop_time ts;
       nvtop_get_current_time(&ts);
-      unsigned val = strtoul(hwmon_energy, NULL, 10);
-      // Skip the first update so we have a time delta
-      if (gpu_info->energy.time.tv_sec != 0) {
-        unsigned old = gpu_info->energy.energy_uj;
-        uint64_t time = nvtop_difftime_u64(gpu_info->energy.time, ts);
-        unsigned power = ((val - old) * 1000000000LL) / time;
-        SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, power / 1000);
+      uint64_t val = strtoull(hwmon_energy, NULL, 10);
+      // Skip the first update so we have a time delta. A decreasing counter
+      // (reset by a suspend nvtop did not see) gives no average.
+      uint64_t time_ns = nvtop_difftime_u64(gpu_info->energy.time, ts);
+      if (gpu_info->energy.time.tv_sec != 0 && val >= gpu_info->energy.energy_uj && time_ns) {
+        // µJ * 1e6 / ns gives mW without overflow up to 18 MJ between two reads
+        uint64_t power_mw = (val - gpu_info->energy.energy_uj) * UINT64_C(1000000) / time_ns;
+        if (power_mw <= UINT_MAX)
+          SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, (unsigned)power_mw);
       }
       gpu_info->energy.energy_uj = val;
       gpu_info->energy.time = ts;

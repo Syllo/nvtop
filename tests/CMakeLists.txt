@@ -23,7 +23,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelTests)
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
-                    baseline_required busy_clients grace_process_values)
+                    baseline_required busy_clients grace_process_values energy_long_pause)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 

@@ -88,7 +88,8 @@ struct gpu_info_intel {
   unsigned mem_temp_sensors[INTEL_MAX_MEM_TEMP_SENSORS];
 
   struct {
-    unsigned energy_uj;
+    // hwmon reports a 64-bit count: a long pause between two reads can exceed 2^32 µJ
+    uint64_t energy_uj;
     struct timespec time;
   } energy;
 
