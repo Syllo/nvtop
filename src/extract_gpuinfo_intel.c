@@ -27,6 +27,7 @@
 #include "extract_gpuinfo_intel.h"
 
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -48,6 +49,7 @@ static void gpuinfo_intel_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_get_running_processes(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_set_monitored(struct gpu_info *_gpu_info, bool monitored);
+static void clear_process_cache(struct intel_process_info_cache **cache);
 
 // State of gpu_info_intel.perf_event_fd: a non-negative value is an open fd,
 // a negative value means no perf event is open
@@ -169,6 +171,7 @@ void gpuinfo_intel_shutdown(void) {
       close(current->perf_event_fd);
     }
     gpuinfo_intel_xe_close_fn_pmu(current);
+    free(current->retained_processes);
     nvtop_device_unref(current->card_device);
     nvtop_device_unref(current->driver_device);
   }
@@ -416,11 +419,193 @@ void gpuinfo_intel_populate_static_info(struct gpu_info *_gpu_info) {
   }
 }
 
+// Reads the first line of a sysfs attribute, without its newline
+static bool read_sysfs_line(const char *path, char *value, size_t size) {
+  FILE *file = fopen(path, "r");
+  if (!file)
+    return false;
+  bool ok = fgets(value, size, file) != NULL;
+  fclose(file);
+  if (ok)
+    value[strcspn(value, "\n")] = '\0';
+  return ok;
+}
+
+static bool read_runtime_pm_attr(nvtop_device *pci_device, const char *attribute, char *value, size_t size) {
+  const char *syspath;
+  if (nvtop_device_get_syspath(pci_device, &syspath) < 0)
+    return false;
+  char path[PATH_MAX];
+  int len = snprintf(path, sizeof(path), "%s/power/%s", syspath, attribute);
+  return len >= 0 && (size_t)len < sizeof(path) && read_sysfs_line(path, value, size);
+}
+
+// An active display pipe holds a display power reference, which keeps the device
+// out of runtime suspend (but not the GT out of RC6). The connectors of the card
+// are its cardN-<connector> children in sysfs. Their enabled and dpms attributes
+// return fields the kernel keeps, so reading them does not wake the device.
+// dpms stays On for a black screen or a disabled backlight, and both can briefly
+// disagree during a modeset. No active output does not prove that the device can
+// suspend: something else can hold it awake.
+static bool intel_display_active(struct gpu_info_intel *gpu_info) {
+  const char *syspath;
+  if (!gpu_info->card_device || nvtop_device_get_syspath(gpu_info->card_device, &syspath) < 0)
+    return false;
+  const char *card = strrchr(syspath, '/');
+  card = card ? card + 1 : syspath;
+  size_t card_len = strlen(card);
+  DIR *dir = opendir(syspath);
+  if (!dir)
+    return false;
+  bool active = false;
+  struct dirent *entry;
+  while (!active && (entry = readdir(dir)) != NULL) {
+    if (strncmp(entry->d_name, card, card_len) || entry->d_name[card_len] != '-')
+      continue;
+    char path[PATH_MAX], value[16];
+    int len = snprintf(path, sizeof(path), "%s/%s/enabled", syspath, entry->d_name);
+    if (len < 0 || (size_t)len >= sizeof(path) || !read_sysfs_line(path, value, sizeof(value)) ||
+        strcmp(value, "enabled"))
+      continue;
+    len = snprintf(path, sizeof(path), "%s/%s/dpms", syspath, entry->d_name);
+    active = len >= 0 && (size_t)len < sizeof(path) && read_sysfs_line(path, value, sizeof(value)) &&
+             !strcmp(value, "On");
+  }
+  closedir(dir);
+  return active;
+}
+
+// The autosuspend delay of the device, unless runtime PM cannot suspend it
+static bool intel_autosuspend_delay(struct gpu_info_intel *gpu_info, unsigned *delay_ms) {
+  char value[32];
+  if (!read_runtime_pm_attr(gpu_info->driver_device, "control", value, sizeof(value)) || strcmp(value, "auto"))
+    return false;
+  if (!read_runtime_pm_attr(gpu_info->driver_device, "autosuspend_delay_ms", value, sizeof(value)))
+    return false;
+  char *end;
+  errno = 0;
+  long delay = strtol(value, &end, 10);
+  if (errno || end == value || *end || delay < 0 || (unsigned long)delay > UINT_MAX)
+    return false;
+  *delay_ms = delay;
+  return true;
+}
+
+// Reading the runtime PM state does not wake the device up, unlike reading its
+// clocks or hwmon sensors, querying it or reading the fdinfo of its clients
+static void intel_refresh_runtime_status(struct gpu_info_intel *gpu_info) {
+  char value[32];
+  gpu_info->base.runtime_state = gpu_runtime_state_running;
+  if (!read_runtime_pm_attr(gpu_info->driver_device, "runtime_status", value, sizeof(value)))
+    return;
+  if (!strcmp(value, "suspending"))
+    gpu_info->base.runtime_state = gpu_runtime_state_suspending;
+  else if (!strcmp(value, "suspended"))
+    gpu_info->base.runtime_state = gpu_runtime_state_suspended;
+}
+
+// The link of a card is read from its bridge when it has one. Reading it does not wake the card up.
+static void refresh_pcie_link(struct gpu_info_intel *gpu_info) {
+  if (gpu_info->base.static_info.integrated_graphics)
+    return;
+  nvtop_pcie_link curr_link_characteristics;
+  if (nvtop_device_current_pcie_link(gpu_info->bridge_device ? gpu_info->bridge_device : gpu_info->driver_device,
+                                     &curr_link_characteristics) >= 0) {
+    SET_GPUINFO_DYNAMIC(&gpu_info->base.dynamic_info, pcie_link_width, curr_link_characteristics.width);
+    unsigned pcieGen = nvtop_pcie_gen_from_link_speed(curr_link_characteristics.speed);
+    SET_GPUINFO_DYNAMIC(&gpu_info->base.dynamic_info, pcie_link_gen, pcieGen);
+  }
+}
+
+// Host availability changes independently of the GPU. Read it even when the
+// device is left alone, and discard capacity derived from an older sample.
+static void refresh_shared_memory(struct gpu_info_intel *gpu_info) {
+  struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
+  RESET_GPUINFO_DYNAMIC(dynamic_info, total_memory);
+  RESET_GPUINFO_DYNAMIC(dynamic_info, used_memory);
+  RESET_GPUINFO_DYNAMIC(dynamic_info, free_memory);
+  RESET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate);
+  gpuinfo_refresh_system_memory(dynamic_info);
+}
+
+// Keep the last known limits, but leave sensor readings and memory residency
+// unknown. Allocations can change between samples, and D3cold suspend itself
+// evicts VRAM. Only a confirmed suspended device is known to be idle.
+static void refresh_sleeping_dynamic_info(struct gpu_info_intel *gpu_info) {
+  struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
+  struct gpuinfo_dynamic_info last = *dynamic_info;
+  // Clear values too: no stale sensor readings or clock domains survive the transition.
+  memset(dynamic_info, 0, sizeof(*dynamic_info));
+#define KEEP_LAST(field)                                                                                               \
+  if (GPUINFO_DYNAMIC_FIELD_VALID(&last, field))                                                                       \
+  SET_GPUINFO_DYNAMIC(dynamic_info, field, last.field)
+  KEEP_LAST(gpu_clock_speed_max);
+  KEEP_LAST(mem_clock_speed_max);
+  KEEP_LAST(power_draw_max);
+  if (!gpu_info->base.static_info.memory_shared_with_host) {
+    KEEP_LAST(total_memory);
+  }
+#undef KEEP_LAST
+  if (gpu_info->base.runtime_state == gpu_runtime_state_suspended) {
+    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, 0);
+    SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, 0);
+    SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, 0);
+  }
+  gpu_info->base.gpu_util_rate_measured = gpu_info->base.runtime_state == gpu_runtime_state_suspended;
+  if (gpu_info->base.static_info.memory_shared_with_host)
+    refresh_shared_memory(gpu_info);
+  refresh_pcie_link(gpu_info);
+}
+
 void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   struct gpu_info_intel *gpu_info = container_of(_gpu_info, struct gpu_info_intel, base);
   struct gpuinfo_static_info *static_info = &gpu_info->base.static_info;
   struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
   bool is_xe = gpu_info->driver == DRIVER_XE;
+
+  // Monitoring must not keep a sleeping device awake
+  intel_refresh_runtime_status(gpu_info);
+  if (gpu_info->base.runtime_state != gpu_runtime_state_running) {
+    gpu_info->base.device_reads_skipped = true;
+    gpu_info->runtime_pm.idle_at_last_read = false;
+    gpu_info->runtime_pm.have_baseline = false;
+    // Discard the fdinfo baselines: suspend can reset the counters, and the
+    // next sample then has nothing valid to compare with
+    clear_process_cache(&gpu_info->last_update_process_cache);
+    clear_process_cache(&gpu_info->current_update_process_cache);
+    gpu_info->runtime_pm.reset_samples = true;
+    refresh_sleeping_dynamic_info(gpu_info);
+    return;
+  }
+  // Every read of the device restarts its autosuspend delay (typically 1 s), so refreshing
+  // more often than that would keep an idle device awake for good. After finding it idle,
+  // leave it alone until it had the time to suspend, keeping the values read last: the
+  // delay, the up to 25% slack the PM core gives its timer, and the suspend itself. A read
+  // while it is suspending would wake it up again. A device driving a display cannot
+  // suspend, so pausing would only show stale values: keep reading it.
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  unsigned delay_ms;
+  if (gpu_info->runtime_pm.idle_at_last_read && intel_autosuspend_delay(gpu_info, &delay_ms) &&
+      nvtop_difftime_u64(gpu_info->runtime_pm.last_read, now) <
+          ((uint64_t)delay_ms + delay_ms / 4 + 200) * UINT64_C(1000000) &&
+      !intel_display_active(gpu_info)) {
+    gpu_info->base.device_reads_skipped = true;
+    gpu_info->base.gpu_util_rate_measured = true;
+    if (static_info->memory_shared_with_host)
+      refresh_shared_memory(gpu_info);
+    return;
+  }
+  gpu_info->base.device_reads_skipped = false;
+  gpu_info->base.gpu_util_rate_measured = false;
+  gpu_info->runtime_pm.clients_active = false;
+  bool had_baseline = gpu_info->runtime_pm.have_baseline && !gpu_info->runtime_pm.reset_samples;
+  if (gpu_info->runtime_pm.reset_samples) {
+    memset(&gpu_info->energy, 0, sizeof(gpu_info->energy));
+    gpu_info->xe_fn_pmu.have_prev = false;
+    gpu_info->xe_fn_pmu.prev_interval = 0;
+    gpu_info->runtime_pm.reset_samples = false;
+  }
 
   // Not on xe: an open gt-actual-frequency event holds GT forcewake for as long
   // as it exists (xe_pmu.c), so the GT never enters RC6. The sysfs act_freq read
@@ -450,13 +635,6 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     if (nvtop_device_get_syspath(gpu_info->hwmon_device, &syspath) >= 0)
       nvtop_device_new_from_syspath(&hwmon_dev_noncached, syspath);
   }
-  nvtop_device *bridge_dev_noncached = NULL;
-  if (gpu_info->bridge_device) {
-    if (nvtop_device_get_syspath(gpu_info->bridge_device, &syspath) >= 0)
-      nvtop_device_new_from_syspath(&bridge_dev_noncached, syspath);
-  } else {
-    bridge_dev_noncached = driver_dev_noncached;
-  }
 
   nvtop_device *clock_device = is_xe ? driver_dev_noncached : card_dev_noncached;
   // GPU clock
@@ -480,6 +658,11 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
       SET_GPUINFO_DYNAMIC(dynamic_info, gpu_clock_speed, val);
     }
   }
+  // xe reports a zero clock while the GT is in RC6. Without an earlier sample,
+  // this read cannot report power or usage: read again before leaving the device alone.
+  gpu_info->runtime_pm.idle_at_last_read = had_baseline && is_xe &&
+                                           GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_clock_speed) &&
+                                           dynamic_info->gpu_clock_speed == 0;
   const char *gt_max_freq;
   const char *gt_max_freq_sysattr = is_xe ? "tile0/gt0/freq0/max_freq" : "gt_max_freq_mhz";
   if (nvtop_device_get_sysattr_value(clock_device, gt_max_freq_sysattr, &gt_max_freq) >= 0) {
@@ -495,15 +678,7 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, val);
   }
 
-  if (!static_info->integrated_graphics) {
-    nvtop_pcie_link curr_link_characteristics;
-    int ret = nvtop_device_current_pcie_link(bridge_dev_noncached, &curr_link_characteristics);
-    if (ret >= 0) {
-      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_width, curr_link_characteristics.width);
-      unsigned pcieGen = nvtop_pcie_gen_from_link_speed(curr_link_characteristics.speed);
-      SET_GPUINFO_DYNAMIC(dynamic_info, pcie_link_gen, pcieGen);
-    }
-  }
+  refresh_pcie_link(gpu_info);
 
   if (hwmon_dev_noncached) {
     const char *hwmon_fan;
@@ -557,13 +732,15 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     if (hwmon_energy != NULL) {
       nvtop_time ts;
       nvtop_get_current_time(&ts);
-      unsigned val = strtoul(hwmon_energy, NULL, 10);
-      // Skip the first update so we have a time delta
-      if (gpu_info->energy.time.tv_sec != 0) {
-        unsigned old = gpu_info->energy.energy_uj;
-        uint64_t time = nvtop_difftime_u64(gpu_info->energy.time, ts);
-        unsigned power = ((val - old) * 1000000000LL) / time;
-        SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, power / 1000);
+      uint64_t val = strtoull(hwmon_energy, NULL, 10);
+      // Skip the first update so we have a time delta. A decreasing counter
+      // (reset by a suspend nvtop did not see) gives no average.
+      uint64_t time_ns = nvtop_difftime_u64(gpu_info->energy.time, ts);
+      if (gpu_info->energy.time.tv_sec != 0 && val >= gpu_info->energy.energy_uj && time_ns) {
+        // µJ * 1e6 / ns gives mW without overflow up to 18 MJ between two reads
+        uint64_t power_mw = (val - gpu_info->energy.energy_uj) * UINT64_C(1000000) / time_ns;
+        if (power_mw <= UINT_MAX)
+          SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, (unsigned)power_mw);
       }
       gpu_info->energy.energy_uj = val;
       gpu_info->energy.time = ts;
@@ -575,7 +752,7 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   // only counts the GPU's own buffers in it. Report the system memory counters
   // instead, as the other backends sharing memory with the host do.
   if (static_info->memory_shared_with_host) {
-    gpuinfo_refresh_system_memory(dynamic_info);
+    refresh_shared_memory(gpu_info);
   } else {
     switch (gpu_info->driver) {
     case DRIVER_I915:
@@ -595,20 +772,21 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   nvtop_device_unref(driver_dev_noncached);
   if (hwmon_dev_noncached)
     nvtop_device_unref(hwmon_dev_noncached);
-  // bridge_dev_noncached aliases driver_dev_noncached when there is no bridge
-  if (bridge_dev_noncached != driver_dev_noncached)
-    nvtop_device_unref(bridge_dev_noncached);
+  gpu_info->runtime_pm.have_baseline = true;
+  nvtop_get_current_time(&gpu_info->runtime_pm.last_read);
+}
+
+static void clear_process_cache(struct intel_process_info_cache **cache) {
+  struct intel_process_info_cache *entry, *tmp;
+  HASH_ITER(hh, *cache, entry, tmp) {
+    HASH_DEL(*cache, entry);
+    free(entry);
+  }
 }
 
 static void swap_process_cache_for_next_update(struct gpu_info_intel *gpu_info) {
   // Free old cache data and set the cache for the next update
-  if (gpu_info->last_update_process_cache) {
-    struct intel_process_info_cache *cache_entry, *tmp;
-    HASH_ITER(hh, gpu_info->last_update_process_cache, cache_entry, tmp) {
-      HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
-      free(cache_entry);
-    }
-  }
+  clear_process_cache(&gpu_info->last_update_process_cache);
   gpu_info->last_update_process_cache = gpu_info->current_update_process_cache;
   gpu_info->current_update_process_cache = NULL;
 }
@@ -621,9 +799,81 @@ void gpuinfo_intel_set_monitored(struct gpu_info *_gpu_info, bool monitored) {
     gpuinfo_intel_xe_close_fn_pmu(gpu_info);
 }
 
+// The GPU fields of a process that the fdinfo sweep fills in
+#define INTEL_RETAINED_PROCESS_FIELDS                                                                                  \
+  X(gfx_engine_used)                                                                                                   \
+  X(compute_engine_used)                                                                                               \
+  X(enc_engine_used)                                                                                                   \
+  X(dec_engine_used)                                                                                                   \
+  X(gpu_cycles)                                                                                                        \
+  X(sample_delta)                                                                                                      \
+  X(gpu_usage)                                                                                                         \
+  X(encode_usage)                                                                                                      \
+  X(decode_usage)                                                                                                      \
+  X(gpu_memory_usage)                                                                                                  \
+  X(gpu_memory_shared)
+
+static void retain_processes(struct gpu_info_intel *gpu_info) {
+  unsigned count = gpu_info->base.processes_count;
+  if (count > gpu_info->retained_processes_size) {
+    struct gpu_process *retained = reallocarray(gpu_info->retained_processes, count, sizeof(*retained));
+    if (!retained) {
+      // Only the display of the next grace period depends on it
+      gpu_info->retained_processes_count = 0;
+      return;
+    }
+    gpu_info->retained_processes = retained;
+    gpu_info->retained_processes_size = count;
+  }
+  // The sweep left the cmdline and user name unset, and they are never read back
+  if (count)
+    memcpy(gpu_info->retained_processes, gpu_info->base.processes, count * sizeof(*gpu_info->base.processes));
+  gpu_info->retained_processes_count = count;
+}
+
+// Holders without GPU fields at the last read, such as a second holder of a
+// shared client, stay without them. Processes that appeared since stay unknown.
+static void restore_retained_processes(struct gpu_info_intel *gpu_info) {
+  unsigned count = gpu_info->retained_processes_count, next = 0;
+  for (unsigned i = 0; i < gpu_info->base.processes_count && count; i++) {
+    struct gpu_process *process = &gpu_info->base.processes[i];
+    // Both lists follow the order of /proc: start after the last match
+    for (unsigned k = 0; k < count; k++) {
+      const struct gpu_process *retained = &gpu_info->retained_processes[(next + k) % count];
+      if (retained->pid != process->pid)
+        continue;
+      process->type = retained->type;
+      process->gpu_memory_shared_max = retained->gpu_memory_shared_max;
+#define X(field)                                                                                                       \
+  if (GPUINFO_PROCESS_FIELD_VALID(retained, field))                                                                    \
+    SET_GPUINFO_PROCESS(process, field, retained->field);
+      INTEL_RETAINED_PROCESS_FIELDS
+#undef X
+      next = (next + k + 1) % count;
+      break;
+    }
+  }
+}
+
 void gpuinfo_intel_get_running_processes(struct gpu_info *_gpu_info) {
   // For Intel, we register a fdinfo callback that will fill the gpu_process datastructure of the gpu_info structure
   // for us. This avoids going through /proc multiple times per update for multiple GPUs.
   struct gpu_info_intel *gpu_info = container_of(_gpu_info, struct gpu_info_intel, base);
-  swap_process_cache_for_next_update(gpu_info);
+  // Without fdinfo reads this refresh, the next one compares with the last sample
+  if (!gpu_info->base.device_reads_skipped) {
+    // The sweep may have read fdinfo after the sensor refresh. Its last read
+    // also restarts autosuspend, so include the sweep in the grace period.
+    nvtop_get_current_time(&gpu_info->runtime_pm.last_read);
+    swap_process_cache_for_next_update(gpu_info);
+    // The clock is a single sample and can catch RC6 between bursts of work
+    if (gpu_info->runtime_pm.clients_active)
+      gpu_info->runtime_pm.idle_at_last_read = false;
+    retain_processes(gpu_info);
+  } else if (gpu_info->base.runtime_state == gpu_runtime_state_running) {
+    // A grace period: keep showing the values of the last read, as for the device
+    restore_retained_processes(gpu_info);
+  } else {
+    // Suspend evicts VRAM, and the fdinfo baselines were discarded
+    gpu_info->retained_processes_count = 0;
+  }
 }

@@ -1,5 +1,47 @@
 find_package(GTest)
 
+if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Libdrm REQUIRED)
+  add_executable(intelTests
+    intelTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_i915.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_xe.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(intelTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
+  target_compile_definitions(intelTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION}
+    clock_gettime=intel_test_clock_gettime fopen=intel_test_fopen ioctl=intel_test_ioctl)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(intelTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET intelTests PROPERTY C_STANDARD 11)
+  target_link_libraries(intelTests PRIVATE m ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(intelTests)
+  foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
+                    resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
+                    baseline_required busy_clients grace_process_values energy_long_pause display_active)
+    add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
+  endforeach()
+
+  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c)
+  target_include_directories(intelDisplayTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(intelDisplayTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(intelDisplayTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET intelDisplayTests PROPERTY C_STANDARD 11)
+  target_compile_options(intelDisplayTests PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(intelDisplayTests PRIVATE -Wl,--gc-sections)
+  target_link_libraries(intelDisplayTests PRIVATE ncurses m)
+  add_sanitizers(intelDisplayTests)
+  add_test(NAME Intel.display COMMAND intelDisplayTests)
+  set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)

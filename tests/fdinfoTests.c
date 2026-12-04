@@ -22,6 +22,7 @@ static char fixture_root[] = "/tmp/nvtop-fdinfo-XXXXXX";
 static bool fail_proc_open, fail_proc_read;
 static const char *failed_path;
 static int injected_errno;
+static unsigned fdinfo_opens;
 static DIR *fixture_dir;
 
 static const char *fixture_path(const char *path, char *buffer, size_t size) {
@@ -57,6 +58,8 @@ static FILE *fixture_fopen(const char *path, const char *mode) {
 }
 
 static int fixture_openat(int dir, const char *path, int flags) {
+  if (!strncmp(path, "fdinfo/", 7))
+    ++fdinfo_opens;
   if (failed_path && strcmp(path, failed_path) == 0) {
     errno = injected_errno;
     return -1;
@@ -412,6 +415,21 @@ int main(void) {
   }
   // The shared client is included once, plus the second process' distinct client.
   CHECK(valid_memory == 80);
+
+  // Skipping device reads still lists every holder, including duplicate fds,
+  // without opening fdinfo or reporting old memory/usage for those holders.
+  devices[INTEL].device_reads_skipped = true;
+  fdinfo_opens = 0;
+  sweep();
+  CHECK(fdinfo_opens == 0);
+  CHECK(devices[INTEL].processes_count == 2);
+  for (unsigned i = 0; i < devices[INTEL].processes_count; ++i) {
+    CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_memory_usage));
+    CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_usage));
+  }
+  devices[INTEL].device_reads_skipped = false;
+  sweep();
+  CHECK(fdinfo_opens > 0);
 
   // A copy of a client that cannot be parsed does not hide a valid copy, in
   // either directory order.
