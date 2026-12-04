@@ -187,6 +187,16 @@ static void init_gpu(void) {
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, mem_util_rate, 6);
 }
 
+// A read one second earlier, as nvtop does on startup: later reads have a
+// sample to compare with, so a zero clock can start a grace period.
+static void baseline_read(void) {
+  nvtop_time now = sample_time;
+  sample_time.tv_sec--;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  sample_time = now;
+}
+
 static bool sleeping_refresh(enum gpu_runtime_state state) {
   init_gpu();
   bool suspended = state == gpu_runtime_state_suspended;
@@ -297,6 +307,7 @@ static bool shared_cooldown(void) {
   init_gpu();
   gpu.base.static_info.integrated_graphics = gpu.base.static_info.memory_shared_with_host = true;
   clock_mhz = 0;
+  baseline_read();
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
   CHECK(gpu.runtime_pm.idle_at_last_read);
   unsigned reads = sensor_reads;
@@ -313,7 +324,7 @@ static bool shared_cooldown(void) {
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, total_memory));
   struct gpuinfo_memory_display memory = gpuinfo_get_memory_display(&gpu.base, true);
   CHECK(memory.system_memory && memory.free_memory == MiB(8));
-  CHECK(meminfo_reads == 2);
+  CHECK(meminfo_reads == 3);
   return true;
 }
 
@@ -333,6 +344,284 @@ static bool shared_memory_unavailable(void) {
   return true;
 }
 
+static bool parse_cycles(unsigned client_id, uint64_t busy, uint64_t total, struct gpu_process *process) {
+  FILE *file = tmpfile();
+  CHECK(file);
+  fprintf(file, "drm-pdev:\t%s\ndrm-client-id:\t%u\n", gpu.base.pdev, client_id);
+  const char *engines[] = {"rcs", "ccs", "vcs"};
+  for (unsigned i = 0; i < sizeof(engines) / sizeof(*engines); ++i)
+    fprintf(file, "drm-cycles-%s:\t%" PRIu64 "\ndrm-total-cycles-%s:\t%" PRIu64 "\n", engines[i], busy, engines[i],
+            total);
+  rewind(file);
+  memset(process, 0, sizeof(*process));
+  process->pid = 100;
+  bool ok = parse_drm_fdinfo_intel_xe(&gpu.base, file, process);
+  fclose(file);
+  CHECK(ok);
+  return true;
+}
+
+static bool resume_sampling(void) {
+  init_gpu();
+  struct gpu_process process;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(parse_cycles(7, 500, 1000, &process));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  // Retain a second client's current sample as well as the previous cache.
+  CHECK(parse_cycles(8, 200, 1000, &process));
+  CHECK(HASH_COUNT(gpu.last_update_process_cache) == 1);
+  CHECK(HASH_COUNT(gpu.current_update_process_cache) == 1);
+  gpu.xe_fn_pmu.have_prev = true;
+  gpu.xe_fn_pmu.prev_interval = 1;
+  runtime_status = "suspended\n";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(gpu.runtime_pm.reset_samples);
+  CHECK(!gpu.last_update_process_cache && !gpu.current_update_process_cache);
+  sample_time.tv_sec += 5;
+  runtime_status = "active\n";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.runtime_pm.reset_samples);
+  CHECK(!gpu.last_update_process_cache && !gpu.current_update_process_cache);
+  CHECK(!gpu.xe_fn_pmu.have_prev && gpu.xe_fn_pmu.prev_interval == 0);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw));
+  CHECK(gpu.base.dynamic_info.used_memory == MiB(2048));
+  CHECK(parse_cycles(7, 20, 100, &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, decode_usage));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  sample_time.tv_sec++;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw));
+  CHECK(parse_cycles(7, 80, 200, &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == 60);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, decode_usage) && process.decode_usage == 60);
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
+static bool cooldown_sampling(void) {
+  init_gpu();
+  clock_mhz = 0;
+  struct gpu_process process;
+  sample_time.tv_sec--;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(parse_cycles(7, 100, 500, &process));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  sample_time.tv_sec++;
+  sensor_delay_ms = 100;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100100000000));
+  CHECK(parse_cycles(7, 100, 1000, &process));
+  // fdinfo was last read later than the sensors.
+  sample_time = (nvtop_time){100, 500000000};
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100500000000));
+  struct intel_process_info_cache *previous = gpu.last_update_process_cache;
+  unsigned reads = sensor_reads, queries = ioctl_reads;
+  const nvtop_time waiting[] = {{101, 800000000}, {101, 949999999}};
+  for (unsigned i = 0; i < sizeof(waiting) / sizeof(*waiting); ++i) {
+    sample_time = waiting[i];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    gpuinfo_intel_get_running_processes(&gpu.base);
+    CHECK(gpu.base.device_reads_skipped);
+    CHECK(sensor_reads == reads && ioctl_reads == queries);
+    CHECK(gpu.last_update_process_cache == previous);
+    CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100500000000));
+  }
+  // The grace period expires exactly 1450 ms after the last fdinfo read.
+  sample_time = (nvtop_time){101, 950000000};
+  sensor_delay_ms = 0;
+  clock_mhz = 900;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped && sensor_reads > reads && ioctl_reads > queries);
+  CHECK(parse_cycles(7, 200, 2000, &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == 10);
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
+static bool unavailable_autosuspend(void) {
+  const char *delays[] = {NULL, "-1\n", "invalid\n", "4294967296\n", "999999999999999999999999\n", "1000tail\n"};
+  for (unsigned i = 0; i < sizeof(delays) / sizeof(*delays); ++i) {
+    init_gpu();
+    clock_mhz = 0;
+    baseline_read();
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(gpu.runtime_pm.idle_at_last_read);
+    unsigned reads = sensor_reads;
+    pm_delay = delays[i];
+    sample_time.tv_nsec = 100000000;
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(!gpu.base.device_reads_skipped && sensor_reads > reads);
+  }
+  init_gpu();
+  clock_mhz = 0;
+  baseline_read();
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.runtime_pm.idle_at_last_read);
+  pm_control = "on\n";
+  sample_time.tv_nsec = 100000000;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped);
+  return true;
+}
+
+static bool decreasing_counters(void) {
+  init_gpu();
+  struct gpu_process process;
+  CHECK(parse_cycles(7, 500, 1000, &process));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(parse_cycles(7, 550, 100, &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, decode_usage));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(parse_cycles(7, 100, 200, &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, decode_usage));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(parse_cycles(7, 150, 300, &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == 50);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, decode_usage) && process.decode_usage == 50);
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
+// The first read after startup or a wake-up has nothing to compare with: the
+// next read must still happen, so a snapshot 100 ms later reports power.
+static bool baseline_required(void) {
+  for (unsigned resume = 0; resume < 2; resume++) {
+    init_gpu();
+    clock_mhz = 0;
+    if (resume) {
+      baseline_read();
+      runtime_status = "suspended\n";
+      gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+      runtime_status = "active\n";
+    }
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    gpuinfo_intel_get_running_processes(&gpu.base);
+    CHECK(!gpu.base.device_reads_skipped && !gpu.runtime_pm.idle_at_last_read);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw));
+    unsigned reads = sensor_reads;
+    sample_time.tv_nsec += 100000000;
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    gpuinfo_intel_get_running_processes(&gpu.base);
+    CHECK(!gpu.base.device_reads_skipped && sensor_reads > reads);
+    CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, power_draw));
+    // This read had a baseline: the idle clock now starts a grace period
+    CHECK(gpu.runtime_pm.idle_at_last_read);
+    sample_time.tv_nsec += 100000000;
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(gpu.base.device_reads_skipped);
+  }
+  return true;
+}
+
+// A zero clock sampled between bursts of work does not start a grace period
+static bool busy_clients(void) {
+  init_gpu();
+  clock_mhz = 0;
+  struct gpu_process process;
+  sample_time.tv_sec--;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(parse_cycles(7, 100, 1000, &process));
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  sample_time.tv_sec++;
+  // scenario 0: cycles moved; 1: rounds to 0% but moved; 2: new client;
+  // 3: idle, twice through duplicate fds; 4: no clients
+  const uint64_t busy[] = {300, 101, 101, 101, 101};
+  for (unsigned scenario = 0; scenario < 5; scenario++) {
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(!gpu.base.device_reads_skipped);
+    if (scenario == 1)
+      CHECK(parse_cycles(7, busy[scenario], 100000000, &process));
+    else if (scenario == 2)
+      CHECK(parse_cycles(8, 0, 2000, &process) && parse_cycles(7, busy[scenario], 3000, &process));
+    else if (scenario == 3)
+      CHECK(parse_cycles(7, busy[scenario], 4000, &process) && parse_cycles(7, busy[scenario], 4000, &process));
+    else if (scenario == 0)
+      CHECK(parse_cycles(7, busy[scenario], 2000, &process));
+    gpuinfo_intel_get_running_processes(&gpu.base);
+    CHECK(gpu.runtime_pm.idle_at_last_read == (scenario >= 3));
+    // Without a grace period, the next refresh reads the device
+    sample_time.tv_sec += scenario >= 3 ? 2 : 0;
+    sample_time.tv_nsec += 100000000;
+  }
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
+static void set_processes(struct gpu_process *processes, const pid_t *pids, unsigned count) {
+  memset(processes, 0, count * sizeof(*processes));
+  for (unsigned i = 0; i < count; i++)
+    processes[i].pid = pids[i];
+  gpu.base.processes = processes;
+  gpu.base.processes_count = count;
+}
+
+// The process list keeps the values of the last read during a grace period, as
+// the device does, rather than turning to N/A every other refresh.
+static bool grace_process_values(void) {
+  init_gpu();
+  gpu.base.static_info.integrated_graphics = gpu.base.static_info.memory_shared_with_host = true;
+  clock_mhz = 0;
+  baseline_read();
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped && gpu.runtime_pm.idle_at_last_read);
+  // What the sweep of this read found: a client, a second holder of a shared
+  // client listed without values, and a client sharing buffers
+  struct gpu_process processes[4];
+  set_processes(processes, (pid_t[]){100, 200, 400}, 3);
+  processes[0].type = gpu_process_graphical;
+  SET_GPUINFO_PROCESS(&processes[0], gpu_usage, 3);
+  SET_GPUINFO_PROCESS(&processes[0], gpu_cycles, 1234);
+  SET_GPUINFO_PROCESS(&processes[0], gpu_memory_usage, MiB(4));
+  SET_GPUINFO_PROCESS(&processes[2], gpu_memory_usage, MiB(3));
+  SET_GPUINFO_PROCESS(&processes[2], gpu_memory_shared, MiB(1));
+  processes[2].gpu_memory_shared_max = MiB(1);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  // The skipped sweep lists the holders without values, in a different order,
+  // with a process that appeared during the grace period
+  sample_time.tv_nsec += 100000000;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.base.device_reads_skipped && gpu.base.runtime_state == gpu_runtime_state_running);
+  set_processes(processes, (pid_t[]){200, 300, 100, 400}, 4);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&processes[0], gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&processes[0], gpu_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&processes[1], gpu_memory_usage));
+  CHECK(processes[2].type == gpu_process_graphical);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[2], gpu_usage) && processes[2].gpu_usage == 3);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[2], gpu_cycles) && processes[2].gpu_cycles == 1234);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[2], gpu_memory_usage) && processes[2].gpu_memory_usage == MiB(4));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[3], gpu_memory_shared) && processes[3].gpu_memory_shared_max == MiB(1));
+  // Shared memory is derived again, from the kept values and the current host
+  // availability: 4 MiB + (3 - 1) MiB private, 1 MiB shared counted once
+  gpuinfo_fix_shared_memory_from_process_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, used_memory));
+  CHECK(gpu.base.dynamic_info.used_memory == MiB(7));
+  CHECK(gpu.base.dynamic_info.free_memory == MiB(6));
+  // Suspended: the values are dropped, and not shown after the wake-up either
+  runtime_status = "suspended\n";
+  sample_time.tv_sec++;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  set_processes(processes, (pid_t[]){100}, 1);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  gpuinfo_fix_shared_memory_from_process_info(&gpu.base);
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&processes[0], gpu_memory_usage));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, used_memory));
+  CHECK(gpu.retained_processes_count == 0);
+  gpu.base.processes = NULL;
+  gpu.base.processes_count = 0;
+  free(gpu.retained_processes);
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -342,7 +631,14 @@ int main(int argc, char **argv) {
                {"unavailable_status", unavailable_status},
                {"shared_sleep", shared_sleep},
                {"shared_cooldown", shared_cooldown},
-               {"shared_memory_unavailable", shared_memory_unavailable}};
+               {"shared_memory_unavailable", shared_memory_unavailable},
+               {"resume_sampling", resume_sampling},
+               {"cooldown_sampling", cooldown_sampling},
+               {"unavailable_autosuspend", unavailable_autosuspend},
+               {"decreasing_counters", decreasing_counters},
+               {"baseline_required", baseline_required},
+               {"busy_clients", busy_clients},
+               {"grace_process_values", grace_process_values}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

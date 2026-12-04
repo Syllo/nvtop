@@ -350,7 +350,8 @@ struct gpu_info {
   // Set by the backend when this refresh leaves the device alone, so that it can
   // fall or stay asleep (runtime suspend): reading its sensors, querying it or
   // reading the fdinfo of its clients would wake it up. The fdinfo sweep then
-  // lists its clients without their usage.
+  // lists its clients without their usage. While the device is still running
+  // (a grace period), the backend can fill in the values of its last read.
   bool device_reads_skipped;
   // Runtime PM state reported by the backend
   enum gpu_runtime_state runtime_state;
