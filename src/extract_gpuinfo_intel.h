@@ -88,14 +88,8 @@ struct gpu_info_intel {
     struct timespec time;
   } energy;
 
-  // Runtime PM of the device while it sleeps: its suspended time (power/runtime_suspended_time)
-  // at the last refresh, to tell whether it woke up in between, and whether it did since the
-  // memory use was last read, which leaves that reading out of date
+  // When the device was last read while awake, and whether its GT was idle then
   struct {
-    unsigned long long suspended_ms;
-    struct timespec time;
-    bool memory_stale;
-    // When the device was last read while awake, and whether its GT was idle then
     struct timespec last_read;
     bool idle_at_last_read;
   } runtime_pm;

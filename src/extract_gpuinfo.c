@@ -136,7 +136,7 @@ bool gpuinfo_refresh_dynamic_info(struct list_head *devices) {
 #define MYMIN(a, b) (((a) < (b)) ? (a) : (b))
 void gpuinfo_fix_shared_memory_from_process_info(struct gpu_info *device) {
   struct gpuinfo_dynamic_info *dynamic_info = &device->dynamic_info;
-  if (!device->static_info.memory_shared_with_host ||
+  if (device->device_reads_skipped || !device->static_info.memory_shared_with_host ||
       GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, used_memory) ||
       !GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, system_free_memory))
     return;
