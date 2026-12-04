@@ -20,6 +20,7 @@
 #include <libdrm/drm.h>
 #include <libdrm/xe_drm.h>
 #include <stdarg.h>
+#include <sys/stat.h>
 
 #define CHECK(condition)                                                                                               \
   do {                                                                                                                 \
@@ -41,6 +42,12 @@ static const char *runtime_status, *pm_control, *pm_delay, *meminfo;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
+// The card directory: a missing path has no connectors. The display test
+// points it to a real directory, as the connectors are listed with readdir.
+static char card_syspath[PATH_MAX] = "/nvtop-test-card";
+static struct {
+  const char *name, *enabled, *dpms;
+} connectors[] = {{"card1-DP-1", NULL, NULL}, {"card1-HDMI-A-1", NULL, NULL}, {"card10-DP-1", NULL, NULL}};
 
 int intel_test_clock_gettime(clockid_t clock_id, struct timespec *out) {
   (void)clock_id;
@@ -63,6 +70,16 @@ FILE *intel_test_fopen(const char *path, const char *mode) {
     ++meminfo_reads;
     value = meminfo;
   }
+  size_t card_len = strlen(card_syspath);
+  if (!strncmp(path, card_syspath, card_len) && path[card_len] == '/') {
+    for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++) {
+      size_t name_len = strlen(connectors[i].name);
+      const char *attr = path + card_len + 1 + name_len;
+      if (strncmp(path + card_len + 1, connectors[i].name, name_len) || *attr != '/')
+        continue;
+      value = !strcmp(attr, "/enabled") ? connectors[i].enabled : !strcmp(attr, "/dpms") ? connectors[i].dpms : NULL;
+    }
+  }
   if (!value) {
     errno = ENOENT;
     return NULL;
@@ -72,14 +89,14 @@ FILE *intel_test_fopen(const char *path, const char *mode) {
 
 int test_get_syspath(nvtop_device *device, const char **path) {
   *path = device == &hwmon_device  ? "/nvtop-test-hwmon"
-          : device == &card_device ? "/nvtop-test-card"
+          : device == &card_device ? card_syspath
                                    : "/nvtop-test-pci";
   return 0;
 }
 
 int test_new_from_syspath(nvtop_device **ret, const char *path) {
   *ret = !strcmp(path, "/nvtop-test-hwmon")  ? &hwmon_device
-         : !strcmp(path, "/nvtop-test-card") ? &card_device
+         : !strcmp(path, card_syspath)       ? &card_device
                                              : &pci_device;
   return 0;
 }
@@ -627,6 +644,67 @@ static bool grace_process_values(void) {
   return true;
 }
 
+// A lit output keeps the device awake: pausing would only show stale values
+static bool display_active(void) {
+  char root[] = "/tmp/nvtop-intel-XXXXXX";
+  CHECK(mkdtemp(root));
+  snprintf(card_syspath, sizeof(card_syspath), "%s/card1", root);
+  CHECK(!mkdir(card_syspath, 0700));
+  char path[PATH_MAX + 32];
+  const char *children[] = {"power", "card1-DP-1", "card1-HDMI-A-1", "card10-DP-1"};
+  for (unsigned i = 0; i < sizeof(children) / sizeof(*children); i++) {
+    snprintf(path, sizeof(path), "%s/%s", card_syspath, children[i]);
+    CHECK(!mkdir(path, 0700));
+  }
+  for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++)
+    connectors[i].enabled = connectors[i].dpms = NULL;
+
+  init_gpu();
+  clock_mhz = 0;
+  baseline_read();
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  gpuinfo_intel_get_running_processes(&gpu.base);
+  CHECK(gpu.runtime_pm.idle_at_last_read);
+  struct {
+    unsigned connector;
+    const char *enabled, *dpms;
+    bool reads;
+  } steps[] = {
+      {0, "enabled\n", "On\n", true},   // a lit output: keep reading
+      {0, "enabled\n", "Off\n", false}, // blanked: pause
+      {0, "disabled\n", "On\n", false}, // not in use
+      {2, "enabled\n", "On\n", false},  // a connector of card10, not card1
+      {1, "enabled\n", "On\n", true},   // any lit output of the card
+  };
+  for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); i++) {
+    connectors[steps[i].connector].enabled = steps[i].enabled;
+    connectors[steps[i].connector].dpms = steps[i].dpms;
+    unsigned reads = sensor_reads;
+    uint64_t now = nvtop_time_u64(sample_time) + UINT64_C(200000000);
+    sample_time = (nvtop_time){now / UINT64_C(1000000000), now % UINT64_C(1000000000)};
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    gpuinfo_intel_get_running_processes(&gpu.base);
+    CHECK(gpu.base.device_reads_skipped == !steps[i].reads);
+    CHECK((sensor_reads > reads) == steps[i].reads);
+  }
+  // A sleeping device is left alone first, whatever its outputs
+  runtime_status = "suspended\n";
+  unsigned reads = sensor_reads;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.base.runtime_state == gpu_runtime_state_suspended && sensor_reads == reads);
+
+  for (unsigned i = 0; i < sizeof(children) / sizeof(*children); i++) {
+    snprintf(path, sizeof(path), "%s/%s", card_syspath, children[sizeof(children) / sizeof(*children) - 1 - i]);
+    rmdir(path);
+  }
+  rmdir(card_syspath);
+  rmdir(root);
+  snprintf(card_syspath, sizeof(card_syspath), "/nvtop-test-card");
+  clear_process_cache(&gpu.last_update_process_cache);
+  clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
 // A long autosuspend delay stretches the grace period, and the energy delta
 // across it past 2^32 µJ (and the old µJ * 1e9 product past 2^63).
 static bool energy_long_pause(void) {
@@ -682,7 +760,8 @@ int main(int argc, char **argv) {
                {"baseline_required", baseline_required},
                {"busy_clients", busy_clients},
                {"grace_process_values", grace_process_values},
-               {"energy_long_pause", energy_long_pause}};
+               {"energy_long_pause", energy_long_pause},
+               {"display_active", display_active}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

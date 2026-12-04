@@ -27,6 +27,7 @@
 #include "extract_gpuinfo_intel.h"
 
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -418,12 +419,8 @@ void gpuinfo_intel_populate_static_info(struct gpu_info *_gpu_info) {
   }
 }
 
-static bool read_runtime_pm_attr(nvtop_device *pci_device, const char *attribute, char *value, size_t size) {
-  const char *syspath;
-  if (nvtop_device_get_syspath(pci_device, &syspath) < 0)
-    return false;
-  char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/power/%s", syspath, attribute);
+// Reads the first line of a sysfs attribute, without its newline
+static bool read_sysfs_line(const char *path, char *value, size_t size) {
   FILE *file = fopen(path, "r");
   if (!file)
     return false;
@@ -432,6 +429,50 @@ static bool read_runtime_pm_attr(nvtop_device *pci_device, const char *attribute
   if (ok)
     value[strcspn(value, "\n")] = '\0';
   return ok;
+}
+
+static bool read_runtime_pm_attr(nvtop_device *pci_device, const char *attribute, char *value, size_t size) {
+  const char *syspath;
+  if (nvtop_device_get_syspath(pci_device, &syspath) < 0)
+    return false;
+  char path[PATH_MAX];
+  int len = snprintf(path, sizeof(path), "%s/power/%s", syspath, attribute);
+  return len >= 0 && (size_t)len < sizeof(path) && read_sysfs_line(path, value, size);
+}
+
+// An active display pipe holds a display power reference, which keeps the device
+// out of runtime suspend (but not the GT out of RC6). The connectors of the card
+// are its cardN-<connector> children in sysfs. Their enabled and dpms attributes
+// return fields the kernel keeps, so reading them does not wake the device.
+// dpms stays On for a black screen or a disabled backlight, and both can briefly
+// disagree during a modeset. No active output does not prove that the device can
+// suspend: something else can hold it awake.
+static bool intel_display_active(struct gpu_info_intel *gpu_info) {
+  const char *syspath;
+  if (!gpu_info->card_device || nvtop_device_get_syspath(gpu_info->card_device, &syspath) < 0)
+    return false;
+  const char *card = strrchr(syspath, '/');
+  card = card ? card + 1 : syspath;
+  size_t card_len = strlen(card);
+  DIR *dir = opendir(syspath);
+  if (!dir)
+    return false;
+  bool active = false;
+  struct dirent *entry;
+  while (!active && (entry = readdir(dir)) != NULL) {
+    if (strncmp(entry->d_name, card, card_len) || entry->d_name[card_len] != '-')
+      continue;
+    char path[PATH_MAX], value[16];
+    int len = snprintf(path, sizeof(path), "%s/%s/enabled", syspath, entry->d_name);
+    if (len < 0 || (size_t)len >= sizeof(path) || !read_sysfs_line(path, value, sizeof(value)) ||
+        strcmp(value, "enabled"))
+      continue;
+    len = snprintf(path, sizeof(path), "%s/%s/dpms", syspath, entry->d_name);
+    active = len >= 0 && (size_t)len < sizeof(path) && read_sysfs_line(path, value, sizeof(value)) &&
+             !strcmp(value, "On");
+  }
+  closedir(dir);
+  return active;
 }
 
 // The autosuspend delay of the device, unless runtime PM cannot suspend it
@@ -528,8 +569,8 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     gpu_info->base.device_reads_skipped = true;
     gpu_info->runtime_pm.idle_at_last_read = false;
     gpu_info->runtime_pm.have_baseline = false;
-    // Discard fdinfo baselines for an observed transition, so activity during
-    // a release window with the device still active can otherwise be recovered.
+    // Discard the fdinfo baselines: suspend can reset the counters, and the
+    // next sample then has nothing valid to compare with
     clear_process_cache(&gpu_info->last_update_process_cache);
     clear_process_cache(&gpu_info->current_update_process_cache);
     gpu_info->runtime_pm.reset_samples = true;
@@ -540,13 +581,15 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   // more often than that would keep an idle device awake for good. After finding it idle,
   // leave it alone until it had the time to suspend, keeping the values read last: the
   // delay, the up to 25% slack the PM core gives its timer, and the suspend itself. A read
-  // while it is suspending would wake it up again.
+  // while it is suspending would wake it up again. A device driving a display cannot
+  // suspend, so pausing would only show stale values: keep reading it.
   nvtop_time now;
   nvtop_get_current_time(&now);
   unsigned delay_ms;
   if (gpu_info->runtime_pm.idle_at_last_read && intel_autosuspend_delay(gpu_info, &delay_ms) &&
       nvtop_difftime_u64(gpu_info->runtime_pm.last_read, now) <
-          ((uint64_t)delay_ms + delay_ms / 4 + 200) * UINT64_C(1000000)) {
+          ((uint64_t)delay_ms + delay_ms / 4 + 200) * UINT64_C(1000000) &&
+      !intel_display_active(gpu_info)) {
     gpu_info->base.device_reads_skipped = true;
     gpu_info->base.gpu_util_rate_measured = true;
     if (static_info->memory_shared_with_host)
