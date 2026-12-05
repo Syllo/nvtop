@@ -73,6 +73,10 @@ struct gpu_info_intel {
   struct nvtop_device *driver_device;
   struct nvtop_device *hwmon_device;
   struct intel_process_info_cache *last_update_process_cache, *current_update_process_cache; // Cached processes info
+  // The processes listed by the last read, with their GPU fields, shown again
+  // while reads pause for a grace period
+  struct gpu_process *retained_processes;
+  unsigned retained_processes_count, retained_processes_size;
 
   struct nvtop_device *bridge_device;
 
@@ -84,9 +88,24 @@ struct gpu_info_intel {
   unsigned mem_temp_sensors[INTEL_MAX_MEM_TEMP_SENSORS];
 
   struct {
-    unsigned energy_uj;
+    // hwmon reports a 64-bit count: a long pause between two reads can exceed 2^32 µJ
+    uint64_t energy_uj;
     struct timespec time;
   } energy;
+
+  // When the device was last read while awake, and whether its GT was idle then
+  struct {
+    struct timespec last_read;
+    bool idle_at_last_read;
+    // The last read had an earlier sample to compare with. A grace period after a
+    // read without one would hold values that need two samples (power, usage) unknown.
+    bool have_baseline;
+    // A client's fdinfo cycles moved, or a client had no earlier sample, during the
+    // last sweep: the device was busy even if its clock was sampled in RC6
+    bool clients_active;
+    // Suspension can reset counters; start a new sample when reads resume.
+    bool reset_samples;
+  } runtime_pm;
 
   int perf_event_fd;
 

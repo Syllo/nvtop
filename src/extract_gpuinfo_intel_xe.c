@@ -580,36 +580,33 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
   struct intel_process_info_cache *cache_entry;
   struct unique_cache_id ucid = {.client_id = cid, .pid = process_info->pid, .pdev = gpu_info->base.pdev};
   HASH_FIND_CLIENT(gpu_info->last_update_process_cache, &ucid, cache_entry);
+  bool had_sample = cache_entry != NULL;
   if (cache_entry) {
     HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
 
     // TODO: find how to extract global utilization
     // gpu util will be computed as the sum of all the processes utilization for now
-    {
+    // A suspend/resume entirely between refreshes can reset the timestamp.
+    // Reject decreasing counters even when no suspended state was observed.
+    if (gpu_cycles.rcs >= cache_entry->gpu_cycles.rcs && total_cycles.rcs > cache_entry->total_cycles.rcs) {
       uint64_t cycles_delta = gpu_cycles.rcs - cache_entry->gpu_cycles.rcs;
       uint64_t total_cycles_delta = total_cycles.rcs - cache_entry->total_cycles.rcs;
-      // The GPU timestamp of a working device always advances: no total cycles
-      // means the kernel does not report them, as for the clients of a VF
-      if (total_cycles_delta > 0)
-        SET_GPUINFO_PROCESS(process_info, gpu_usage, cycles_delta * 100 / (total_cycles_delta * capacity.rcs));
+      SET_GPUINFO_PROCESS(process_info, gpu_usage, cycles_delta * 100 / (total_cycles_delta * capacity.rcs));
     }
-    {
+    if (gpu_cycles.ccs >= cache_entry->gpu_cycles.ccs && total_cycles.ccs > cache_entry->total_cycles.ccs) {
       uint64_t cycles_delta = gpu_cycles.ccs - cache_entry->gpu_cycles.ccs;
       uint64_t total_cycles_delta = total_cycles.ccs - cache_entry->total_cycles.ccs;
-      if (total_cycles_delta > 0) {
-        // Render and compute engines feed the same render/compute unit and can be
-        // busy at the same time, which their sum would count twice. The busier of
-        // the two is the least time either had work, so it never overstates.
-        uint64_t compute_usage = cycles_delta * 100 / (total_cycles_delta * capacity.ccs);
-        if (!GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_usage) || compute_usage > process_info->gpu_usage)
-          SET_GPUINFO_PROCESS(process_info, gpu_usage, compute_usage);
-      }
+      // Render and compute engines feed the same render/compute unit and can be
+      // busy at the same time, which their sum would count twice. The busier of
+      // the two is the least time either had work, so it never overstates.
+      uint64_t compute_usage = cycles_delta * 100 / (total_cycles_delta * capacity.ccs);
+      if (!GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_usage) || compute_usage > process_info->gpu_usage)
+        SET_GPUINFO_PROCESS(process_info, gpu_usage, compute_usage);
     }
-    {
+    if (gpu_cycles.vcs >= cache_entry->gpu_cycles.vcs && total_cycles.vcs > cache_entry->total_cycles.vcs) {
       uint64_t cycles_delta = gpu_cycles.vcs - cache_entry->gpu_cycles.vcs;
       uint64_t total_cycles_delta = total_cycles.vcs - cache_entry->total_cycles.vcs;
-      if (total_cycles_delta > 0)
-        SET_GPUINFO_PROCESS(process_info, decode_usage, cycles_delta * 100 / (total_cycles_delta * capacity.vcs));
+      SET_GPUINFO_PROCESS(process_info, decode_usage, cycles_delta * 100 / (total_cycles_delta * capacity.vcs));
     }
 
   } else {
@@ -632,6 +629,11 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
       free(cache_entry);
     goto parse_fdinfo_exit;
   }
+
+  // Compare the raw cycles of every engine class, not the rounded usage. A client
+  // without an earlier sample may have been busy. Duplicates were skipped above.
+  if (!had_sample || memcmp(&gpu_cycles, &cache_entry->gpu_cycles, sizeof(gpu_cycles)))
+    gpu_info->runtime_pm.clients_active = true;
 
   RESET_ALL(cache_entry->valid);
   SET_INTEL_CACHE(cache_entry, gpu_cycles, gpu_cycles);

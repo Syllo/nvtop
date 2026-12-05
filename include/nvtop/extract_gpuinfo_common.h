@@ -313,6 +313,13 @@ struct gpu_vendor {
   enum gpu_processing_unit processing_unit; // defaults to gpu_processing_unit_gpu
 };
 
+// Zero-initialized devices default to running when the backend does not report runtime PM state.
+enum gpu_runtime_state {
+  gpu_runtime_state_running = 0,
+  gpu_runtime_state_suspending,
+  gpu_runtime_state_suspended,
+};
+
 #define PDEV_LEN 16
 struct gpu_info {
   struct list_head list;
@@ -340,6 +347,14 @@ struct gpu_info {
   // than raised to the sum of the processes, which can count the time of
   // overlapping engines twice.
   bool gpu_util_rate_measured;
+  // Set by the backend when this refresh leaves the device alone, so that it can
+  // fall or stay asleep (runtime suspend): reading its sensors, querying it or
+  // reading the fdinfo of its clients would wake it up. The fdinfo sweep then
+  // lists its clients without their usage. While the device is still running
+  // (a grace period), the backend can fill in the values of its last read.
+  bool device_reads_skipped;
+  // Runtime PM state reported by the backend
+  enum gpu_runtime_state runtime_state;
 };
 
 // Short 3-character label for a processing unit (e.g. "GPU", "NPU")

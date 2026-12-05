@@ -375,6 +375,12 @@ void processinfo_sweep_fdinfos(void) {
       struct callback_entry *owner = find_node_owner(device_node);
       if (!owner || !owner->active)
         continue;
+      // Reading the fdinfo would wake the device (xe reads its GPU timestamp):
+      // list the holder with unknown usage
+      if (owner->gpu_info->device_reads_skipped) {
+        (void)process_entry_for(owner->gpu_info, client_pid);
+        continue;
+      }
 
       fd_num = atoi(fd_dent->d_name);
 

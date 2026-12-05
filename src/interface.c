@@ -843,6 +843,52 @@ static void format_power(char *buff, size_t size, unsigned milliwatts) {
     snprintf(buff, size, "%u", milliwatts / 1000);
 }
 
+static void draw_memory_clock_info(WINDOW *window, const struct gpu_info *device, bool celsius) {
+  werase(window);
+  const char *label =
+      GPUINFO_STATIC_FIELD_VALID(&device->static_info, memory_type) ? device->static_info.memory_type : "MEM";
+  if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed))
+    mvwprintw(window, 0, 0, "%s %uMHz", label, device->dynamic_info.mem_clock_speed);
+  else if (device->runtime_state == gpu_runtime_state_running &&
+           GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed_max))
+    mvwprintw(window, 0, 0, "%s %uMHz", label, device->dynamic_info.mem_clock_speed_max);
+  else
+    mvwprintw(window, 0, 0, "%s N/A MHz", label);
+  mvwchgat(window, 0, 0, 3, 0, cyan_color, NULL);
+  // Only devices that report it show a memory temperature; the others keep the
+  // reserved columns blank so the fields line up across device panels.
+  if (getmaxx(window) >= MEM_CLOCK_FIELD_WIDTH + TEMP_FIELD_WIDTH &&
+      GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_temp))
+    draw_temp(window, device->dynamic_info.mem_temp,
+              GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_mem_max_threshold)
+                  ? device->static_info.temperature_mem_max_threshold
+                  : 0,
+              celsius);
+  wnoutrefresh(window);
+}
+
+static void draw_power_info(WINDOW *window, const struct gpu_info *device) {
+  werase(window);
+  char power[16], power_max[16];
+  format_power(power, sizeof(power), device->dynamic_info.power_draw);
+  format_power(power_max, sizeof(power_max), device->dynamic_info.power_draw_max);
+  if (device->runtime_state == gpu_runtime_state_suspended)
+    mvwprintw(window, 0, 0, "POW suspended");
+  else if (device->runtime_state == gpu_runtime_state_suspending)
+    mvwprintw(window, 0, 0, "POW suspending");
+  else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
+           GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
+    mvwprintw(window, 0, 0, "POW %3s / %3s W", power, power_max);
+  else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw))
+    mvwprintw(window, 0, 0, "POW %3s W", power);
+  else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
+    mvwprintw(window, 0, 0, "POW N/A / %3s W", power_max);
+  else
+    mvwprintw(window, 0, 0, "POW N/A W");
+  mvwchgat(window, 0, 0, 3, 0, cyan_color, NULL);
+  wnoutrefresh(window);
+}
+
 static inline void werase_and_wnoutrefresh(WINDOW *w) {
   werase(w);
   wnoutrefresh(w);
@@ -1270,45 +1316,10 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     wnoutrefresh(dev->gpu_clock_info);
 
     // MEM CLOCK
-    werase(dev->mem_clock_info);
-    const char *mem_label = GPUINFO_STATIC_FIELD_VALID(&device->static_info, memory_type)
-      ? device->static_info.memory_type : "MEM";
-    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed))
-      mvwprintw(dev->mem_clock_info, 0, 0, "%s %uMHz", mem_label, device->dynamic_info.mem_clock_speed);
-    else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed_max))
-      mvwprintw(dev->mem_clock_info, 0, 0, "%s %uMHz", mem_label, device->dynamic_info.mem_clock_speed_max);
-    else
-      mvwprintw(dev->mem_clock_info, 0, 0, "%s N/A MHz", mem_label);
-    mvwchgat(dev->mem_clock_info, 0, 0, 3, 0, cyan_color, NULL);
-    // Only devices that report it show a memory temperature; the others keep the
-    // reserved columns blank so the fields line up across device panels
-    if (getmaxx(dev->mem_clock_info) >= MEM_CLOCK_FIELD_WIDTH + TEMP_FIELD_WIDTH &&
-        GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_temp))
-      draw_temp(dev->mem_clock_info, device->dynamic_info.mem_temp,
-                GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_mem_max_threshold)
-                    ? device->static_info.temperature_mem_max_threshold
-                    : 0,
-                celsius);
-    wnoutrefresh(dev->mem_clock_info);
+    draw_memory_clock_info(dev->mem_clock_info, device, celsius);
 
     // POWER
-    werase(dev->power_info);
-    char power[16], power_max[16];
-    format_power(power, sizeof(power), device->dynamic_info.power_draw);
-    format_power(power_max, sizeof(power_max), device->dynamic_info.power_draw_max);
-    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
-        GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3s / %3s W", power, power_max);
-    else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
-             !GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW %3s W", power);
-    else if (!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw) &&
-             GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      mvwprintw(dev->power_info, 0, 0, "POW N/A / %3s W", power_max);
-    else
-      mvwprintw(dev->power_info, 0, 0, "POW N/A W");
-    mvwchgat(dev->power_info, 0, 0, 3, 0, cyan_color, NULL);
-    wnoutrefresh(dev->power_info);
+    draw_power_info(dev->power_info, device);
 
     // ECC errors (professional/datacenter cards only; window absent otherwise)
     if (dev->ecc_info != NULL) {
@@ -2311,6 +2322,8 @@ void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface
     unsigned data_index = 0;
     for (enum plot_information info = plot_gpu_rate; info < plot_information_count; ++info) {
       if (plot_isset_draw_info(info, interface->options.gpu_specific_opts[dev_id].to_draw)) {
+        // The ring buffer has no missing-sample representation. Zero is the best we can do
+        // for unqueried GPU metrics during runtime suspend; headers and JSON retain N/A/null.
         unsigned data_val = 0;
         switch (info) {
         case plot_gpu_rate:
@@ -3220,6 +3233,12 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
       printf("%s\"power_draw_max\": null,\n", indent_level_four);
+
+    // During runtime suspend, the readings that would wake the device up are null
+    printf("%s\"suspended\": %s,\n", indent_level_four,
+           device->runtime_state == gpu_runtime_state_suspended ? "true" : "false");
+    printf("%s\"suspending\": %s,\n", indent_level_four,
+           device->runtime_state == gpu_runtime_state_suspending ? "true" : "false");
 
     // GPU Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate))
