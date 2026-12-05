@@ -212,7 +212,12 @@ static void balance_info_on_stacks_preserving_plot_order(unsigned stack_max_cols
   unsigned moving_plot_id = plot_count - 1;
   while (moving_plot_id < plot_count) {
     unsigned to_stack = plot_in_stack[moving_plot_id] + 1;
-    if (to_stack < stack_count) {
+    // Only the last plot of a stack can move to the next one without passing
+    // the plots that follow it
+    bool last_of_stack =
+        moving_plot_id + 1 == plot_count || plot_in_stack[moving_plot_id + 1] != plot_in_stack[moving_plot_id];
+    if (to_stack < stack_count && last_of_stack) {
+
       unsigned diff_sum_before = size_differences_between_stacks(plot_count, stack_count, cols_allocated_in_stacks);
       unsigned stack_before = plot_in_stack[moving_plot_id];
       if (move_plot_to_stack(stack_max_cols, moving_plot_id, to_stack, plot_count, stack_count, num_info_per_plot,
@@ -351,10 +356,11 @@ void compute_sizes_from_layout(unsigned devices_count, unsigned device_header_ro
           unsigned max_plot_cols =
               cols_needed_box_drawing + cols_for_line_drawing * num_info_per_plot[j] / lines_to_draw;
           unsigned plot_cols = max_plot_cols - (max_plot_cols - cols_needed_box_drawing) % num_info_per_plot[j];
-          plot_positions[num_plot_done].posX = currentPosX;
-          plot_positions[num_plot_done].posY = currentPosY;
-          plot_positions[num_plot_done].sizeX = plot_cols;
-          plot_positions[num_plot_done].sizeY = rows_per_stack;
+          // Devices map to plots by plot index, whatever the stack order
+          plot_positions[j].posX = currentPosX;
+          plot_positions[j].posY = currentPosY;
+          plot_positions[j].sizeX = plot_cols;
+          plot_positions[j].sizeY = rows_per_stack;
           currentPosX += max_plot_cols;
           num_plot_done++;
         }

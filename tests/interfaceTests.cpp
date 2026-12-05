@@ -206,6 +206,32 @@ TEST(InterfaceLayout, FixInfiniteLoop) {
 
 TEST(InterfaceLayout, LayoutSelection_test_fail_case1) { test_with_terminal_size(32, 3, 55, 16, 1760); }
 
+TEST(InterfaceLayout, BalancedPlotsKeepDeviceOrderAndWidths) {
+  // Balancing the plot rows used to move a plot to the next row past the plots
+  // following it, and the positions, stored in row order, then went to other
+  // devices: GPU 6 got a 17-column chart for its four metrics.
+  const unsigned counts[] = {1, 2, 2, 1, 4, 1, 4, 4, 1, 4, 2, 1};
+  std::vector<nvtop_interface_gpu_opts> options(12);
+  for (unsigned i = 0; i < 12; ++i)
+    options[i].to_draw = (1 << counts[i]) - 1;
+  std::vector<struct window_position> headers(12), plots(MAX_CHARTS);
+  std::vector<unsigned> mapping(12);
+  struct window_position process, setup;
+  unsigned count = 0;
+  compute_sizes_from_layout(12, 3, 68, 43, 186, options.data(), process_default_displayed_field(), headers.data(),
+                            &count, plots.data(), mapping.data(), &process, &setup, false);
+  ASSERT_EQ(count, 12u);
+  for (unsigned i = 0; i < 12; ++i) {
+    ASSERT_EQ(mapping[i], i);
+    EXPECT_GE(plots[i].sizeX, 5 + 10 * counts[i]) << i;
+    EXPECT_EQ((plots[i].sizeX - 5) % counts[i], 0u) << i;
+    if (i)
+      EXPECT_TRUE(plots[i].posY > plots[i - 1].posY ||
+                  (plots[i].posY == plots[i - 1].posY && plots[i].posX > plots[i - 1].posX))
+          << i;
+  }
+}
+
 namespace {
 
 // Build a gpuinfo_static_info with valid max PCIe gen / width fields.
