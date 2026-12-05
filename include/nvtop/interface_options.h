@@ -53,6 +53,8 @@ typedef struct nvtop_interface_option_struct {
   process_field_displayed process_fields_displayed; // Which columns of the
                                                     // process list are displayed
   bool show_startup_messages;                       // True to show the startup messages
+  bool hide_device_headers;                         // Hide the device information panels
+  bool hide_plots;                                  // Hide charts while keeping the selected metrics
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface
   bool has_gpu_info_bar;                            // Show the dynamic GPU parameters (clock domains, NVLink errors)

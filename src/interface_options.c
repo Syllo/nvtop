@@ -131,6 +131,8 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->process_fields_displayed = 0;
   options->has_monitored_set_changed = false;
   options->show_startup_messages = true;
+  options->hide_device_headers = false;
+  options->hide_plots = false;
   options->filter_nvtop_pid = true;
   options->hide_processes_list = false;
   options->has_gpu_info_bar = false;
@@ -181,6 +183,8 @@ static const char general_section[] = "GeneralOption";
 static const char general_value_use_color[] = "UseColor";
 static const char general_value_update_interval[] = "UpdateInterval";
 static const char general_show_messages[] = "ShowInfoMessages";
+static const char general_hide_device_headers[] = "HideDeviceHeaders";
+static const char general_hide_plots[] = "HidePlots";
 
 static const char header_section[] = "HeaderOption";
 static const char header_value_use_fahrenheit[] = "UseFahrenheit";
@@ -241,6 +245,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
   struct nvtop_option_ini_data *ini_data = (struct nvtop_option_ini_data *)user;
   // General Options
   if (strcmp(section, general_section) == 0) {
+    if (strcmp(name, general_hide_device_headers) == 0) {
+      parse_boolean_value(value, &ini_data->options->hide_device_headers);
+    }
+    if (strcmp(name, general_hide_plots) == 0) {
+      parse_boolean_value(value, &ini_data->options->hide_plots);
+    }
     if (strcmp(name, general_value_use_color) == 0) {
       parse_boolean_value(value, &ini_data->options->use_color);
     }
@@ -505,6 +515,8 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", general_value_use_color, boolean_string(options->use_color));
   fprintf(config_file, "%s = %d\n", general_value_update_interval, options->update_interval);
   fprintf(config_file, "%s = %s\n", general_show_messages, boolean_string(options->show_startup_messages));
+  fprintf(config_file, "%s = %s\n", general_hide_device_headers, boolean_string(options->hide_device_headers));
+  fprintf(config_file, "%s = %s\n", general_hide_plots, boolean_string(options->hide_plots));
 
   // Header Options
   fprintf(config_file, "\n[%s]\n", header_section);

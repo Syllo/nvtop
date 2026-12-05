@@ -28,7 +28,10 @@ Print the version and exit.
 Provide a custom config file location to load and save the preferences.
 .TP
 .BR \-p ", " \-\-no\-plot
-Show only one bar plot corresponding to the maximum of all GPUs.
+Hide plots while preserving the selected metrics. Re-enable plots in F2, General, by disabling Hide plots.
+.TP
+.BR \-\-no\-headers
+Hide the device information headers. Re-enable them in F2, General, by disabling Hide device headers.
 .TP
 .BR \-P ", " \-\-no\-processes
 Do not display the process list.
@@ -77,7 +80,7 @@ Keep outputting the current GPU stats without ncurses in a loop.
 You can enter the setup utility by pressing \fBF2\fR to view and modify the following interface options:
 .TP
 .I General
-This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified.
+This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified. \fBHide device headers\fR and \fBHide plots\fR control panel visibility; hiding plots preserves the selected metrics. The layout changes upon leaving setup; \fBF12\fR saves the choices. Process list visibility is configured in the Processes section.
 .TP
 .I Devices
 This section deals with the devices display (top of the interface). You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host. The system RAM option is shown only when at least one monitored device shares its memory with the host.

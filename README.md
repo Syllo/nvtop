@@ -182,6 +182,14 @@ Use these keys to control the interface:
 | `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
 
+To hide panels, enable **Hide device headers** or **Hide plots** in
+**F2 → General**, or **Don't display the process list** in **F2 → Processes**.
+The layout updates when you leave setup; **F12** saves the settings. Hiding
+plots preserves your selected metrics so they return when you show plots again,
+with their history starting over.
+The command-line equivalents are `--no-headers`, `-p` / `--no-plot`, and
+`-P` / `--no-processes`.
+
 In setup, the **Devices** section chooses which GPU temperature is shown and
 plotted: the hotspot (the hottest point of the die, the default) or the edge
 sensor. A GPU that reports only one of them shows that one. The same section

@@ -335,6 +335,51 @@ TEST(InterfaceOptions, ProcessingUnitNames) {
   EXPECT_STREQ(processing_unit_name((enum gpu_processing_unit)gpu_processing_unit_count), "GPU");
 }
 
+TEST(InterfaceOptions, PanelVisibilityConfigPreservesMetrics) {
+  char config_path[] = "interface-visibility-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  struct gpu_info gpu = {};
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_FALSE(options.hide_device_headers);
+  EXPECT_FALSE(options.hide_plots);
+  EXPECT_FALSE(options.hide_processes_list);
+  options.process_fields_displayed = process_default_displayed_field();
+
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    options.hide_device_headers = mask & 1;
+    options.hide_plots = mask & 2;
+    options.hide_processes_list = mask & 4;
+    options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+    ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+    options.hide_device_headers = !options.hide_device_headers;
+    options.hide_plots = !options.hide_plots;
+    options.hide_processes_list = !options.hide_processes_list;
+    options.gpu_specific_opts[0].to_draw = 0;
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+    EXPECT_EQ(options.hide_device_headers, bool(mask & 1));
+    EXPECT_EQ(options.hide_plots, bool(mask & 2));
+    EXPECT_EQ(options.hide_processes_list, bool(mask & 4));
+    EXPECT_EQ(plot_remove_draw_info(plot_information_count, options.gpu_specific_opts[0].to_draw),
+              plot_default_draw_info());
+  }
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fprintf(config, "[GeneralOption]\nHideDeviceHeaders = invalid\nHidePlots = invalid\n");
+  fclose(config);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_TRUE(options.hide_device_headers);
+  EXPECT_TRUE(options.hide_plots);
+  free(options.gpu_specific_opts);
+  free(options.config_file_location);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   char config_path[] = "interface-options-XXXXXX";
   int fd = mkstemp(config_path);

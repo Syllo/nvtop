@@ -159,6 +159,7 @@ struct nvtop_interface {
   unsigned num_plots;
   unsigned extra_info_rows;            // Rows the current layout reserves for the extra GPU info bar
   unsigned char extra_info_option_sig; // Options the current extra info layout was built for
+  bool relayout_pending;               // Lay the windows out again on the next draw (set when setup closes)
   struct plot_window *plots;
   interface_ring_buffer saved_data_ring;
   struct setup_window setup_win;

@@ -341,30 +341,33 @@ alloc_error:
 }
 
 static void free_device_windows(struct device_window *dwin) {
-  delwin(dwin->name_win);
-  delwin(dwin->gpu_util_enc_dec);
-  delwin(dwin->mem_util_enc_dec);
-  delwin(dwin->gpu_util_no_enc_or_dec);
-  delwin(dwin->mem_util_no_enc_or_dec);
-  delwin(dwin->gpu_util_no_enc_and_dec);
-  delwin(dwin->mem_util_no_enc_and_dec);
-  delwin(dwin->encode_util);
-  delwin(dwin->decode_util);
-  delwin(dwin->encdec_util);
-  delwin(dwin->gpu_clock_info);
-  delwin(dwin->mem_clock_info);
-  delwin(dwin->power_info);
-  if (dwin->ecc_info != NULL)
-    delwin(dwin->ecc_info);
-  delwin(dwin->fan_speed);
-  delwin(dwin->pcie_info);
-  if (dwin->nvlink_info != NULL)
-    delwin(dwin->nvlink_info);
-  if (dwin->nvlink_errors != NULL)
-    delwin(dwin->nvlink_errors);
-  for (unsigned int i = 0; i < MAX_EXTRA_INFO_ITEMS; ++i) {
+  WINDOW **windows[] = {&dwin->name_win,
+                        &dwin->gpu_util_enc_dec,
+                        &dwin->mem_util_enc_dec,
+                        &dwin->gpu_util_no_enc_or_dec,
+                        &dwin->mem_util_no_enc_or_dec,
+                        &dwin->gpu_util_no_enc_and_dec,
+                        &dwin->mem_util_no_enc_and_dec,
+                        &dwin->encode_util,
+                        &dwin->decode_util,
+                        &dwin->encdec_util,
+                        &dwin->gpu_clock_info,
+                        &dwin->mem_clock_info,
+                        &dwin->power_info,
+                        &dwin->ecc_info,
+                        &dwin->fan_speed,
+                        &dwin->pcie_info,
+                        &dwin->nvlink_info,
+                        &dwin->nvlink_errors};
+  for (unsigned i = 0; i < ARRAY_SIZE(windows); ++i) {
+    if (*windows[i])
+      delwin(*windows[i]);
+    *windows[i] = NULL;
+  }
+  for (unsigned i = 0; i < MAX_EXTRA_INFO_ITEMS; ++i) {
     if (dwin->extra_info[i])
       delwin(dwin->extra_info[i]);
+    dwin->extra_info[i] = NULL;
   }
 }
 
@@ -502,18 +505,25 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
   // any_device_has_nvlink_active is set by the probe that runs before this function.
   nvtop_adjust_field_sizes_for_nvlink();
 
-  unsigned int device_rows = 3 + dwin->extra_info_rows;
-  compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols,
-                            dwin->options.gpu_specific_opts, dwin->options.process_fields_displayed, device_positions,
-                            &dwin->num_plots, plot_positions, map_device_to_plot, &process_position, &setup_position,
-                            dwin->options.hide_processes_list);
+  unsigned int device_rows = dwin->options.hide_device_headers ? 0 : 3 + dwin->extra_info_rows;
+  nvtop_interface_gpu_opts layout_gpu_opts[devices_count];
+  memcpy(layout_gpu_opts, dwin->options.gpu_specific_opts, sizeof(layout_gpu_opts));
+  if (dwin->options.hide_plots)
+    for (unsigned i = 0; i < devices_count; ++i)
+      layout_gpu_opts[i].to_draw = 0;
+  process_field_displayed process_fields =
+      dwin->options.hide_processes_list ? 0 : dwin->options.process_fields_displayed;
+  compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols, layout_gpu_opts,
+                            process_fields, device_positions, &dwin->num_plots, plot_positions, map_device_to_plot,
+                            &process_position, &setup_position, dwin->options.hide_processes_list);
 
   alloc_plot_window(devices_count, plot_positions, map_device_to_plot, dwin);
 
-  for (unsigned int i = 0; i < devices_count; ++i) {
-    alloc_device_window(device_positions[i].posY, device_positions[i].posX, device_positions[i].sizeX, &dwin->options,
-                        dwin->extra_info_rows, &dwin->devices_win[i]);
-  }
+  if (!dwin->options.hide_device_headers)
+    for (unsigned int i = 0; i < devices_count; ++i) {
+      alloc_device_window(device_positions[i].posY, device_positions[i].posX, device_positions[i].sizeX, &dwin->options,
+                          dwin->extra_info_rows, &dwin->devices_win[i]);
+    }
 
   alloc_process_with_option(dwin, process_position.posX, process_position.posY, process_position.sizeX,
                             process_position.sizeY);
@@ -968,11 +978,13 @@ static unsigned collect_extra_info(const struct gpu_info *device, const nvtop_in
 // no row at all, which is the usual case outside NVIDIA.
 static void update_extra_info_rows(struct list_head *devices, struct nvtop_interface *interface) {
   unsigned rows_needed = 0;
-  const unsigned char option_sig =
-      (interface->options.has_gpu_info_bar ? 1u : 0u) | (interface->options.has_all_info_bar ? 2u : 0u);
+  const unsigned char option_sig = (interface->options.has_gpu_info_bar ? 1u : 0u) |
+                                   (interface->options.has_all_info_bar ? 2u : 0u) |
+                                   (interface->options.hide_device_headers ? 4u : 0u);
   const bool options_changed = option_sig != interface->extra_info_option_sig;
 
-  if (interface->options.has_gpu_info_bar || interface->options.has_all_info_bar) {
+  if (!interface->options.hide_device_headers &&
+      (interface->options.has_gpu_info_bar || interface->options.has_all_info_bar)) {
     struct extra_info_item items[MAX_EXTRA_INFO_ITEMS];
     struct gpu_info *device;
     unsigned most_fields = 0;
@@ -992,7 +1004,7 @@ static void update_extra_info_rows(struct list_head *devices, struct nvtop_inter
       rows_needed = max(rows_needed, interface->extra_info_rows);
   }
 
-  if (rows_needed == interface->extra_info_rows && !options_changed)
+  if (rows_needed == interface->extra_info_rows && !options_changed && !interface->relayout_pending)
     return;
 
   // Laying the windows out again closes the setup window, so a change made from
@@ -1002,6 +1014,7 @@ static void update_extra_info_rows(struct list_head *devices, struct nvtop_inter
 
   interface->extra_info_rows = rows_needed;
   interface->extra_info_option_sig = option_sig;
+  interface->relayout_pending = false;
   erase();
   refresh();
   delete_all_windows(interface);
@@ -1043,6 +1056,11 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
 
   list_for_each_entry(device, devices, list) {
     struct device_window *dev = &interface->devices_win[dev_id];
+
+    if (!dev->name_win) {
+      dev_id++;
+      continue;
+    }
 
     wcolor_set(dev->name_win, cyan_color, NULL);
     mvwprintw(dev->name_win, 0, 0, "Device %-2u", dev_id);
@@ -2242,6 +2260,9 @@ static void draw_shortcuts(struct nvtop_interface *interface) {
 #define MEMORY_PLOT_SWITCH_SAMPLES 3
 
 void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface *interface) {
+  // Hidden charts draw no history, so do not collect any
+  if (interface->options.hide_plots)
+    return;
   struct gpu_info *device;
   unsigned dev_id = 0;
 
@@ -2522,6 +2543,10 @@ void update_window_size_to_terminal_size(struct nvtop_interface *inter) {
   erase();
   refresh();
   refresh();
+  // Setup changes need the current extra header rows before rebuilding. Let
+  // the next draw combine that pending layout with the new terminal size.
+  if (inter->relayout_pending)
+    return;
   delete_all_windows(inter);
   initialize_all_windows(inter);
 }
