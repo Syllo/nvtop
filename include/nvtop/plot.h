@@ -66,6 +66,10 @@ void nvtop_line_plot(WINDOW *win, size_t num_samples, const double *data, unsign
 // Whether the current build and locale can display Unicode braille patterns.
 bool nvtop_plot_supports_braille(void);
 
+// Draw elapsed-time labels on the bottom row, in cols cells starting at first_col.
+// Fractional seconds stay visible, and labels that would overlap are omitted.
+void nvtop_plot_draw_time_axis(WINDOW *win, unsigned first_col, unsigned cols, uint64_t duration_ms, bool newest_left);
+
 void draw_rectangle(WINDOW *win, unsigned startX, unsigned startY, unsigned sizeX, unsigned sizeY);
 
 #endif // __PLOT_H_

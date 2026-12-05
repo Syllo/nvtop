@@ -434,79 +434,8 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
     exit(EXIT_FAILURE);
   }
 
-  unsigned long long axis_ms = (unsigned long long)options->update_interval * axis_samples;
-  int total_seconds = (int)(axis_ms / 1000);
-  int quarter_seconds = (int)(axis_ms / 4 / 1000);
-  int half_seconds = (int)(axis_ms / 2 / 1000);
-  int three_quarter_seconds = (int)(axis_ms * 3 / 4 / 1000);
-
-  char elapsedSeconds[16];
-  char *err = "err";
-  char *zeroSec = "0s";
-  if (options->plot_left_to_right) {
-    char *toPrint = zeroSec;
-    mvwprintw(plot->win, position->sizeY - 1, 4, "%s", toPrint);
-
-    int retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", half_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 2 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", three_quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols * 3 / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", total_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols - strlen(toPrint), "%s", toPrint);
-  } else {
-    char *toPrint;
-    int retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", total_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", three_quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", half_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols / 2 - strlen(toPrint) / 2, "%s", toPrint);
-
-    retval = snprintf(elapsedSeconds, sizeof(elapsedSeconds), "%ds", quarter_seconds);
-    if (retval >= (int)sizeof(elapsedSeconds))
-      toPrint = err;
-    else
-      toPrint = elapsedSeconds;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols * 3 / 4 - strlen(toPrint) / 2, "%s", toPrint);
-
-    toPrint = zeroSec;
-    mvwprintw(plot->win, position->sizeY - 1, 4 + cols - strlen(toPrint), "%s", toPrint);
-  }
+  uint64_t axis_ms = (uint64_t)options->update_interval * axis_samples;
+  nvtop_plot_draw_time_axis(plot->win, 4, cols, axis_ms, options->plot_left_to_right);
   wnoutrefresh(plot->win);
 }
 

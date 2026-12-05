@@ -24,15 +24,69 @@
 #include "nvtop/terminal.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <ncurses.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tgmath.h>
 #include <wchar.h>
 
 static const short plot_line_colors[MAX_LINES_PER_PLOT] = {7, 8, 9, 10};
+
+static void format_elapsed_time(char *text, size_t size, uint64_t milliseconds) {
+  unsigned fraction = milliseconds % 1000;
+  if (!fraction) {
+    snprintf(text, size, "%" PRIu64 "s", milliseconds / 1000);
+    return;
+  }
+  unsigned precision = 3;
+  while (fraction % 10 == 0) {
+    fraction /= 10;
+    --precision;
+  }
+  snprintf(text, size, "%" PRIu64 ".%0*us", milliseconds / 1000, (int)precision, fraction);
+}
+
+void nvtop_plot_draw_time_axis(WINDOW *win, unsigned first_col, unsigned cols, uint64_t duration_ms, bool newest_left) {
+  if (!cols || first_col >= (unsigned)getmaxx(win))
+    return;
+  if (cols > (unsigned)getmaxx(win) - first_col)
+    cols = (unsigned)getmaxx(win) - first_col;
+  char labels[5][32];
+  int positions[5], lengths[5];
+  bool shown[5] = {false};
+  for (unsigned i = 0; i < 5; ++i) {
+    unsigned quarter = newest_left ? i : 4 - i;
+    // Split the product to avoid overflow for large durations.
+    uint64_t milliseconds = duration_ms / 4 * quarter + duration_ms % 4 * quarter / 4;
+    format_elapsed_time(labels[i], sizeof(labels[i]), milliseconds);
+    lengths[i] = (int)strlen(labels[i]);
+    positions[i] = i == 0 ? 0 : i == 4 ? (int)cols - lengths[i] : (int)(cols * i / 4) - lengths[i] / 2;
+  }
+  // Give the current-time endpoint priority, followed by the oldest endpoint
+  // and the midpoint. Quarter labels fill only the remaining space.
+  const unsigned order[] = {newest_left ? 0 : 4, newest_left ? 4 : 0, 2, 1, 3};
+  for (unsigned j = 0; j < 5; ++j) {
+    unsigned i = order[j];
+    if (positions[i] < 0 || positions[i] + lengths[i] > (int)cols)
+      continue;
+    bool fits = true;
+    for (unsigned k = 0; k < 5; ++k) {
+      if (shown[k] && (!strcmp(labels[i], labels[k]) ||
+                       (positions[i] <= positions[k] + lengths[k] && positions[k] <= positions[i] + lengths[i]))) {
+        fits = false;
+        break;
+      }
+    }
+    if (fits) {
+      mvwaddstr(win, getmaxy(win) - 1, (int)first_col + positions[i], labels[i]);
+      shown[i] = true;
+    }
+  }
+}
 
 // Plot values are percentages (callers already scale every series to 0..100).
 // Non-finite samples map to 0 and the rest is clamped, so both renderers place

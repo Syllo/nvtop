@@ -194,7 +194,10 @@ load is shown in cyan. The yellow and red levels can be moved or disabled, and
 the effective load overlay hidden, in the **Devices** section.
 
 Charts are drawn with Unicode braille dots by default, with each metric in its
-own color. For the original appearance, disable **Finer plot lines** or
+own color. The bottom axis shows elapsed time in seconds, including fractional
+seconds for short time ranges. Intermediate labels are omitted when they
+would overlap in a narrow plot. For the original appearance, disable
+**Finer plot lines** or
 **Graphical utilization bars** in setup, or use `--legacy-plot` and
 `--legacy-bars` on the command line. NVTOP switches to the legacy style
 automatically when the locale is not UTF-8, on the Linux console, or when it
