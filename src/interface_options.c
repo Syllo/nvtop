@@ -229,17 +229,20 @@ static const char *device_draw_vals[plot_information_count + 1] = {
     "powerDrawRate", "fanSpeed",   "gpuClockRate", "gpuMemClockRate", "effectiveLoadRate",
     "pcieRxRate",    "pcieTxRate", "hvxUtilRate",  "hmxUtilRate",     "none"};
 
+// Values other than "true" and "false" leave the option unchanged
+static void parse_boolean_value(const char *value, bool *option) {
+  if (strcmp(value, "true") == 0)
+    *option = true;
+  else if (strcmp(value, "false") == 0)
+    *option = false;
+}
+
 static int nvtop_option_ini_handler(void *user, const char *section, const char *name, const char *value) {
   struct nvtop_option_ini_data *ini_data = (struct nvtop_option_ini_data *)user;
   // General Options
   if (strcmp(section, general_section) == 0) {
     if (strcmp(name, general_value_use_color) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->use_color = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->use_color = false;
-      }
+      parse_boolean_value(value, &ini_data->options->use_color);
     }
     if (strcmp(name, general_value_update_interval) == 0) {
       int update_interval;
@@ -247,29 +250,16 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
         ini_data->options->update_interval = update_interval;
     }
     if (strcmp(name, general_show_messages) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->show_startup_messages = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->show_startup_messages = false;
-      }
+      parse_boolean_value(value, &ini_data->options->show_startup_messages);
     }
   }
   // Header Options
   if (strcmp(section, header_section) == 0) {
     if (strcmp(name, header_value_use_fahrenheit) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->temperature_in_fahrenheit = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->temperature_in_fahrenheit = false;
-      }
+      parse_boolean_value(value, &ini_data->options->temperature_in_fahrenheit);
     }
     if (strcmp(name, header_value_show_hotspot) == 0) {
-      if (strcmp(value, "true") == 0)
-        ini_data->options->show_hotspot_temperature = true;
-      if (strcmp(value, "false") == 0)
-        ini_data->options->show_hotspot_temperature = false;
+      parse_boolean_value(value, &ini_data->options->show_hotspot_temperature);
     }
     if (strcmp(name, header_value_encode_decode_timer) == 0) {
       double value_double;
@@ -277,20 +267,10 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
         ini_data->options->encode_decode_hiding_timer = value_double;
     }
     if (strcmp(name, header_value_gpu_info_bar) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->has_gpu_info_bar = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->has_gpu_info_bar = false;
-      }
+      parse_boolean_value(value, &ini_data->options->has_gpu_info_bar);
     }
     if (strcmp(name, header_value_all_info_bar) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->has_all_info_bar = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->has_all_info_bar = false;
-      }
+      parse_boolean_value(value, &ini_data->options->has_all_info_bar);
     }
     if (strcmp(name, header_value_meter_style) == 0) {
       for (unsigned i = 0; i < nvtop_meter_style_count; ++i) {
@@ -299,18 +279,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       }
     }
     if (strcmp(name, header_value_meter_effective_load) == 0) {
-      if (strcmp(value, "true") == 0)
-        ini_data->options->meter_effective_load = true;
-      if (strcmp(value, "false") == 0)
-        ini_data->options->meter_effective_load = false;
+      parse_boolean_value(value, &ini_data->options->meter_effective_load);
     }
     if (strcmp(name, header_value_meter_yellow) == 0 || strcmp(name, header_value_meter_red) == 0) {
       bool *enabled = strcmp(name, header_value_meter_yellow) == 0 ? &ini_data->options->meter_levels.yellow
                                                                    : &ini_data->options->meter_levels.red;
-      if (strcmp(value, "true") == 0)
-        *enabled = true;
-      if (strcmp(value, "false") == 0)
-        *enabled = false;
+      parse_boolean_value(value, enabled);
     }
     if (strcmp(name, header_value_meter_yellow_from) == 0 || strcmp(name, header_value_meter_red_from) == 0) {
       unsigned *from = strcmp(name, header_value_meter_yellow_from) == 0 ? &ini_data->options->meter_levels.yellow_from
@@ -324,12 +298,7 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
   // Chart Options
   if (strcmp(section, chart_section) == 0) {
     if (strcmp(name, chart_value_reverse) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->plot_left_to_right = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->plot_left_to_right = false;
-      }
+      parse_boolean_value(value, &ini_data->options->plot_left_to_right);
     }
     if (strcmp(name, chart_value_graph_style) == 0) {
       for (unsigned i = 0; i < nvtop_plot_style_count; ++i) {
@@ -349,28 +318,13 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
   // Process List Options
   if (strcmp(section, process_list_section) == 0) {
     if (strcmp(name, process_hide_nvtop_process_list) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->hide_processes_list = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->hide_processes_list = false;
-      }
+      parse_boolean_value(value, &ini_data->options->hide_processes_list);
     }
     if (strcmp(name, process_hide_nvtop_process) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->filter_nvtop_pid = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->filter_nvtop_pid = false;
-      }
+      parse_boolean_value(value, &ini_data->options->filter_nvtop_pid);
     }
     if (strcmp(name, process_value_dynamic_memory_units) == 0) {
-      if (strcmp(value, "true") == 0) {
-        ini_data->options->dynamic_memory_units = true;
-      }
-      if (strcmp(value, "false") == 0) {
-        ini_data->options->dynamic_memory_units = false;
-      }
+      parse_boolean_value(value, &ini_data->options->dynamic_memory_units);
     }
     if (strcmp(name, process_value_sortby) == 0) {
       for (enum process_field i = process_pid; i < process_field_count; ++i) {
@@ -427,10 +381,7 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
           ini_data->options->gpu_specific_opts[ini_data->selectedGpu].doNotMonitor = true;
       }
       if (strcmp(name, device_show_system_memory) == 0) {
-        if (strcmp(value, "true") == 0)
-          ini_data->options->gpu_specific_opts[ini_data->selectedGpu].show_system_memory = true;
-        if (strcmp(value, "false") == 0)
-          ini_data->options->gpu_specific_opts[ini_data->selectedGpu].show_system_memory = false;
+        parse_boolean_value(value, &ini_data->options->gpu_specific_opts[ini_data->selectedGpu].show_system_memory);
       }
     }
   }

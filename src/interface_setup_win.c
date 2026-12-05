@@ -268,6 +268,14 @@ static void draw_setup_window_setup(struct nvtop_interface *interface) {
   wnoutrefresh(interface->setup_win.setup);
 }
 
+static void draw_setup_general_checkbox(struct nvtop_interface *interface, enum setup_general_options option,
+                                        bool checked) {
+  mvwprintw(interface->setup_win.single, option + 1, 0, "[%c] %s", option_state_char(checked ? option_on : option_off),
+            setup_general_option_description[option]);
+  if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+    mvwchgat(interface->setup_win.single, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+}
+
 static void draw_setup_window_general(struct nvtop_interface *interface) {
   if (interface->setup_win.indentation_level > 1)
     interface->setup_win.indentation_level = 1;
@@ -285,21 +293,9 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   getyx(interface->setup_win.single, tmp, cur_col);
   mvwchgat(interface->setup_win.single, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
 
-  enum option_state option_state = !interface->options.use_color;
-  mvwprintw(interface->setup_win.single, setup_general_color + 1, 0, "[%c] %s", option_state_char(option_state),
-            setup_general_option_description[setup_general_color]);
-  if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == setup_general_color) {
-    mvwchgat(interface->setup_win.single, setup_general_color + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
-  }
-  option_state = interface->options.show_startup_messages;
-  mvwprintw(interface->setup_win.single, setup_general_show_startup_support_messages + 1, 0, "[%c] %s",
-            option_state_char(option_state),
-            setup_general_option_description[setup_general_show_startup_support_messages]);
-  if (interface->setup_win.indentation_level == 1 &&
-      interface->setup_win.options_selected[0] == setup_general_show_startup_support_messages) {
-    mvwchgat(interface->setup_win.single, setup_general_show_startup_support_messages + 1, 0, 3, A_STANDOUT, cyan_color,
-             NULL);
-  }
+  draw_setup_general_checkbox(interface, setup_general_color, !interface->options.use_color);
+  draw_setup_general_checkbox(interface, setup_general_show_startup_support_messages,
+                              interface->options.show_startup_messages);
 
   int update_deciseconds = (interface->options.update_interval / 100) % 10;
   int update_seconds = interface->options.update_interval / 1000;
