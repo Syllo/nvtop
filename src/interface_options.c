@@ -133,9 +133,16 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->show_startup_messages = true;
   options->filter_nvtop_pid = true;
   options->hide_processes_list = false;
+  options->show_graphical_processes = true;
+  options->show_compute_processes = true;
+  options->filter_user_name[0] = '\0';
+  options->hide_user_names[0] = '\0';
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
+  options->hide_device_header = false;
+  options->plot_legend_values = false;
+  options->compact_plots = false;
   options->gpu_plot_color_idx[0] = 1;  // Cyan
   options->gpu_plot_color_idx[1] = 3;  // Yellow
   options->gpu_plot_color_idx[2] = 2;  // Green
@@ -195,10 +202,13 @@ static const char header_value_meter_yellow[] = "MeterYellow";
 static const char header_value_meter_yellow_from[] = "MeterYellowFrom";
 static const char header_value_meter_red[] = "MeterRed";
 static const char header_value_meter_red_from[] = "MeterRedFrom";
+static const char header_value_hide_header[] = "HideHeader";
 
 static const char chart_section[] = "ChartOption";
 static const char chart_value_reverse[] = "ReverseChart";
 static const char chart_value_graph_style[] = "GraphStyle";
+static const char chart_value_legend_values[] = "LegendValues";
+static const char chart_value_compact[] = "Compact";
 static const char *chart_graph_style_names[nvtop_plot_style_count] = {"fine", "legacy"};
 static const char *chart_value_gpu_plot_color[MAX_LINES_PER_PLOT] = {
     "GpuPlotColor0", "GpuPlotColor1", "GpuPlotColor2", "GpuPlotColor3"};
@@ -211,6 +221,10 @@ static const char process_list_section[] = "ProcessListOption";
 static const char process_hide_nvtop_process_list[] = "HideNvtopProcessList";
 static const char process_hide_nvtop_process[] = "HideNvtopProcess";
 static const char process_value_dynamic_memory_units[] = "DynamicMemoryUnits";
+static const char process_show_graphical[] = "ShowGraphicalProcesses";
+static const char process_show_compute[] = "ShowComputeProcesses";
+static const char process_filter_user[] = "FilterUser";
+static const char process_hide_users[] = "HideUsers";
 static const char process_value_sortby[] = "SortBy";
 static const char process_value_display_field[] = "DisplayField";
 static const char *process_sortby_vals[process_field_count + 1] = {
@@ -320,6 +334,8 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       if (sscanf(value, "%u%c", &percentage, &extra) == 1 && percentage <= 100)
         *from = percentage;
     }
+    if (strcmp(name, header_value_hide_header) == 0)
+      ini_data->options->hide_device_header = strcmp(value, "true") == 0;
   }
   // Chart Options
   if (strcmp(section, chart_section) == 0) {
@@ -337,6 +353,10 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
           ini_data->options->plot_style = (enum nvtop_plot_style)i;
       }
     }
+    if (strcmp(name, chart_value_legend_values) == 0)
+      ini_data->options->plot_legend_values = strcmp(value, "true") == 0;
+    if (strcmp(name, chart_value_compact) == 0)
+      ini_data->options->compact_plots = strcmp(value, "true") == 0;
     for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s) {
       if (strcmp(name, chart_value_gpu_plot_color[s]) == 0) {
         for (unsigned i = 0; i < plot_color_names_count; ++i) {
@@ -371,6 +391,28 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       if (strcmp(value, "false") == 0) {
         ini_data->options->dynamic_memory_units = false;
       }
+    }
+    if (strcmp(name, process_show_graphical) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_graphical_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_graphical_processes = false;
+      }
+    }
+    if (strcmp(name, process_show_compute) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_compute_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_compute_processes = false;
+      }
+    }
+    if (strcmp(name, process_filter_user) == 0) {
+      snprintf(ini_data->options->filter_user_name, sizeof(ini_data->options->filter_user_name), "%s", value);
+    }
+    if (strcmp(name, process_hide_users) == 0) {
+      snprintf(ini_data->options->hide_user_names, sizeof(ini_data->options->hide_user_names), "%s", value);
     }
     if (strcmp(name, process_value_sortby) == 0) {
       for (enum process_field i = process_pid; i < process_field_count; ++i) {
@@ -568,11 +610,14 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %u\n", header_value_meter_yellow_from, options->meter_levels.yellow_from);
   fprintf(config_file, "%s = %s\n", header_value_meter_red, boolean_string(options->meter_levels.red));
   fprintf(config_file, "%s = %u\n", header_value_meter_red_from, options->meter_levels.red_from);
+  fprintf(config_file, "%s = %s\n", header_value_hide_header, boolean_string(options->hide_device_header));
 
   // Chart Options
   fprintf(config_file, "\n[%s]\n", chart_section);
   fprintf(config_file, "%s = %s\n", chart_value_reverse, boolean_string(options->plot_left_to_right));
   fprintf(config_file, "%s = %s\n", chart_value_graph_style, chart_graph_style_names[options->plot_style]);
+  fprintf(config_file, "%s = %s\n", chart_value_legend_values, boolean_string(options->plot_legend_values));
+  fprintf(config_file, "%s = %s\n", chart_value_compact, boolean_string(options->compact_plots));
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s)
     fprintf(config_file, "%s = %s\n", chart_value_gpu_plot_color[s],
             plot_color_names[options->gpu_plot_color_idx[s]]);
@@ -582,6 +627,10 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process_list, boolean_string(options->hide_processes_list));
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
+  fprintf(config_file, "%s = %s\n", process_show_graphical, boolean_string(options->show_graphical_processes));
+  fprintf(config_file, "%s = %s\n", process_show_compute, boolean_string(options->show_compute_processes));
+  fprintf(config_file, "%s = %s\n", process_filter_user, options->filter_user_name);
+  fprintf(config_file, "%s = %s\n", process_hide_users, options->hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
           options->sort_descending_order ? process_sort_descending : process_sort_ascending);
   fprintf(config_file, "%s = %s\n", process_value_sortby, process_sortby_vals[options->sort_processes_by]);

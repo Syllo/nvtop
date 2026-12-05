@@ -71,6 +71,15 @@ Output the current GPU stats without ncurses, then exit (useful for scripting).
 .TP
 .BR \-l ", " \-\-loop
 Keep outputting the current GPU stats without ncurses in a loop.
+.TP
+.BR \-t ", " \-\-type =\fItype\fR
+Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default).
+.TP
+.BR \-\-user =\fIusername\fR
+Show only the processes belonging to \fIusername\fR.
+.TP
+.BR \-U ", " \-\-hide\-user =\fIuser1,user2\fR
+Hide the processes belonging to any user of the comma separated list.
 
 .SH INTERACTIVE SETUP WINDOW
 .TP
@@ -80,13 +89,13 @@ You can enter the setup utility by pressing \fBF2\fR to view and modify the foll
 This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified.
 .TP
 .I Devices
-This section deals with the devices display (top of the interface). You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host. The system RAM option is shown only when at least one monitored device shares its memory with the host.
+This section deals with the devices display (top of the interface). You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host, and \fBhide the device header\fR to keep only the charts. The system RAM option is shown only when at least one monitored device shares its memory with the host.
 .TP
 .I Chart
-This section deals with the line plots (middle of the interface). You can \fBreverse the plot direction\fR, \fBchoose between finer plot lines (Unicode braille dots) and the legacy line style\fR and \fBselect which metric is being shown in the plots\fR. The entry of a device sharing its memory with the host also offers to \fBshow the system RAM instead of the device memory\fR for that device. The available metrics are GPU utilization, GPU memory utilization, encoder rate, decoder rate, temperature, power draw rate, fan speed, GPU clock rate, GPU memory clock rate, effective load rate and PCIe RX / TX load. The PCIe RX and TX load are the receive and transmit throughput expressed as a percentage of the maximum link bandwidth (link generation times link width).
+This section deals with the line plots (middle of the interface). You can \fBreverse the plot direction\fR, \fBchoose between finer plot lines (Unicode braille dots) and the legacy line style\fR, \fBshow the latest value in the plot legends\fR, \fBuse compact charts\fR (the plots of a row share the tick labels of the first one, have no top border and their legends drop the GPU name) and \fBselect which metric is being shown in the plots\fR. The entry of a device sharing its memory with the host also offers to \fBshow the system RAM instead of the device memory\fR for that device. The available metrics are GPU utilization, GPU memory utilization, encoder rate, decoder rate, temperature, power draw rate, fan speed, GPU clock rate, GPU memory clock rate, effective load rate and PCIe RX / TX load. The PCIe RX and TX load are the receive and transmit throughput expressed as a percentage of the maximum link bandwidth (link generation times link width).
 .TP
 .I Processes
-This section deals with the process list (bottom of the interface). You can \fBscale the process memory units automatically\fR, \fBselect the sort order\fR, \fBselect the metric by which to sort the processes by\fR and \fBselect which metric is displayed\fR.
+This section deals with the process list (bottom of the interface). You can \fBscale the process memory units automatically\fR, \fBselect the sort order\fR, \fBselect the metric by which to sort the processes by\fR, \fBfilter the graphics or compute processes out\fR and \fBselect which metric is displayed\fR.
 
 For drivers whose process list comes from DRM fdinfo, a DRM client shared by several processes (for example an fd inherited through \fBfork\fR) is counted once for its GPU utilization, encoder/decoder rates and memory. These values are attributed to the first process found holding the client; the other holders are listed without GPU metrics for that client. A holder that later opens its own DRM client gets separate metrics for it.
 
@@ -118,6 +127,9 @@ See the \fBCONFIGURATION FILE\fR section.
 .TP
 .BR F9
 "Kill" process: Select a signal to send to the highlighted process.
+.TP
+.BR F4 ", " /
+Filter: Type a query to show only the processes whose command or user name contains it. The process list is filtered as you type. \fBEnter\fR keeps the filter and gives the keyboard back to the process list, \fBEsc\fR clears it.
 .TP
 .BR F6
 Sort: Select the field for sorting. The current sort field is highlighted inside the header bar.

@@ -61,6 +61,7 @@ enum setup_header_options {
   setup_header_enc_dec_timer,
   setup_header_gpu_info_bar,
   setup_header_all_info_bar,
+  setup_header_hide_header,
   setup_header_meter_style,
   setup_header_meter_effective_load,
   setup_header_meter_yellow,
@@ -77,6 +78,7 @@ static const char *setup_header_option_descriptions[setup_header_options_count] 
     "Keep displaying Encoder/Decoder rate (after reaching an idle state)",
     "Display dynamic GPU info (clock domains, NVLink errors)",
     "Display static GPU info and secondary clock domains",
+    "Hide the device header, keep only the charts",
     "Graphical utilization bars (falls back on low-color terminals)",
     "Utilization bars: effective load overlay",
     "Utilization bars: yellow from",
@@ -87,6 +89,8 @@ static const char *setup_header_option_descriptions[setup_header_options_count] 
 enum setup_chart_options {
   setup_chart_reverse,
   setup_chart_graph_style,
+  setup_chart_legend_values,
+  setup_chart_compact,
   // One color row per plot line position, shown even when unused by the
   // current layout so every line color can be configured.
   setup_chart_color_start,
@@ -96,6 +100,8 @@ enum setup_chart_options {
 
 static const char *setup_chart_reverse_description = "Reverse plot direction";
 static const char *setup_chart_graph_style_description = "Finer plot lines (falls back without Unicode)";
+static const char *setup_chart_legend_values_description = "Show the latest value in the legend";
+static const char *setup_chart_compact_description = "Compact charts (shared ticks, no top border, no GPU name)";
 static const char *setup_chart_all_gpu_description  = "Displayed all GPUs";
 static const char *setup_chart_gpu_description      = "Displayed GPU";
 static const char *setup_chart_system_memory_description = "Show system RAM instead of device memory";
@@ -121,6 +127,8 @@ enum setup_proc_list_options {
   setup_proc_list_hide_process_list,
   setup_proc_list_hide_nvtop_process,
   setup_proc_list_dynamic_memory_units,
+  setup_proc_list_show_graphical,
+  setup_proc_list_show_compute,
   setup_proc_list_sort_ascending,
   setup_proc_list_sort_by,
   setup_proc_list_display,
@@ -131,6 +139,8 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Don't display the process list",
     "Hide nvtop in the process list",
     "Dynamic memory units",
+    "Show graphical processes",
+    "Show compute processes",
     "Sort Ascending",
     "Sort by",
     "Field Displayed"};
@@ -408,6 +418,15 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     mvwchgat(options_win, setup_header_all_info_bar + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
+  // Whole device header
+  option_state = interface->options.hide_device_header;
+  mvwprintw(options_win, setup_header_hide_header + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_header_option_descriptions[setup_header_hide_header]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_header_hide_header) {
+    mvwchgat(options_win, setup_header_hide_header + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
   // Graphical utilization bars
   if (interface->options.meter_style == nvtop_meter_style_graphical)
     option_state = interface_supports_graphical_meters(interface) ? option_on : option_partially_active;
@@ -522,6 +541,24 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_graph_style) {
     mvwchgat(option_list_win, setup_chart_graph_style + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
+  // Latest value in the legend
+  option_state = interface->options.plot_legend_values;
+  mvwprintw(option_list_win, setup_chart_legend_values + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_chart_legend_values_description);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+    mvwchgat(option_list_win, setup_chart_legend_values + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
+  // Compact charts
+  option_state = interface->options.compact_plots;
+  mvwprintw(option_list_win, setup_chart_compact + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_chart_compact_description);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_chart_compact) {
+    mvwchgat(option_list_win, setup_chart_compact + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Colors apply to line positions within each plot. Different GPUs and
@@ -707,6 +744,20 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
     mvwchgat(option_list_win, setup_proc_list_dynamic_memory_units + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
+  option_state = interface->options.show_graphical_processes;
+  mvwprintw(option_list_win, setup_proc_list_show_graphical + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_proc_list_option_description[setup_proc_list_show_graphical]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
+    mvwchgat(option_list_win, setup_proc_list_show_graphical + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+  option_state = interface->options.show_compute_processes;
+  mvwprintw(option_list_win, setup_proc_list_show_compute + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_proc_list_option_description[setup_proc_list_show_compute]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_show_compute) {
+    mvwchgat(option_list_win, setup_proc_list_show_compute + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
   option_state = !interface->options.sort_descending_order;
   mvwprintw(option_list_win, setup_proc_list_sort_ascending + 1, 0, "[%c] %s", option_state_char(option_state),
             setup_proc_list_option_description[setup_proc_list_sort_ascending]);
@@ -846,16 +897,13 @@ void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
 
   wmove(window, 0, 0);
   for (size_t i = 0; i < ARRAY_SIZE(setup_window_shortcuts); ++i) {
-    wprintw(window, "%s", setup_window_shortcuts[i]);
-    wattr_set(window, A_STANDOUT, cyan_color, NULL);
+    wprintw(window, "%s: ", setup_window_shortcuts[i]);
+    wattr_set(window, A_NORMAL, cyan_color, NULL);
     wprintw(window, "%s ", setup_window_shortcut_description[i]);
     wstandend(window);
   }
   wclrtoeol(window);
-  unsigned int cur_col, tmp;
-  (void)tmp;
-  getyx(window, tmp, cur_col);
-  mvwchgat(window, 0, cur_col, -1, A_STANDOUT, cyan_color, NULL);
+  draw_shortcut_bar_hostname(window);
   wnoutrefresh(window);
 }
 
@@ -1038,6 +1086,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_all_info_bar) {
             interface->options.has_all_info_bar = !interface->options.has_all_info_bar;
           }
+          if (interface->setup_win.options_selected[0] == setup_header_hide_header) {
+            interface->options.hide_device_header = !interface->options.hide_device_header;
+          }
           if (interface->setup_win.options_selected[0] == setup_header_meter_style) {
             interface->options.meter_style = interface->options.meter_style == nvtop_meter_style_graphical
                                                  ? nvtop_meter_style_legacy
@@ -1075,6 +1126,12 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.plot_style = interface->options.plot_style == nvtop_plot_style_braille
                                                 ? nvtop_plot_style_line
                                                 : nvtop_plot_style_braille;
+          }
+          if (interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+            interface->options.plot_legend_values = !interface->options.plot_legend_values;
+          }
+          if (interface->setup_win.options_selected[0] == setup_chart_compact) {
+            interface->options.compact_plots = !interface->options.compact_plots;
           }
           // Color rows
           unsigned sel = interface->setup_win.options_selected[0];
@@ -1138,6 +1195,10 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.hide_processes_list = !interface->options.hide_processes_list;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
             interface->options.dynamic_memory_units = !interface->options.dynamic_memory_units;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
+            interface->options.show_graphical_processes = !interface->options.show_graphical_processes;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_compute) {
+            interface->options.show_compute_processes = !interface->options.show_compute_processes;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by) {
             handle_setup_win_keypress(KEY_RIGHT, interface);
           }

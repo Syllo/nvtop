@@ -54,9 +54,16 @@ typedef struct nvtop_interface_option_struct {
                                                     // process list are displayed
   bool show_startup_messages;                       // True to show the startup messages
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
+  bool show_graphical_processes;                    // Show the processes doing graphics work
+  bool show_compute_processes;                      // Show the processes doing compute work
+  char filter_user_name[64];                        // Show only this user processes, empty string for all users
+  char hide_user_names[256];                        // Comma separated users whose processes are hidden
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface
   bool has_gpu_info_bar;                            // Show the dynamic GPU parameters (clock domains, NVLink errors)
   bool has_all_info_bar;                            // Show the static specs and the secondary clock domains
+  bool hide_device_header;                          // Hide the device header above the charts
+  bool plot_legend_values;                          // Append the latest value to each plot legend
+  bool compact_plots;                               // Shared tick labels, no top border, no unit name in the legends
   bool hide_processes_list;                         // Hide processes list
   bool dynamic_memory_units;                        // Scale process memory units automatically
   unsigned char gpu_plot_color_idx[MAX_LINES_PER_PLOT]; // index into plot_color_names[] per plot slot
