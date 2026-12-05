@@ -151,6 +151,11 @@ struct setup_window {
 // Keep gpu information every 1 second for 10 minutes
 struct nvtop_interface {
   nvtop_interface_option options;
+  // The options the windows were last laid out with: setup edits the options
+  // directly, and they reach the layout once it closes. Its per-device options
+  // are a copy, applied_gpu_opts, for every device.
+  nvtop_interface_option applied_options;
+  nvtop_interface_gpu_opts *applied_gpu_opts;
   unsigned total_dev_count;
   unsigned monitored_dev_count;
   struct device_window *devices_win;

@@ -505,6 +505,11 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
   // any_device_has_nvlink_active is set by the probe that runs before this function.
   nvtop_adjust_field_sizes_for_nvlink();
 
+  dwin->applied_options = dwin->options;
+  memcpy(dwin->applied_gpu_opts, dwin->options.gpu_specific_opts,
+         dwin->total_dev_count * sizeof(*dwin->applied_gpu_opts));
+  dwin->applied_options.gpu_specific_opts = dwin->applied_gpu_opts;
+
   unsigned int device_rows = dwin->options.hide_device_headers ? 0 : 3 + dwin->extra_info_rows;
   nvtop_interface_gpu_opts layout_gpu_opts[devices_count];
   memcpy(layout_gpu_opts, dwin->options.gpu_specific_opts, sizeof(layout_gpu_opts));
@@ -621,6 +626,7 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devic
   struct nvtop_interface *interface = calloc(1, sizeof(*interface));
   interface->options = options;
   interface->devices_win = calloc(devices_count, sizeof(*interface->devices_win));
+  interface->applied_gpu_opts = calloc(total_devices, sizeof(*interface->applied_gpu_opts));
   interface->total_dev_count = total_devices;
   interface->monitored_dev_count = devices_count;
   compute_sriov_roots(interface);
@@ -675,6 +681,7 @@ void clean_ncurses(struct nvtop_interface *interface) {
   free(interface->options.gpu_specific_opts);
   free(interface->options.config_file_location);
   free(interface->devices_win);
+  free(interface->applied_gpu_opts);
   free(interface->sriov_root);
   interface_free_ring_buffer(&interface->saved_data_ring);
   free(interface);

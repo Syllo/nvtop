@@ -42,6 +42,34 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    set(layout_preview_test_args $<TARGET_FILE:nvtop-layout-preview>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # Exercise the real interface with the preview's hardware-free sources.
+      get_target_property(interface_runtime_sources nvtop-layout-preview SOURCES)
+      list(REMOVE_ITEM interface_runtime_sources layout_preview.c)
+      list(TRANSFORM interface_runtime_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
+      add_executable(interfaceRuntimeTests interfaceRuntimeTests.c ${interface_runtime_sources})
+      target_include_directories(interfaceRuntimeTests PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+      target_compile_definitions(interfaceRuntimeTests PRIVATE _GNU_SOURCE)
+      if(HAS_REALLOCARRAY)
+        target_compile_definitions(interfaceRuntimeTests PRIVATE HAS_REALLOCARRAY)
+      endif()
+      set_property(TARGET interfaceRuntimeTests PROPERTY C_STANDARD 11)
+      target_link_libraries(interfaceRuntimeTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+      target_link_options(interfaceRuntimeTests PRIVATE "-Wl,--wrap=newwin")
+      add_sanitizers(interfaceRuntimeTests)
+      list(APPEND layout_preview_test_args --interface-tests $<TARGET_FILE:interfaceRuntimeTests>)
+    endif()
+    add_test(NAME LayoutPreview
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/layoutPreviewTests.py
+              ${layout_preview_test_args})
+  endif()
+endif()
+
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -318,4 +346,8 @@ if (BUILD_TESTING)
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
     USES_TERMINAL)
   add_dependencies(check ${test_targets})
+  # The layout preview tests run the preview, which is built in src/
+  if (TARGET nvtop-layout-preview)
+    add_dependencies(check nvtop-layout-preview)
+  endif()
 endif()

@@ -7,6 +7,8 @@ cmake_minimum_required(VERSION 3.18)
 project(nvtop VERSION 3.4.0
   LANGUAGES C CXX)
 
+option(NVTOP_BUILD_LAYOUT_PREVIEW "Build the interactive layout preview with simulated GPUs" OFF)
+
 set(default_build_type "Release")
 # Default build type
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
