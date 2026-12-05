@@ -133,6 +133,35 @@ if (BUILD_TESTING AND NVIDIA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Nvidia.${test_case} COMMAND nvidiaTests ${test_case})
   endforeach()
 endif()
+# The Kunlunxin backend tests use injected XPUML entry points and need
+# neither GTest nor a Kunlunxin driver/SDK, so they can also run on
+# CPU-only CI hosts.
+if (BUILD_TESTING AND KUNLUNXIN_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(kunlunxinTests
+    kunlunxinTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(kunlunxinTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(kunlunxinTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(kunlunxinTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET kunlunxinTests PROPERTY C_STANDARD 11)
+  target_link_libraries(kunlunxinTests PRIVATE m ${CMAKE_DL_LIBS})
+  add_sanitizers(kunlunxinTests)
+  foreach (test_case static_info name_fallback dynamic_metrics zero_clock_invalid
+                    optional_metric_failure out_of_range_filtered
+                    process_version_probe process_v1_fallback process_empty_query
+                    process_query_fallback process_absent_symbols
+                    pci_failure_skips_device handle_partial_failure
+                    zero_memory_invalid)
+    add_test(NAME Kunlunxin.${test_case} COMMAND kunlunxinTests ${test_case})
+  endforeach()
+endif()
+
 if (BUILD_TESTING AND GTest_FOUND)
 
   option(THOROUGH_TESTING "Enable extensive testing (takes hours, e.g., use once per release)" OFF)
