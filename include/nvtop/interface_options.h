@@ -53,6 +53,7 @@ typedef struct nvtop_interface_option_struct {
   process_field_displayed process_fields_displayed; // Which columns of the
                                                     // process list are displayed
   bool show_startup_messages;                       // True to show the startup messages
+  bool group_headers_with_plots;                    // Place each device header above its chart
   bool hide_device_headers;                         // Hide the device information panels
   bool hide_plots;                                  // Hide charts while keeping the selected metrics
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list

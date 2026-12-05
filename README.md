@@ -182,6 +182,15 @@ Use these keys to control the interface:
 | `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
 
+Each device header sits above its chart by default. Header and chart groups
+stack vertically, or share a row when the terminal is too short. To restore
+the layout with all headers above all charts, open **F2 → General** and disable
+**Group device headers with their plots**. The layout changes when you leave
+setup; **F12** saves the choice for future runs. When the terminal is too
+narrow for one header per chart, the headers of neighbouring charts stack in a
+column above them, in GPU order. Charts are merged only when they cannot fit
+otherwise, and very small terminals keep all headers above the charts.
+
 To hide panels, enable **Hide device headers** or **Hide plots** in
 **F2 → General**, or **Don't display the process list** in **F2 → Processes**.
 The layout updates when you leave setup; **F12** saves the settings. Hiding

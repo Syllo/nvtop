@@ -513,9 +513,15 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
       layout_gpu_opts[i].to_draw = 0;
   process_field_displayed process_fields =
       dwin->options.hide_processes_list ? 0 : dwin->options.process_fields_displayed;
-  compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols, layout_gpu_opts,
-                            process_fields, device_positions, &dwin->num_plots, plot_positions, map_device_to_plot,
-                            &process_position, &setup_position, dwin->options.hide_processes_list);
+  if (dwin->options.group_headers_with_plots)
+    compute_sizes_from_layout_grouped(devices_count, device_rows, device_length(), rows - 1, cols, layout_gpu_opts,
+                                      process_fields, device_positions, &dwin->num_plots, plot_positions,
+                                      map_device_to_plot, &process_position, &setup_position,
+                                      dwin->options.hide_processes_list);
+  else
+    compute_sizes_from_layout(devices_count, device_rows, device_length(), rows - 1, cols, layout_gpu_opts,
+                              process_fields, device_positions, &dwin->num_plots, plot_positions, map_device_to_plot,
+                              &process_position, &setup_position, dwin->options.hide_processes_list);
 
   alloc_plot_window(devices_count, plot_positions, map_device_to_plot, dwin);
 
@@ -1058,6 +1064,21 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     struct device_window *dev = &interface->devices_win[dev_id];
 
     if (!dev->name_win) {
+      dev_id++;
+      continue;
+    }
+
+    // Headers can sit below earlier devices' charts. While setup is open,
+    // only refresh the headers above the menu's overlay.
+    if (interface->setup_win.visible && getbegy(dev->name_win) >= getbegy(interface->setup_win.clean_space)) {
+      // Still record the encoder and decoder activity, which decides whether
+      // their meters show once setup closes.
+      nvtop_time tnow;
+      nvtop_get_current_time(&tnow);
+      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate) && device->dynamic_info.encoder_rate > 0)
+        dev->last_encode_seen = tnow;
+      if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate) && device->dynamic_info.decoder_rate > 0)
+        dev->last_decode_seen = tnow;
       dev_id++;
       continue;
     }

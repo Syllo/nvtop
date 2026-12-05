@@ -47,14 +47,19 @@ enum setup_general_options {
   setup_general_color,
   setup_general_show_startup_support_messages,
   setup_general_update_interval,
+  setup_general_group_headers_with_plots,
   setup_general_hide_device_headers,
   setup_general_hide_plots,
   setup_general_options_count
 };
 
 static const char *setup_general_option_description[setup_general_options_count] = {
-    "Disable color (requires save and restart)", "Show support messages on startup", "Update interval (seconds)",
-    "Hide device headers", "Hide plots"};
+    "Disable color (requires save and restart)",
+    "Show support messages on startup",
+    "Update interval (seconds)",
+    "Group device headers with their plots",
+    "Hide device headers",
+    "Hide plots"};
 
 // Header Options
 
@@ -308,6 +313,8 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_general_update_interval) {
     mvwchgat(interface->setup_win.single, setup_general_update_interval + 1, 0, 6, A_STANDOUT, cyan_color, NULL);
   }
+  draw_setup_general_checkbox(interface, setup_general_group_headers_with_plots,
+                              interface->options.group_headers_with_plots);
   draw_setup_general_checkbox(interface, setup_general_hide_device_headers, interface->options.hide_device_headers);
   draw_setup_general_checkbox(interface, setup_general_hide_plots, interface->options.hide_plots);
 
@@ -1017,6 +1024,8 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
         }
         if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
         }
+        if (interface->setup_win.options_selected[0] == setup_general_group_headers_with_plots)
+          interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
         if (interface->setup_win.options_selected[0] == setup_general_hide_device_headers)
           interface->options.hide_device_headers = !interface->options.hide_device_headers;
         if (interface->setup_win.options_selected[0] == setup_general_hide_plots) {
