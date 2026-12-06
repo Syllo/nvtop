@@ -94,8 +94,17 @@ void get_command_from_pid(pid_t pid, char **buffer) {
   }
   fclose(pid_file);
 
-  for (size_t i = 0; total_read && i < total_read - 1; ++i) {
-    if ((*buffer)[i] == '\0')
+  // The last argument ends with a NUL character, unless the process overwrote
+  // its arguments (e.g., setproctitle): end the string after what was read.
+  if (total_read && (*buffer)[total_read - 1] == '\0')
+    total_read--;
+  (*buffer)[total_read] = '\0';
+  // Show the NUL characters separating the arguments as spaces, and the control
+  // characters too, which ncurses interprets when printing (new lines, tabs...).
+  // The bytes of multibyte UTF-8 characters are all above 0x7F.
+  for (size_t i = 0; i < total_read; ++i) {
+    unsigned char c = (unsigned char)(*buffer)[i];
+    if (c < 0x20 || c == 0x7F)
       (*buffer)[i] = ' ';
   }
 }

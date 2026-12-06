@@ -130,7 +130,10 @@ void get_command_from_pid(pid_t pid, char **buffer) {
   i = argv0;
   for (unsigned int arg = 0; arg < argc && i < argmax; ++arg) {
     while (i < argmax && procargs[i] != 0) {
-      *args++ = procargs[i++];
+      // Show the control characters as spaces, as ncurses interprets them when
+      // printing (new lines, tabs...).
+      const unsigned char c = (unsigned char)procargs[i++];
+      *args++ = (c < 0x20 || c == 0x7F) ? ' ' : (char)c;
     }
     *args++ = ' ';
     ++i;
