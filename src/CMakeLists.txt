@@ -5,8 +5,8 @@ configure_file(
   "${PROJECT_BINARY_DIR}/include/nvtop/version.h"
   IMMEDIATE @ONLY)
 
-add_executable(nvtop
-  nvtop.c
+# The interface and the process information, shared with the layout preview
+set(nvtop_interface_sources
   interface.c
   interface_layout_selection.c
   interface_options.c
@@ -19,6 +19,26 @@ add_executable(nvtop
   meter.c
   ini.c
 )
+if(UNIX AND NOT APPLE)
+  set(nvtop_process_info_sources get_process_info_linux.c extract_processinfo_fdinfo.c)
+elseif(APPLE)
+  set(nvtop_process_info_sources get_process_info_mac.c get_process_info_mac_utils.c extract_processinfo_mac.c)
+endif()
+
+add_executable(nvtop nvtop.c ${nvtop_interface_sources} ${nvtop_process_info_sources})
+
+if(NVTOP_BUILD_LAYOUT_PREVIEW)
+  add_executable(nvtop-layout-preview
+    layout_preview.c
+    ${nvtop_interface_sources}
+    ${nvtop_process_info_sources}
+    nvlink_nvidia_disabled.c
+  )
+  target_include_directories(nvtop-layout-preview PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(nvtop-layout-preview PRIVATE _GNU_SOURCE)
+  set_property(TARGET nvtop-layout-preview PROPERTY C_STANDARD 11)
+  target_link_libraries(nvtop-layout-preview PRIVATE ncurses m ${CMAKE_DL_LIBS})
+endif()
 
 check_c_source_compiles(
   "
@@ -34,6 +54,9 @@ check_c_source_compiles(
 
 if(HAS_REALLOCARRAY)
   target_compile_definitions(nvtop PRIVATE HAS_REALLOCARRAY)
+  if(NVTOP_BUILD_LAYOUT_PREVIEW)
+    target_compile_definitions(nvtop-layout-preview PRIVATE HAS_REALLOCARRAY)
+  endif()
 endif()
 
 find_package(UDev)
@@ -41,16 +64,9 @@ find_package(Systemd)
 option(USE_LIBUDEV_OVER_LIBSYSTEMD "Use libudev, even if libsystemd is present" OFF)
 
 if(UNIX AND NOT APPLE)
-  target_sources(nvtop PRIVATE
-    get_process_info_linux.c
-    extract_processinfo_fdinfo.c
-    info_messages_linux.c)
+  target_sources(nvtop PRIVATE info_messages_linux.c)
 elseif(APPLE)
-  target_sources(nvtop PRIVATE
-    get_process_info_mac.c
-    get_process_info_mac_utils.c
-    extract_processinfo_mac.c
-    info_messages_mac.c)
+  target_sources(nvtop PRIVATE info_messages_mac.c)
 endif()
 
 if(NVIDIA_SUPPORT)
@@ -257,6 +273,9 @@ target_include_directories(nvtop PRIVATE
 find_package(Sanitizers)
 
 add_sanitizers(nvtop)
+if(NVTOP_BUILD_LAYOUT_PREVIEW)
+  add_sanitizers(nvtop-layout-preview)
+endif()
 
 set_property(TARGET nvtop PROPERTY C_STANDARD 11)
 

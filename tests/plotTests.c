@@ -170,6 +170,89 @@ static int test_sample_counts(void) {
   return EXIT_SUCCESS;
 }
 
+static int check_time_axis(unsigned cols, uint64_t duration_ms, bool newest_left, const char *expected) {
+  enum { rows = 3, first_col = 4 };
+  WINDOW *win = newwin(rows, cols + first_col + 2, 0, 0);
+  for (int y = 0; y < rows; ++y)
+    mvwhline(win, y, 0, '#', getmaxx(win));
+  nvtop_plot_draw_time_axis(win, first_col, cols, duration_ms, newest_left);
+  if (expected)
+    CHECK(strlen(expected) == cols);
+  char axis[161];
+  CHECK(cols < sizeof(axis));
+  for (int y = 0; y < rows; ++y) {
+    for (int x = 0; x < getmaxx(win); ++x) {
+      wchar_t character = cell_char(win, y, x);
+      if (y != rows - 1 || x < first_col || x >= first_col + (int)cols) {
+        CHECK(character == L'#');
+      } else {
+        unsigned offset = x - first_col;
+        axis[offset] = (char)character;
+        if (expected)
+          CHECK(character == (wchar_t)expected[offset]);
+      }
+    }
+  }
+  axis[cols] = '\0';
+  unsigned label_count = 0;
+  double previous = -1.;
+  char *cursor = axis;
+  while (*cursor) {
+    if (*cursor == '#') {
+      ++cursor;
+      continue;
+    }
+    char *end;
+    double seconds = strtod(cursor, &end);
+    CHECK(end != cursor && *end == 's');
+    CHECK(seconds >= 0 && seconds <= (double)duration_ms / 1000 + 0.001);
+    if (label_count)
+      CHECK(newest_left ? seconds > previous : seconds < previous);
+    previous = seconds;
+    ++label_count;
+    cursor = end + 1;
+    // Every pair of labels must have at least one untouched border cell.
+    CHECK(!*cursor || *cursor == '#');
+  }
+  CHECK(label_count <= 5);
+  if (cols >= 2) {
+    CHECK(label_count > 0);
+    CHECK(!strncmp(axis + (newest_left ? 0 : cols - 2), "0s", 2));
+  }
+  delwin(win);
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_fractional_seconds(void) {
+  // The user's 35x90 terminal fuses two GPUs into each 40-column plot.
+  // Four metrics at a 200ms interval cover two seconds, with half-second ticks.
+  if (check_time_axis(40, 2000, false, "2s######1.5s#######1s#######0.5s######0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 2000, true, "0s######0.5s#######1s#######1.5s######2s") != EXIT_SUCCESS ||
+      check_time_axis(40, 1000, false, "1s######0.75s#####0.5s######0.25s#####0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 200, false, "0.2s####0.15s#####0.1s######0.05s#####0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 8000, false, "8s#######6s########4s########2s#######0s") != EXIT_SUCCESS)
+    return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_narrow_windows(void) {
+  if (check_time_axis(10, 2000, false, "2s##1s##0s") != EXIT_SUCCESS ||
+      check_time_axis(5, 2000, false, "2s#0s") != EXIT_SUCCESS ||
+      check_time_axis(4, 2000, false, "##0s") != EXIT_SUCCESS || check_time_axis(4, 2000, true, "0s##") != EXIT_SUCCESS)
+    return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_bounds_and_order(void) {
+  const uint64_t durations[] = {0, 1, 10, 100, 200, 1000, 2000, 2200, 8000, 20000, 60000, 600000, UINT64_MAX};
+  for (unsigned cols = 1; cols <= 160; ++cols)
+    for (unsigned i = 0; i < sizeof(durations) / sizeof(*durations); ++i)
+      for (unsigned newest_left = 0; newest_left < 2; ++newest_left)
+        if (check_time_axis(cols, durations[i], newest_left, NULL) != EXIT_SUCCESS)
+          return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
 #ifdef NVTOP_HAVE_WIDE_CURSES
 
 // Braille renderer tests.
@@ -751,6 +834,9 @@ static const struct test_case tests[] = {
     {"out_of_range_values", test_out_of_range_values},
     {"legend_truncation", test_legend_truncation},
     {"sample_counts", test_sample_counts},
+    {"time_axis_fractional_seconds", test_time_axis_fractional_seconds},
+    {"time_axis_narrow_windows", test_time_axis_narrow_windows},
+    {"time_axis_bounds_and_order", test_time_axis_bounds_and_order},
 #ifdef NVTOP_HAVE_WIDE_CURSES
     {"glyphs_flat", test_glyphs_flat},
     {"glyphs_one_dot_climbs", test_glyphs_one_dot_climbs},

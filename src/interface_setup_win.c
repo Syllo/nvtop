@@ -47,11 +47,19 @@ enum setup_general_options {
   setup_general_color,
   setup_general_show_startup_support_messages,
   setup_general_update_interval,
+  setup_general_group_headers_with_plots,
+  setup_general_hide_device_headers,
+  setup_general_hide_plots,
   setup_general_options_count
 };
 
 static const char *setup_general_option_description[setup_general_options_count] = {
-    "Disable color (requires save and restart)", "Show support messages on startup", "Update interval (seconds)"};
+    "Disable color (requires save and restart)",
+    "Show support messages on startup",
+    "Update interval (seconds)",
+    "Group device headers with their plots",
+    "Hide device headers",
+    "Hide plots"};
 
 // Header Options
 
@@ -268,6 +276,14 @@ static void draw_setup_window_setup(struct nvtop_interface *interface) {
   wnoutrefresh(interface->setup_win.setup);
 }
 
+static void draw_setup_general_checkbox(struct nvtop_interface *interface, enum setup_general_options option,
+                                        bool checked) {
+  mvwprintw(interface->setup_win.single, option + 1, 0, "[%c] %s", option_state_char(checked ? option_on : option_off),
+            setup_general_option_description[option]);
+  if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+    mvwchgat(interface->setup_win.single, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+}
+
 static void draw_setup_window_general(struct nvtop_interface *interface) {
   if (interface->setup_win.indentation_level > 1)
     interface->setup_win.indentation_level = 1;
@@ -285,21 +301,9 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   getyx(interface->setup_win.single, tmp, cur_col);
   mvwchgat(interface->setup_win.single, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
 
-  enum option_state option_state = !interface->options.use_color;
-  mvwprintw(interface->setup_win.single, setup_general_color + 1, 0, "[%c] %s", option_state_char(option_state),
-            setup_general_option_description[setup_general_color]);
-  if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == setup_general_color) {
-    mvwchgat(interface->setup_win.single, setup_general_color + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
-  }
-  option_state = interface->options.show_startup_messages;
-  mvwprintw(interface->setup_win.single, setup_general_show_startup_support_messages + 1, 0, "[%c] %s",
-            option_state_char(option_state),
-            setup_general_option_description[setup_general_show_startup_support_messages]);
-  if (interface->setup_win.indentation_level == 1 &&
-      interface->setup_win.options_selected[0] == setup_general_show_startup_support_messages) {
-    mvwchgat(interface->setup_win.single, setup_general_show_startup_support_messages + 1, 0, 3, A_STANDOUT, cyan_color,
-             NULL);
-  }
+  draw_setup_general_checkbox(interface, setup_general_color, !interface->options.use_color);
+  draw_setup_general_checkbox(interface, setup_general_show_startup_support_messages,
+                              interface->options.show_startup_messages);
 
   int update_deciseconds = (interface->options.update_interval / 100) % 10;
   int update_seconds = interface->options.update_interval / 1000;
@@ -309,6 +313,11 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_general_update_interval) {
     mvwchgat(interface->setup_win.single, setup_general_update_interval + 1, 0, 6, A_STANDOUT, cyan_color, NULL);
   }
+  draw_setup_general_checkbox(interface, setup_general_group_headers_with_plots,
+                              interface->options.group_headers_with_plots);
+  draw_setup_general_checkbox(interface, setup_general_hide_device_headers, interface->options.hide_device_headers);
+  draw_setup_general_checkbox(interface, setup_general_hide_plots, interface->options.hide_plots);
+
   wnoutrefresh(interface->setup_win.single);
 }
 
@@ -1015,6 +1024,18 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
         }
         if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
         }
+        if (interface->setup_win.options_selected[0] == setup_general_group_headers_with_plots)
+          interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
+        if (interface->setup_win.options_selected[0] == setup_general_hide_device_headers)
+          interface->options.hide_device_headers = !interface->options.hide_device_headers;
+        if (interface->setup_win.options_selected[0] == setup_general_hide_plots) {
+          interface->options.hide_plots = !interface->options.hide_plots;
+          // No samples are kept while the charts are hidden, so drop the old
+          // ones rather than join them to new samples across the gap.
+          if (interface->options.hide_plots)
+            for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
+              interface_ring_buffer_empty(&interface->saved_data_ring, i);
+        }
       }
       // Header Options
       if (interface->setup_win.selected_section == setup_header_selected) {
@@ -1180,7 +1201,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
     case KEY_F(2):
     case 27:
       interface->setup_win.visible = false;
-      update_window_size_to_terminal_size(interface);
+      // The next draw lays the windows out once, after the extra info rows
+      // have been updated for any header option changed in the setup window.
+      interface->relayout_pending = true;
       break;
     case KEY_F(12):
       save_interface_options_to_config_file(interface->total_dev_count, &interface->options);

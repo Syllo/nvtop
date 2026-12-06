@@ -1,0 +1,179 @@
+/*
+ * Copyright (C) 2026 NVTOP contributors
+ *
+ * This file is part of Nvtop.
+ *
+ * Nvtop is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Nvtop is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with nvtop. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "nvtop/interface.h"
+#include "nvtop/interface_internal_common.h"
+
+#include <locale.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+static unsigned layouts;
+static const char *failure;
+static struct gpu_vendor test_vendor = {.name = "Runtime test"};
+
+WINDOW *__real_newwin(int rows, int cols, int y, int x);
+WINDOW *__wrap_newwin(int rows, int cols, int y, int x) {
+  // Each complete layout creates exactly one full-width shortcut window.
+  if (stdscr && rows == 1 && cols == getmaxx(stdscr) && y == getmaxy(stdscr) - 1 && x == 0)
+    ++layouts;
+  return __real_newwin(rows, cols, y, x);
+}
+
+#define CHECK(condition)                                                                                               \
+  do {                                                                                                                 \
+    if (!(condition)) {                                                                                                \
+      failure = #condition;                                                                                            \
+      goto cleanup;                                                                                                    \
+    }                                                                                                                  \
+  } while (0)
+
+static bool resize_terminal(unsigned rows, unsigned cols) {
+  struct winsize size = {.ws_row = rows, .ws_col = cols};
+  return ioctl(STDOUT_FILENO, TIOCSWINSZ, &size) == 0 && (!stdscr || resizeterm(rows, cols) == OK);
+}
+
+static void initialize_gpu(struct gpu_info *gpu, unsigned id, unsigned extra_rows) {
+  gpu->vendor = &test_vendor;
+  snprintf(gpu->pdev, sizeof(gpu->pdev), "0000:%02x:00.0", id + 1);
+  snprintf(gpu->static_info.device_name, sizeof(gpu->static_info.device_name), "Test GPU %u", id);
+  SET_VALID(gpuinfo_device_name_valid, gpu->static_info.valid);
+  SET_GPUINFO_STATIC(&gpu->static_info, n_shared_cores, 80);
+  SET_GPUINFO_STATIC(&gpu->static_info, l2cache_size, 6144);
+  SET_GPUINFO_STATIC(&gpu->static_info, n_exec_engines, 4);
+  struct gpuinfo_dynamic_info *info = &gpu->dynamic_info;
+  info->extra_clock_count = extra_rows == 3 ? MAX_EXTRA_CLOCK_DOMAINS : 5;
+  for (unsigned i = 0; i < info->extra_clock_count; ++i) {
+    snprintf(info->extra_clocks[i].name, sizeof(info->extra_clocks[i].name), "CLK%u", i);
+    info->extra_clocks[i].secondary = i >= 4;
+  }
+  SET_VALID(gpuinfo_extra_clocks_valid, info->valid);
+}
+
+enum header_change { unchanged, hide_headers, dynamic_info, static_info };
+
+static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum header_change change,
+                         bool repeated_resize) {
+  enum { device_count = 4 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpus[device_count] = {0};
+  LIST_HEAD(devices);
+  for (unsigned i = 0; i < device_count; ++i) {
+    initialize_gpu(&gpus[i], i, extra_rows);
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, device_count, &devices, &options);
+  options.group_headers_with_plots = grouped;
+  options.has_gpu_info_bar = extra_rows > 0;
+  options.has_all_info_bar = extra_rows > 1;
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < device_count; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  interface = initialize_curses(device_count, device_count, interface_largest_gpu_name(&devices), options);
+  draw_gpu_info_ncurses(device_count, &devices, interface);
+  CHECK(interface->extra_info_rows == extra_rows);
+
+  layouts = 0;
+  interface_key(KEY_F(2), interface);
+  if (change != unchanged) {
+    interface->setup_win.selected_section = change == hide_headers ? setup_general_selected : setup_header_selected;
+    interface->setup_win.indentation_level = 1;
+    interface->setup_win.options_selected[0] = change == dynamic_info ? 3 : 4;
+    interface_key('\n', interface);
+    CHECK(interface->options.hide_device_headers == (change == hide_headers));
+    CHECK(interface->options.has_gpu_info_bar == ((extra_rows > 0) != (change == dynamic_info)));
+    CHECK(interface->options.has_all_info_bar == ((extra_rows > 1) != (change == static_info)));
+  }
+  draw_gpu_info_ncurses(device_count, &devices, interface);
+  CHECK(layouts == 0);
+  interface_key(close_key, interface);
+  CHECK(layouts == 0);
+  CHECK(interface->relayout_pending);
+
+  CHECK(resize_terminal(56, 136));
+  update_window_size_to_terminal_size(interface);
+  if (repeated_resize) {
+    CHECK(resize_terminal(48, 180));
+    update_window_size_to_terminal_size(interface);
+  }
+  draw_gpu_info_ncurses(device_count, &devices, interface);
+  CHECK(layouts == 1);
+  CHECK(!interface->relayout_pending);
+  unsigned expected_fields = interface->options.has_gpu_info_bar ? 4 : 0;
+  if (interface->options.has_all_info_bar)
+    expected_fields += 3 + (extra_rows == 3 ? 4 : 1);
+  unsigned expected_rows = interface->options.hide_device_headers ? 0 : (expected_fields + 3) / 4;
+  CHECK(interface->extra_info_rows == expected_rows);
+  CHECK(getmaxy(stdscr) == (repeated_resize ? 48 : 56));
+  CHECK(getmaxx(stdscr) == (repeated_resize ? 180 : 136));
+  CHECK(getbegy(interface->shortcut_window) == getmaxy(stdscr) - 1);
+  CHECK(getmaxx(interface->shortcut_window) == getmaxx(stdscr));
+  for (unsigned i = 0; i < device_count; ++i) {
+    WINDOW *header = interface->devices_win[i].name_win;
+    CHECK((header == NULL) == interface->options.hide_device_headers);
+    if (header) {
+      CHECK(getbegx(header) >= 0 && getbegx(header) + getmaxx(header) <= getmaxx(stdscr));
+      CHECK(getbegy(header) >= 0 && getbegy(header) + 3 + expected_rows <= getmaxy(stdscr) - 1);
+    }
+  }
+  for (unsigned i = 0; i < interface->num_plots; ++i) {
+    WINDOW *plot = interface->plots[i].win;
+    CHECK(getbegx(plot) >= 0 && getbegx(plot) + getmaxx(plot) <= getmaxx(stdscr));
+    CHECK(getbegy(plot) >= 0 && getbegy(plot) + getmaxy(plot) <= getmaxy(stdscr) - 1);
+  }
+  draw_gpu_info_ncurses(device_count, &devices, interface);
+  CHECK(layouts == 1);
+
+  // Resizes with no pending setup changes still rebuild immediately once.
+  layouts = 0;
+  CHECK(resize_terminal(52, 180));
+  update_window_size_to_terminal_size(interface);
+  CHECK(layouts == 1);
+  draw_gpu_info_ncurses(device_count, &devices, interface);
+  CHECK(layouts == 1);
+
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+int main(void) {
+  setlocale(LC_CTYPE, "");
+  unsigned cases = 0;
+  for (unsigned grouped = 0; grouped < 2; ++grouped)
+    for (unsigned extra_rows = 0; extra_rows <= 3; ++extra_rows)
+      for (unsigned close_f2 = 0; close_f2 < 2; ++close_f2)
+        for (enum header_change change = unchanged; change <= static_info; ++change)
+          for (unsigned repeated_resize = 0; repeated_resize < 2; ++repeated_resize) {
+            if (!check_layout(grouped, extra_rows, close_f2 ? KEY_F(2) : 27, change, repeated_resize)) {
+              fprintf(stderr,
+                      "Layout check failed: grouped=%u extra_rows=%u close_f2=%u change=%u repeated_resize=%u: %s\n",
+                      grouped, extra_rows, close_f2, change, repeated_resize, failure);
+              return EXIT_FAILURE;
+            }
+            ++cases;
+          }
+  printf("%u runtime layout checks passed\n", cases);
+  return EXIT_SUCCESS;
+}

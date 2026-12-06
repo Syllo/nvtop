@@ -29,6 +29,7 @@ driver, and operating system.
 - [GPU and Accelerator Support](#gpu-and-accelerator-support)
 - [Building from Source](#building-from-source)
 - [Troubleshooting](#troubleshooting)
+  - [Reporting Layout Problems](#reporting-layout-problems)
 - [License](#license)
 
 ## Installation
@@ -182,6 +183,27 @@ Use these keys to control the interface:
 | `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
 
+Each device header sits above its chart by default. Header and chart groups
+stack vertically, or share a row when the terminal is too short. To restore
+the layout with all headers above all charts, open **F2 → General** and disable
+**Group device headers with their plots**. The layout changes when you leave
+setup; **F12** saves the choice for future runs. When the terminal is too
+narrow for one header per chart, the headers of neighbouring charts stack in a
+column above them, in GPU order. Charts are merged only when they cannot fit
+otherwise, and very small terminals keep all headers above the charts.
+
+If headers or plots look misplaced, use the optional simulated
+[layout preview to reproduce and report the problem](#reporting-layout-problems).
+It also lets you explore layouts with more GPUs than your machine has.
+
+To hide panels, enable **Hide device headers** or **Hide plots** in
+**F2 → General**, or **Don't display the process list** in **F2 → Processes**.
+The layout updates when you leave setup; **F12** saves the settings. Hiding
+plots preserves your selected metrics so they return when you show plots again,
+with their history starting over.
+The command-line equivalents are `--no-headers`, `-p` / `--no-plot`, and
+`-P` / `--no-processes`.
+
 In setup, the **Devices** section chooses which GPU temperature is shown and
 plotted: the hotspot (the hottest point of the die, the default) or the edge
 sensor. A GPU that reports only one of them shows that one. The same section
@@ -194,7 +216,10 @@ load is shown in cyan. The yellow and red levels can be moved or disabled, and
 the effective load overlay hidden, in the **Devices** section.
 
 Charts are drawn with Unicode braille dots by default, with each metric in its
-own color. For the original appearance, disable **Finer plot lines** or
+own color. The bottom axis shows elapsed time in seconds, including fractional
+seconds for short time ranges. Intermediate labels are omitted when they
+would overlap in a narrow plot. For the original appearance, disable
+**Finer plot lines** or
 **Graphical utilization bars** in setup, or use `--legacy-plot` and
 `--legacy-bars` on the command line. NVTOP switches to the legacy style
 automatically when the locale is not UTF-8, on the Linux console, or when it
@@ -552,6 +577,92 @@ development).
   permissions to access the device and processes.
 - **Build errors inside a Conda environment:** Try `conda deactivate` before
   running CMake.
+
+### Reporting Layout Problems
+
+If NVTOP shows misplaced headers or plots, overlapping panels, or another
+unexpected layout, reproduce it with the optional `nvtop-layout-preview`
+program. It uses the same interface with simulated GPUs, so you can test any
+GPU count without needing that hardware.
+
+Follow [Building from Source](#building-from-source) to install the build
+dependencies and get the source. From the source directory, enable and build
+the preview; it is compiled only with `NVTOP_BUILD_LAYOUT_PREVIEW=ON`:
+
+```sh
+cmake -S . -B build -DNVTOP_BUILD_LAYOUT_PREVIEW=ON
+cmake --build build --target nvtop-layout-preview -j
+./build/src/nvtop-layout-preview --gpus 4 --metrics 2 --extra-rows 0
+```
+
+Match the settings to the NVTOP layout you want to report:
+
+| Preview option | What to set |
+| --- | --- |
+| `--gpus N` | Number of GPUs shown, from 1 to 64 (default: 4) |
+| `--metrics N` | Number of metrics plotted per GPU, from 0 (no plot) to 4 (default: 2) |
+| `--metrics 1,2,3,4` | Separate metric counts for GPUs 0, 1, 2 and 3; the list repeats if there are more GPUs |
+| `--extra-rows N` | Extra rows below each standard three-row header, from 0 to 3 (default: 0) |
+| `--legacy-layout` | Start with all headers above all plots |
+| `--no-headers` | Hide the device headers |
+| `-p`, `--no-plot` | Hide all plots while preserving the selected metrics |
+| `-P`, `--no-processes` | Hide the simulated process list |
+
+You can combine the visibility options, just as in NVTOP. For example, show
+only plots for four GPUs with two metrics each:
+
+```sh
+./build/src/nvtop-layout-preview --gpus 4 --metrics 2 --no-headers --no-processes
+```
+
+Use `--no-plot --no-processes` to show only headers, or
+`--no-headers --no-plot` to show only processes. These controls are also
+available in the preview's **F2** menu. Even with all three panels hidden,
+you can still open setup or press **d** to capture a report.
+
+For header rows, use `--extra-rows 0` with the standard headers and
+`--extra-rows 1` for the extra dynamic info row enabled by `nvtop -i`
+(`--gpu-info`). With `nvtop -X` (`--all-info`), count the total extra rows
+actually shown: the dynamic info row plus the rows of static specs and
+secondary clocks. Usually this means `--extra-rows 2`, but use
+`--extra-rows 3` if there are three extra rows. The row count depends on the
+information your GPUs report.
+
+For example, four GPUs with two metrics each and one extra header row:
+
+```sh
+./build/src/nvtop-layout-preview --gpus 4 --metrics 2 --extra-rows 1
+```
+
+For four GPUs with one, two, three and four metrics respectively, and two
+extra header rows:
+
+```sh
+./build/src/nvtop-layout-preview --gpus 4 --metrics 1,2,3,4 --extra-rows 2
+```
+
+Press **F2** to select individual metrics, adjust header info, or change the
+monitored GPUs; press **t** to compare the grouped and original layouts. Preview
+settings last only for this session, so match any relevant saved NVTOP
+preferences manually. Press **q** to quit without a report.
+
+To capture and report the problem:
+
+1. Keep the terminal at the size where the problem appears and take a
+   screenshot of **real NVTOP**, if possible.
+2. Quit NVTOP and run the preview in the **same terminal, without resizing**,
+   using matching GPU counts, plot metric counts and extra header rows.
+3. Press **d** to stop the preview and print the `NVTOP_LAYOUT_REPORT` line.
+   This also works while setup is open.
+4. Open a [bug report](https://github.com/Syllo/nvtop/issues). Paste the
+   **complete report line** into a code block and attach the NVTOP screenshot
+   if available. Include the preview command, any steps needed to reproduce
+   the problem, and a description of what looks wrong and what you expected.
+
+The report records the terminal size, settings, metric counts, GPU-to-plot
+assignments, and actual positions and sizes of the headers, plots, process
+list and setup window. Keeping the terminal size unchanged lets us compare
+those positions with your NVTOP screenshot.
 
 ## License
 
