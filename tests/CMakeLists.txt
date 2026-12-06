@@ -266,6 +266,32 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   endforeach()
 endif()
 
+# The Tegra tests read fixture files and a copy of the sysfs files of a Jetson, and need no Tegra.
+if(BUILD_TESTING AND TEGRA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(tegraTests
+    tegraTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(tegraTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(tegraTests PRIVATE _GNU_SOURCE
+    TEGRA_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tegra")
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(tegraTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET tegraTests PROPERTY C_STANDARD 11)
+  find_package(Threads REQUIRED)
+  target_link_libraries(tegraTests PRIVATE m Threads::Threads ${CMAKE_DL_LIBS})
+  add_sanitizers(tegraTests)
+  foreach (test_case nvmap_clients nvmap_incomplete nvmap_stale_pid nvmap_client_line device_root device_user
+                    memory_clock pid_namespace gpu_counters video_engines sampler_thread sampler_blocked
+                    device_unreadable trip_points sensors_renumbered device_other)
+    add_test(NAME Tegra.${test_case} COMMAND tegraTests ${test_case})
+  endforeach()
+endif()
+
 # The PCIe link lookup, checked on the PCI devices of the machine running the tests.
 if(BUILD_TESTING AND NVTOP_DEVICE_DISCOVERY_LIBRARY)
   add_executable(pcieLinkTests pcieLinkTests.c ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c)

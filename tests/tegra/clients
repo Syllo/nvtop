@@ -1,0 +1,9 @@
+CLIENT                        PROCESS      PID        SIZE
+user                   gst-launch-1.0     1642       3756K
+user                   nvargus-daemon     1019          0K
+user                             Xorg     1318      61440K
+display                        kernel        0       8192K
+user                      Web Content     2345       1024K
+user                             Xorg     1318       4096K
+user                          python3  4194304    4194304K
+total                                             4272812K
