@@ -22,7 +22,7 @@ function(add_mali_profiling_tests driver driver_upper test_prefix)
   target_link_libraries(${target} PRIVATE m ${CMAKE_DL_LIBS})
   add_sanitizers(${target})
   foreach(test_case states read_only read_only_enabled missing malformed read_failure enable_failure
-                   restore_failure reopen_failure interrupted multiple)
+                   restore_failure reopen_failure interrupted multiple rejected)
     add_test(NAME ${test_prefix}.${test_case} COMMAND ${target} ${test_case})
   endforeach()
 endfunction()

@@ -30,6 +30,8 @@ static int test_close(int fd);
 #define driver_init gpuinfo_panfrost_init
 #define driver_get_device_handles gpuinfo_panfrost_get_device_handles
 #define driver_shutdown gpuinfo_panfrost_shutdown
+#define driver_vendor gpu_vendor_panfrost
+#define driver_parse_fdinfo parse_drm_fdinfo_panfrost
 // Profiling values: enabled, partially enabled (same as disabled on Panfrost), and invalid.
 #define ENABLED '1'
 #define PARTIAL "0\n"
@@ -42,6 +44,8 @@ static int test_close(int fd);
 #define driver_init gpuinfo_panthor_init
 #define driver_get_device_handles gpuinfo_panthor_get_device_handles
 #define driver_shutdown gpuinfo_panthor_shutdown
+#define driver_vendor gpu_vendor_panthor
+#define driver_parse_fdinfo parse_drm_fdinfo_panthor
 #define ENABLED '3'
 #define PARTIAL "2\n"
 #define INVALID "4\n"
@@ -274,7 +278,8 @@ static void shutdown_devices(struct list_head *devices) {
   CHECK(mali_state.gpu_infos == NULL && mali_state.mali_gpu_count == 0);
   for (unsigned i = 0; i < fixture_count; ++i) {
     CHECK(fixtures[i].open_handles == 0);
-    CHECK(close(fixtures[i].gpu_fd) == 0);
+    if (fixtures[i].gpu_fd >= 0)
+      CHECK(close(fixtures[i].gpu_fd) == 0);
     fixtures[i].gpu_fd = -1;
   }
   // Cleanup must be harmless when called again.
@@ -296,12 +301,38 @@ static void test_states(void) {
   }
 }
 
+static unsigned model_calls;
+static bool reject_first_model(struct gpu_info_mali *gpu_info) {
+  (void)gpu_info;
+  return model_calls++ != 0;
+}
+
+// A GPU rejected by the driver's model setup must not stay published while the next GPU reuses its slot.
+static void test_rejected(void) {
+  setup(2);
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(mali_common_get_device_handles(&mali_state, &drmFuncs, &driver_vendor, driver_parse_fdinfo, &devices, &count,
+                                       reject_first_model, DRIVER_VERSION));
+  CHECK(model_calls == 2);
+  CHECK(count == 1 && mali_state.mali_gpu_count == 1);
+  struct list_head *node = &mali_state.gpu_infos[0].base.list;
+  CHECK(devices.next == node && devices.prev == node);
+  CHECK(node->next == &devices && node->prev == &devices);
+  // The common code closed the rejected GPU's node, and its descriptor may have been reused by the next one.
+  CHECK(mali_state.gpu_infos[0].fd == fixtures[1].gpu_fd);
+  fixtures[0].gpu_fd = -1;
+  shutdown_devices(&devices);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   CHECK(mkdtemp(fixture_dir) != NULL);
   const char *test_case = argv[1];
   if (!strcmp(test_case, "states")) {
     test_states();
+  } else if (!strcmp(test_case, "rejected")) {
+    test_rejected();
   } else {
     setup(!strcmp(test_case, "multiple") ? 2 : 1);
     struct fixture *fixture = &fixtures[0];
