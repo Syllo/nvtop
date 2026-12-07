@@ -255,6 +255,60 @@ class LayoutPreviewTests(unittest.TestCase):
         finally:
             self.assertEqual(session.close(), 0)
 
+    def test_hidden_users_editor_in_setup(self):
+        session = PreviewSession(["--gpus", "4"])
+
+        def open_editor():
+            session.send(b"\x1bOQ")
+            session.wait_for(b"General Options")
+            session.send(b"jjjl")
+            session.wait_for(b"Process List Options")
+            session.send(b"jjjjj\n")
+            session.wait_for(b"Ctrl+U: Clear")
+
+        try:
+            session.wait_for(b"SIMULATED")
+            open_editor()
+            # All preview shortcuts and menu navigation letters are user text.
+            session.send(b" qdt , hjkl , demo \x1b")
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            session.resize(53, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertNotIn(b"10000", session.output)
+            self.assertNotIn(b"10004", session.output)
+
+            open_editor()
+            session.send(b"\x15demo,,qdt\x1b")
+            session.wait_for(b"Invalid list.")
+            session.resize(52, 136)
+            session.wait_for(b"Invalid list.")
+            self.assertIsNone(session.process.poll())
+            session.send(b"\x15demo\x1b")  # Correct the list and apply with Escape.
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")  # Close setup.
+            session.wait_for(b"SIMULATED")
+            session.resize(53, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertNotIn(b"10000", session.output)
+
+            open_editor()
+            session.send(b"\x15\x1b")
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            session.resize(52, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertIn(b"10000", session.output)
+            self.assertIn(b"10004", session.output)
+            report = session.dump_report()
+            self.assertEqual(report["layout"], "grouped")
+        finally:
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
+            self.assertEqual(session.close(), 0)
+
     def test_terminal_color_replies_before_and_after_resize(self):
         session = PreviewSession(["--gpus", "4", "--metrics", "2"], 52, 83)
         try:

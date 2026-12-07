@@ -25,6 +25,7 @@
 #include "nvtop/interface_common.h"
 
 #include <assert.h>
+#include <ctype.h>
 #include <errno.h>
 #include <libgen.h>
 #include <limits.h>
@@ -140,6 +141,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->show_compute_processes = true;
   options->filter_user_name[0] = '\0';
   options->hide_user_names[0] = '\0';
+  interface_keep_process_filters_for_saving(options);
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
@@ -170,6 +172,69 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
       strcpy(options->config_file_location, default_path);
     }
   }
+}
+
+bool interface_set_hidden_users(nvtop_interface_option *options, const char *input) {
+  char normalized[sizeof(options->hide_user_names)];
+  size_t used = 0;
+  while (isspace((unsigned char)*input))
+    input++;
+  if (!*input) {
+    options->hide_user_names[0] = '\0';
+    return true;
+  }
+  for (;;) {
+    while (isspace((unsigned char)*input))
+      input++;
+    const char *end = input + strcspn(input, ",");
+    const char *name_end = end;
+    while (name_end > input && isspace((unsigned char)name_end[-1]))
+      name_end--;
+    if (name_end == input)
+      return false;
+    for (const char *p = input; p < name_end; p++)
+      if (isspace((unsigned char)*p) || iscntrl((unsigned char)*p))
+        return false;
+    size_t length = name_end - input;
+    size_t separator = used ? 1 : 0;
+    if (length >= sizeof(normalized) - used - separator)
+      return false;
+    if (separator)
+      normalized[used++] = ',';
+    memcpy(normalized + used, input, length);
+    used += length;
+    if (!*end)
+      break;
+    input = end + 1;
+  }
+  normalized[used] = '\0';
+  memcpy(options->hide_user_names, normalized, used + 1);
+  return true;
+}
+
+bool interface_set_filter_user(nvtop_interface_option *options, const char *input) {
+  while (isspace((unsigned char)*input))
+    input++;
+  size_t length = strlen(input);
+  while (length && isspace((unsigned char)input[length - 1]))
+    length--;
+  if (length >= sizeof(options->filter_user_name))
+    return false;
+  for (size_t i = 0; i < length; i++)
+    if (isspace((unsigned char)input[i]) || iscntrl((unsigned char)input[i]))
+      return false;
+  memcpy(options->filter_user_name, input, length);
+  options->filter_user_name[length] = '\0';
+  return true;
+}
+
+void interface_keep_process_filters_for_saving(nvtop_interface_option *options) {
+  options->saved_process_filters.show_graphical_processes = options->show_graphical_processes;
+  options->saved_process_filters.show_compute_processes = options->show_compute_processes;
+  memcpy(options->saved_process_filters.filter_user_name, options->filter_user_name,
+         sizeof(options->saved_process_filters.filter_user_name));
+  memcpy(options->saved_process_filters.hide_user_names, options->hide_user_names,
+         sizeof(options->saved_process_filters.hide_user_names));
 }
 
 struct nvtop_option_ini_data {
@@ -370,10 +435,10 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       }
     }
     if (strcmp(name, process_filter_user) == 0) {
-      snprintf(ini_data->options->filter_user_name, sizeof(ini_data->options->filter_user_name), "%s", value);
+      interface_set_filter_user(ini_data->options, value);
     }
     if (strcmp(name, process_hide_users) == 0) {
-      snprintf(ini_data->options->hide_user_names, sizeof(ini_data->options->hide_user_names), "%s", value);
+      interface_set_hidden_users(ini_data->options, value);
     }
     if (strcmp(name, process_value_sortby) == 0) {
       for (enum process_field i = process_pid; i < process_field_count; ++i) {
@@ -502,6 +567,7 @@ bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interfa
   if (!process_is_field_displayed(options->sort_processes_by, options->process_fields_displayed)) {
     options->sort_processes_by = process_default_sort_by_from(options->process_fields_displayed);
   }
+  interface_keep_process_filters_for_saving(options);
   return retval >= 0;
 }
 
@@ -587,10 +653,13 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process_list, boolean_string(options->hide_processes_list));
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
-  fprintf(config_file, "%s = %s\n", process_show_graphical, boolean_string(options->show_graphical_processes));
-  fprintf(config_file, "%s = %s\n", process_show_compute, boolean_string(options->show_compute_processes));
-  fprintf(config_file, "%s = %s\n", process_filter_user, options->filter_user_name);
-  fprintf(config_file, "%s = %s\n", process_hide_users, options->hide_user_names);
+  // Save the configured filters, not those the command line set for this run.
+  fprintf(config_file, "%s = %s\n", process_show_graphical,
+          boolean_string(options->saved_process_filters.show_graphical_processes));
+  fprintf(config_file, "%s = %s\n", process_show_compute,
+          boolean_string(options->saved_process_filters.show_compute_processes));
+  fprintf(config_file, "%s = %s\n", process_filter_user, options->saved_process_filters.filter_user_name);
+  fprintf(config_file, "%s = %s\n", process_hide_users, options->saved_process_filters.hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
           options->sort_descending_order ? process_sort_descending : process_sort_ascending);
   fprintf(config_file, "%s = %s\n", process_value_sortby, process_sortby_vals[options->sort_processes_by]);

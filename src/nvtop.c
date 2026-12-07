@@ -275,15 +275,19 @@ int main(int argc, char **argv) {
       break;
     case OPT_USER:
       filter_user_option = optarg;
-      if (strlen(optarg) >= sizeof(process_filter_options.filter_user_name)) {
-        fprintf(stderr, "Error: The process user name is too long\n");
+      if (!interface_set_filter_user(&process_filter_options, optarg)) {
+        fprintf(stderr, "Error: --user requires a name without whitespace (maximum %zu characters)\n",
+                sizeof(process_filter_options.filter_user_name) - 1);
         exit(EXIT_FAILURE);
       }
-      snprintf(process_filter_options.filter_user_name, sizeof(process_filter_options.filter_user_name), "%s", optarg);
       break;
     case 'U':
       hide_users_option = optarg;
-      snprintf(process_filter_options.hide_user_names, sizeof(process_filter_options.hide_user_names), "%s", optarg);
+      if (!interface_set_hidden_users(&process_filter_options, optarg)) {
+        fprintf(stderr, "Error: --hide-user requires nonempty names separated by commas (maximum %zu characters)\n",
+                sizeof(process_filter_options.hide_user_names) - 1);
+        exit(EXIT_FAILURE);
+      }
       break;
     case ':':
     case '?':
@@ -514,24 +518,30 @@ int main(int argc, char **argv) {
     int input_char = getch();
     nvtop_get_current_time(&time_after_sleep);
     time_slept += nvtop_difftime(time_before_sleep, time_after_sleep) * 1000;
-    // The filter query swallows the keyboard, else typing "q" would quit instead of filtering
-    if (interface_is_typing_filter(interface) && input_char != ERR && input_char != KEY_RESIZE) {
+    // An ESC followed by another key is an Alt combination: ignore it, also
+    // while typing, so that it neither applies nor edits the text.
+    if (input_char == 27) {
+      timeout(0);
+      int next = getch();
+      // A resize right after ESC is not an Alt combination: keep it for the
+      // next iteration and handle the ESC alone.
+      if (next == KEY_RESIZE)
+        ungetch(next);
+      else if (next != ERR)
+        continue;
+    }
+    // Text editors consume keys such as q before they reach the main shortcuts.
+    if (interface_is_typing_text(interface) && input_char != ERR && input_char != KEY_RESIZE) {
       interface_key(input_char, interface);
       continue;
     }
     switch (input_char) {
-    case 27: // ESC
-    {
-      timeout(0);
-      int in = getch();
-      if (in == ERR) { // ESC alone
-        if (is_escape_for_quit(interface))
-          signal_exit = 1;
-        else
-          interface_key(27, interface);
-      }
-      // else ALT key
-    } break;
+    case 27: // ESC alone
+      if (is_escape_for_quit(interface))
+        signal_exit = 1;
+      else
+        interface_key(27, interface);
+      break;
     case KEY_F(10):
       if (is_escape_for_quit(interface))
         signal_exit = 1;

@@ -272,6 +272,360 @@ cleanup:
   return failure == NULL;
 }
 
+static bool check_text_entry_view(WINDOW *window, unsigned row, unsigned col, unsigned width, const char *text,
+                                  const struct text_entry_position *position) {
+  CHECK(width > 0);
+  CHECK(position->cursor >= position->offset);
+  CHECK(position->cursor < position->offset + width);
+  size_t length = strlen(text);
+  for (unsigned i = 0; i < width; ++i) {
+    chtype cell = mvwinch(window, row, col + i);
+    char expected = position->offset + i < length ? text[position->offset + i] : ' ';
+    CHECK((cell & A_CHARTEXT) == (chtype)expected);
+    CHECK(!!(cell & A_STANDOUT) == (i == position->cursor - position->offset));
+  }
+cleanup:
+  return failure == NULL;
+}
+
+static bool check_hidden_users_view(struct nvtop_interface *interface, struct list_head *devices) {
+  draw_gpu_info_ncurses(1, devices, interface);
+  WINDOW *window = interface->setup_win.single;
+  char line[256] = {0};
+  unsigned row = 6; // Hide users follows the five process toggles.
+  mvwinnstr(window, row, 0, line, sizeof(line) - 1);
+  const char *label = strstr(line, "Hide users: ");
+  CHECK(label);
+  unsigned col = label - line + strlen("Hide users: ");
+  CHECK(check_text_entry_view(window, row, col, getmaxx(window) - col - 1, interface->setup_win.text_edit,
+                              &interface->setup_win.text_position));
+cleanup:
+  return failure == NULL;
+}
+
+static bool check_text_editor(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-hidden-users-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, 0, options);
+  interface_key(KEY_F(2), interface);
+  for (unsigned i = 0; i < 3; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  // Hide users follows the five process-list toggle options.
+  for (unsigned i = 0; i < 5; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  CHECK(interface_is_typing_text(interface));
+  const char *draft = " root , qdt , hjkl ";
+  const char *users = "root,qdt,hjkl";
+  for (const char *key = draft; *key; ++key)
+    interface_key(*key, interface);
+  CHECK(!interface->options.hide_user_names[0]);
+  CHECK(resize_terminal(48, 136));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_is_typing_text(interface));
+  CHECK(strcmp(interface->setup_win.text_edit, draft) == 0);
+  interface_key(27, interface);
+  CHECK(!interface_is_typing_text(interface));
+  CHECK(interface->setup_win.visible);
+  CHECK(strcmp(interface->options.hide_user_names, users) == 0);
+  interface_key(KEY_F(12), interface);
+  interface->options.hide_user_names[0] = '\0';
+  CHECK(load_interface_options_from_config_file(1, &interface->options));
+  CHECK(strcmp(interface->options.hide_user_names, users) == 0);
+
+  interface_key('\n', interface);
+  const char *invalid_lists[] = {"root,,demo", ",demo", "demo,", "demo, ", "root demo", "root, ,demo"};
+  for (unsigned i = 0; i < ARRAY_SIZE(invalid_lists); ++i) {
+    interface_key(21, interface);
+    for (const char *key = invalid_lists[i]; *key; ++key)
+      interface_key(*key, interface);
+    interface_key(27, interface);
+    CHECK(interface_is_typing_text(interface));
+    CHECK(interface->setup_win.text_invalid);
+    CHECK(strcmp(interface->options.hide_user_names, users) == 0);
+  }
+  // Invalid input and its error survive a resize and can still be corrected.
+  CHECK(resize_terminal(27, 47));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_is_typing_text(interface));
+  CHECK(interface->setup_win.text_invalid);
+  interface_key(21, interface);
+  for (const char *key = users; *key; ++key)
+    interface_key(*key, interface);
+  CHECK(!interface->setup_win.text_invalid);
+  interface_key(27, interface);
+  CHECK(!interface_is_typing_text(interface));
+  CHECK(strcmp(interface->options.hide_user_names, users) == 0);
+
+  // The list scrolls in either direction to follow a movable editing cursor.
+  interface_key('\n', interface);
+  interface_key(21, interface);
+  const char *long_list = "alice,bob,carol,dave,erin,frank,grace,heidi,ivan,judy";
+  for (const char *key = long_list; *key; ++key)
+    interface_key(*key, interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset > 0);
+  interface_key(KEY_HOME, interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset == 0);
+  interface_key('x', interface); // Insert at the start; Delete removes 'a'.
+  interface_key(KEY_DC, interface);
+  CHECK(strncmp(interface->setup_win.text_edit, "xlice,bob,", 10) == 0);
+  interface_key(KEY_BACKSPACE, interface);
+  interface_key('a', interface);
+  CHECK(strcmp(interface->setup_win.text_edit, long_list) == 0);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_RIGHT, interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset > 0);
+  for (unsigned i = 0; i < 31; ++i)
+    interface_key(KEY_LEFT, interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset == 0);
+  interface_key(KEY_END, interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(resize_terminal(40, 136));
+  update_window_size_to_terminal_size(interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset == 0);
+  CHECK(resize_terminal(27, 47));
+  update_window_size_to_terminal_size(interface);
+  CHECK(check_hidden_users_view(interface, &devices));
+  CHECK(interface->setup_win.text_position.offset > 0);
+  interface_key(27, interface);
+  CHECK(strcmp(interface->options.hide_user_names, long_list) == 0);
+
+  interface_key('\n', interface);
+  interface_key(21, interface); // Ctrl+U
+  interface_key('x', interface);
+  interface_key(KEY_BACKSPACE, interface);
+  CHECK(!interface->setup_win.text_edit[0]);
+  // Overlong input is clipped at the existing config setting's capacity.
+  for (unsigned i = 0; i < sizeof(interface->options.hide_user_names) + 10; ++i)
+    interface_key('a', interface);
+  CHECK(strlen(interface->setup_win.text_edit) == sizeof(interface->options.hide_user_names) - 1);
+  interface_key(27, interface);
+  CHECK(interface->setup_win.visible);
+  CHECK(!interface_is_typing_text(interface));
+  CHECK(strlen(interface->options.hide_user_names) == sizeof(interface->options.hide_user_names) - 1);
+
+  interface_key('\n', interface);
+  interface_key(21, interface);
+  interface_key(' ', interface);
+  interface_key('\n', interface);
+  CHECK(!interface->options.hide_user_names[0]);
+  interface_key(KEY_F(12), interface);
+  snprintf(interface->options.hide_user_names, sizeof(interface->options.hide_user_names), "root");
+  CHECK(load_interface_options_from_config_file(1, &interface->options));
+  CHECK(!interface->options.hide_user_names[0]);
+
+  // A --user override applies to this run only: F12 does not save it.
+  snprintf(interface->options.filter_user_name, sizeof(interface->options.filter_user_name), "alice");
+  interface_key(KEY_F(12), interface);
+  CHECK(load_interface_options_from_config_file(1, &interface->options));
+  CHECK(!interface->options.filter_user_name[0]);
+
+  // Show only user follows Hide users and edits the saved FilterUser setting,
+  // starting from the name in effect.
+  snprintf(interface->options.filter_user_name, sizeof(interface->options.filter_user_name), "alice");
+  interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  CHECK(interface_is_typing_text(interface));
+  CHECK(strcmp(interface->setup_win.text_edit, "alice") == 0);
+  interface_key(21, interface);
+  for (const char *key = "bob demo"; *key; ++key)
+    interface_key(*key, interface);
+  interface_key('\n', interface);
+  CHECK(interface_is_typing_text(interface));
+  CHECK(interface->setup_win.text_invalid);
+  CHECK(strcmp(interface->options.filter_user_name, "alice") == 0);
+  interface_key(21, interface);
+  for (const char *key = " bob "; *key; ++key)
+    interface_key(*key, interface);
+  interface_key(27, interface);
+  CHECK(!interface_is_typing_text(interface));
+  CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
+  CHECK(!interface->options.hide_user_names[0]);
+  interface_key(KEY_F(12), interface);
+  interface->options.filter_user_name[0] = '\0';
+  CHECK(load_interface_options_from_config_file(1, &interface->options));
+  CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
+  interface_key('\n', interface);
+  interface_key(21, interface);
+  // Overlong input is clipped at the FilterUser capacity.
+  for (unsigned i = 0; i < sizeof(interface->options.filter_user_name) + 10; ++i)
+    interface_key('a', interface);
+  CHECK(strlen(interface->setup_win.text_edit) == sizeof(interface->options.filter_user_name) - 1);
+  interface_key('\n', interface);
+  CHECK(!interface_is_typing_text(interface));
+  CHECK(strlen(interface->options.filter_user_name) == sizeof(interface->options.filter_user_name) - 1);
+  interface_key('\n', interface);
+  interface_key(21, interface);
+  interface_key('\n', interface);
+  CHECK(!interface->options.filter_user_name[0]);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
+static bool check_live_filter_view(struct nvtop_interface *interface, struct list_head *devices) {
+  draw_gpu_info_ncurses(1, devices, interface);
+  char line[256] = {0};
+  WINDOW *window = interface->shortcut_window;
+  mvwinnstr(window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "Filter: ", 8) == 0);
+  char *hint = strstr(line, "  Enter: Apply");
+  CHECK(hint);
+  unsigned width = hint - line - 8;
+  CHECK(check_text_entry_view(window, 0, 8, width, interface->process.filter, &interface->process.filter_position));
+  CHECK(line[getmaxx(window) - 1] == ' ');
+cleanup:
+  return failure == NULL;
+}
+
+static bool check_visible_processes(struct nvtop_interface *interface, struct list_head *devices, const int *expected,
+                                    unsigned count) {
+  draw_gpu_info_ncurses(1, devices, interface);
+  for (unsigned row = 0; row <= count; ++row) {
+    char line[32] = {0};
+    int pid = -1;
+    mvwinnstr(interface->process.process_win, row + 1, 0, line, sizeof(line) - 1);
+    int parsed = sscanf(line, "%d", &pid);
+    CHECK(row == count ? parsed != 1 : (parsed == 1 && pid == expected[row]));
+  }
+cleanup:
+  return failure == NULL;
+}
+
+static bool check_live_filter_editor(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(27, 47));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  struct gpu_process processes[4] = {0};
+  const enum gpu_process_type types[] = {gpu_process_graphical, gpu_process_compute, gpu_process_graphical_compute,
+                                         gpu_process_unknown};
+  const char *users[] = {"root", "demo", "demo", NULL};
+  for (unsigned i = 0; i < 4; ++i) {
+    processes[i].pid = 1000 + i;
+    processes[i].type = types[i];
+    if (users[i])
+      SET_GPUINFO_PROCESS(&processes[i], user_name, (char *)users[i]);
+    SET_GPUINFO_PROCESS(&processes[i], cmdline, "python worker");
+  }
+  gpu.processes = processes;
+  gpu.processes_count = 4;
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_device_headers = true;
+  options.hide_plots = true;
+  options.sort_descending_order = false;
+  options.process_fields_displayed = process_default_displayed_field();
+  options.sort_processes_by = process_pid;
+  interface = initialize_curses(1, 1, 0, options);
+  const int all[] = {1000, 1001, 1002, 1003};
+  const int graphics[] = {1000, 1002, 1003};
+  const int demo[] = {1001, 1002};
+  const int unknown[] = {1003};
+  CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
+  interface->options.show_compute_processes = false;
+  CHECK(check_visible_processes(interface, &devices, graphics, ARRAY_SIZE(graphics)));
+  interface->options.show_compute_processes = true;
+  snprintf(interface->options.filter_user_name, sizeof(interface->options.filter_user_name), "demo");
+  CHECK(check_visible_processes(interface, &devices, demo, ARRAY_SIZE(demo)));
+  interface->options.filter_user_name[0] = '\0';
+  CHECK(interface_set_hidden_users(&interface->options, " root , demo "));
+  CHECK(check_visible_processes(interface, &devices, unknown, ARRAY_SIZE(unknown)));
+  CHECK(interface_set_hidden_users(&interface->options, ""));
+
+  interface_key(KEY_F(4), interface);
+  const char *query = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv";
+  for (const char *key = query; *key; ++key)
+    interface_key(*key, interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  CHECK(interface->process.filter_position.offset > 0);
+  CHECK(check_visible_processes(interface, &devices, NULL, 0));
+  interface_key(KEY_HOME, interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  CHECK(interface->process.filter_position.offset == 0);
+  interface_key('x', interface);
+  CHECK(strncmp(interface->process.filter, "x012345", 7) == 0);
+  interface_key(KEY_DC, interface);
+  CHECK(strncmp(interface->process.filter, "x12345", 6) == 0);
+  interface_key(KEY_BACKSPACE, interface);
+  interface_key('0', interface);
+  CHECK(strcmp(interface->process.filter, query) == 0);
+  interface_key(KEY_END, interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  for (unsigned i = 0; i < strlen(query); ++i)
+    interface_key(KEY_LEFT, interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  CHECK(interface->process.filter_position.offset == 0);
+  interface_key(KEY_END, interface);
+  CHECK(resize_terminal(40, 120));
+  update_window_size_to_terminal_size(interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  CHECK(interface->process.filter_position.offset == 0);
+  CHECK(resize_terminal(27, 47));
+  update_window_size_to_terminal_size(interface);
+  CHECK(check_live_filter_view(interface, &devices));
+  CHECK(interface->process.filter_position.offset > 0);
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  char line[256] = {0};
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "Filter: 0123456789...", 21) == 0);
+  interface_key('/', interface);
+  CHECK(interface->process.filter_position.cursor == strlen(query));
+  interface_key(27, interface);
+  CHECK(!interface_is_typing_filter(interface));
+  CHECK(!interface->process.filter[0]);
+  CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
+
+  // Applying a short query must leave its label visible at 80 columns.
+  CHECK(resize_terminal(30, 80));
+  update_window_size_to_terminal_size(interface);
+  interface_key('/', interface);
+  for (const char *key = "PYTHON"; *key; ++key)
+    interface_key(*key, interface);
+  interface_key('\n', interface);
+  CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
+  CHECK(strstr(line, "F4: Filter"));
+  CHECK(line[79] == ' ');
+  interface_key('/', interface);
+  interface_key(21, interface);
+  CHECK(interface->process.filter_position.cursor == 0);
+  CHECK(interface->process.filter_position.offset == 0);
+  CHECK(check_live_filter_view(interface, &devices));
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
   unsigned cases = 0;
@@ -301,6 +655,14 @@ int main(void) {
         fprintf(stderr, "Merged chart legend check failed: style=%u newest_left=%u: %s\n", styles[s], newest_left, failure);
         return EXIT_FAILURE;
       }
+  if (!check_text_editor()) {
+    fprintf(stderr, "Hidden users editor check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_live_filter_editor()) {
+    fprintf(stderr, "Live filter editor check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   printf("%u runtime layout checks passed\n", cases);
   return EXIT_SUCCESS;
 }

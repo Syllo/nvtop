@@ -86,6 +86,14 @@ static char *ini_strncpy0(char *dest, const char *src, size_t size) {
   return dest;
 }
 
+/* Read a chunk of a line to discard. The reader keeps NUL bytes, which hide
+   the end of the chunk from strlen(): fill the buffer with spaces first, so a
+   newline anywhere in it was read. Return false at the end of the stream. */
+static int ini_read_chunk(ini_reader reader, char *chunk, size_t size, void *stream) {
+  memset(chunk, ' ', size);
+  return reader(chunk, (int)size, stream) != NULL;
+}
+
 /* See documentation in header file. */
 int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void *user) {
   /* Uses a fair bit of stack (use heap instead if you need to) */
@@ -112,7 +120,6 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
   int lineno = 0;
   int error = 0;
   char abyss[16]; /* Used to consume input when a line is too long. */
-  size_t abyss_len;
 
   assert(reader != NULL);
   assert(stream != NULL);
@@ -154,15 +161,23 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
 
     lineno++;
 
-    /* If line exceeded INI_MAX_LINE bytes, discard till end of line. */
-    if (offset == max_line - 1 && line[offset - 1] != '\n') {
-      while (reader(abyss, sizeof(abyss), stream) != NULL) {
-        if (!error)
-          error = lineno;
-        abyss_len = strlen(abyss);
-        if (abyss_len > 0 && abyss[abyss_len - 1] == '\n')
-          break;
-      }
+    /* If line exceeded INI_MAX_LINE bytes, discard till end of line. Never pass
+       the truncated line to the handler, so no value is set cut short, and keep
+       parsing the next lines. A full buffer without a newline is complete when
+       the stream ends or only the line ending follows. */
+    if (offset == max_line - 1 && line[offset - 1] != '\n' && ini_read_chunk(reader, abyss, sizeof(abyss), stream) &&
+        strcmp(abyss, "\n") != 0 && strcmp(abyss, "\r\n") != 0) {
+      if (!error)
+        error = lineno;
+      while (!memchr(abyss, '\n', sizeof(abyss)) && ini_read_chunk(reader, abyss, sizeof(abyss), stream))
+        ;
+#if INI_ALLOW_MULTILINE
+      prev_name[0] = '\0';
+#endif
+#if INI_STOP_ON_FIRST_ERROR
+      break;
+#endif
+      continue;
     }
 
     start = line;

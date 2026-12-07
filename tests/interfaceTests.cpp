@@ -24,10 +24,12 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <string>
 #include <unistd.h>
 #include <vector>
 
 extern "C" {
+#include "ini.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_layout_selection.h"
@@ -1256,6 +1258,184 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   options.dynamic_memory_units = false;
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_TRUE(options.dynamic_memory_units);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, HiddenUsersConfig) {
+  char config_path[] = "/tmp/interface-hidden-users-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  options.sort_processes_by = process_memory;
+  options.process_fields_displayed = process_default_displayed_field();
+  const struct {
+    const char *input;
+    const char *expected;
+  } lists[] = {{"root,demo", "root,demo"},
+               {" root ,\t demo \t", "root,demo"},
+               {"demo", "demo"},
+               {"", ""},
+               {" \t ", ""}};
+  for (const auto &entry : lists) {
+    SCOPED_TRACE(entry.input);
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nHideUsers = %s\n", entry.input);
+    fclose(config);
+    snprintf(options.hide_user_names, sizeof(options.hide_user_names), "old");
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_STREQ(options.hide_user_names, entry.expected);
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    snprintf(options.hide_user_names, sizeof(options.hide_user_names), "old");
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_STREQ(options.hide_user_names, entry.expected);
+  }
+
+  // The full 255-character setting must survive the INI parser's line buffer.
+  std::string longest(sizeof(options.hide_user_names) - 1, 'a');
+  ASSERT_TRUE(interface_set_hidden_users(&options, longest.c_str()));
+  interface_keep_process_filters_for_saving(&options); // As setup does.
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  options.hide_user_names[0] = '\0';
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_STREQ(options.hide_user_names, longest.c_str());
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+static int count_ini_value_length(void *user, const char *, const char *, const char *value) {
+  *static_cast<size_t *>(user) = strlen(value);
+  return 1;
+}
+
+TEST(InterfaceOptions, IniLineFillingBuffer) {
+  // A line filling the parser's buffer is complete when the input ends or only
+  // its newline follows; any other continuation makes it overlong.
+  const std::string prefix = "a=";
+  const std::string line = prefix + std::string(INI_MAX_LINE - 1 - prefix.size(), 'v');
+  for (const char *ending : {"", "\n", "\r\n"}) {
+    SCOPED_TRACE(strlen(ending));
+    size_t length = 0;
+    EXPECT_EQ(ini_parse_string((line + ending).c_str(), count_ini_value_length, &length), 0);
+    EXPECT_EQ(length, line.size() - prefix.size());
+  }
+  for (const char *ending : {"v", "vv\n", "\rv"}) {
+    SCOPED_TRACE(ending);
+    size_t length = 0;
+    EXPECT_EQ(ini_parse_string((line + ending + "\nb=1\n").c_str(), count_ini_value_length, &length), 1);
+    EXPECT_EQ(length, 1u); // Only b was handled.
+  }
+}
+
+TEST(InterfaceOptions, IniLineFillingBufferFollowedByNul) {
+  // fgets keeps NUL bytes, so the lookahead after a full buffer can look empty.
+  char path[] = "/tmp/interface-ini-nul-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_NE(fd, -1);
+  FILE *file = fdopen(fd, "w");
+  ASSERT_NE(file, nullptr);
+  const std::string line = "a=" + std::string(INI_MAX_LINE - 3, 'v');
+  fwrite(line.data(), 1, line.size(), file);
+  fwrite("\0v\nb=1\n", 1, 7, file);
+  fclose(file);
+  size_t length = 0;
+  EXPECT_EQ(ini_parse(path, count_ini_value_length, &length), 1);
+  EXPECT_EQ(length, 1u); // Only b was handled.
+  EXPECT_EQ(std::remove(path), 0);
+}
+
+TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
+  char config_path[] = "/tmp/interface-cli-filters-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  // Graphics only, the opposite of the -t compute override below.
+  fprintf(config, "[ProcessListOption]\nShowGraphicalProcesses = true\nShowComputeProcesses = false\n"
+                  "FilterUser = bob\nHideUsers = root\n");
+  fclose(config);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  options.sort_processes_by = process_memory;
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  ASSERT_TRUE(options.show_graphical_processes);
+  ASSERT_FALSE(options.show_compute_processes);
+  // Override the filters as -t compute, --user alice and -U demo do.
+  options.show_graphical_processes = false;
+  options.show_compute_processes = true;
+  ASSERT_TRUE(interface_set_filter_user(&options, "alice"));
+  ASSERT_TRUE(interface_set_hidden_users(&options, "demo"));
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  // The overrides stay in effect for this run.
+  EXPECT_FALSE(options.show_graphical_processes);
+  EXPECT_TRUE(options.show_compute_processes);
+  EXPECT_STREQ(options.filter_user_name, "alice");
+  EXPECT_STREQ(options.hide_user_names, "demo");
+
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_TRUE(options.show_graphical_processes);
+  EXPECT_FALSE(options.show_compute_processes);
+  EXPECT_STREQ(options.filter_user_name, "bob");
+  EXPECT_STREQ(options.hide_user_names, "root");
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, FilterUser) {
+  nvtop_interface_option options = {};
+  EXPECT_TRUE(interface_set_filter_user(&options, "  alice\t"));
+  EXPECT_STREQ(options.filter_user_name, "alice");
+  std::string longest(sizeof(options.filter_user_name) - 1, 'a');
+  EXPECT_TRUE(interface_set_filter_user(&options, longest.c_str()));
+  EXPECT_STREQ(options.filter_user_name, longest.c_str());
+  for (const std::string &input :
+       {std::string("bob demo"), std::string("bob\x01"), std::string(sizeof(options.filter_user_name), 'a')}) {
+    SCOPED_TRACE(input);
+    EXPECT_FALSE(interface_set_filter_user(&options, input.c_str()));
+    EXPECT_STREQ(options.filter_user_name, longest.c_str());
+  }
+  EXPECT_TRUE(interface_set_filter_user(&options, " "));
+  EXPECT_STREQ(options.filter_user_name, "");
+}
+
+TEST(InterfaceOptions, InvalidHiddenUsersConfigKeepsCurrent) {
+  char config_path[] = "/tmp/interface-invalid-hidden-users-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  options.sort_processes_by = process_memory;
+  options.process_fields_displayed = process_default_displayed_field();
+  const std::vector<std::string> invalid_lists = {
+      "root,,demo", ",demo", "demo,", "demo, ", "root demo", "root, \t,demo", "root\tdemo", "root\x01",
+      std::string(sizeof(options.hide_user_names), 'a'),
+      std::string(sizeof(options.hide_user_names) - 1, 'a') + ",demo",
+      // The parser must reject the whole physical line, not accept its prefix.
+      "root" + std::string(600, ' ') + "demo"};
+  for (const char *current : {"", "demo"}) {
+    for (const auto &input : invalid_lists) {
+      SCOPED_TRACE(input);
+      snprintf(options.hide_user_names, sizeof(options.hide_user_names), "%s", current);
+      EXPECT_FALSE(interface_set_hidden_users(&options, input.c_str()));
+      EXPECT_STREQ(options.hide_user_names, current);
+      FILE *config = fopen(config_path, "w");
+      ASSERT_NE(config, nullptr);
+      fprintf(config, "[ProcessListOption]\nHideUsers = %s\nShowComputeProcesses = false\n", input.c_str());
+      fclose(config);
+      options.show_compute_processes = true;
+      ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+      EXPECT_STREQ(options.hide_user_names, current);
+      EXPECT_FALSE(options.show_compute_processes);
+    }
+  }
 
   EXPECT_EQ(std::remove(config_path), 0);
 }

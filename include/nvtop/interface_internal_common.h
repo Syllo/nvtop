@@ -158,6 +158,12 @@ struct setup_window {
   WINDOW *single;
   WINDOW *split[2];
   unsigned options_selected[2];
+  // Text option (Hide users, Show only user) being edited in the process list section
+  bool editing_text;
+  bool text_invalid;
+  unsigned text_option;
+  char text_edit[256];
+  struct text_entry_position text_position;
 };
 
 // Keep gpu information every 1 second for 10 minutes

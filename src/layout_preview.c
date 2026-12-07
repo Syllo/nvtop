@@ -558,8 +558,8 @@ int main(int argc, char **argv) {
     draw_gpu_info_ncurses(monitored_count, &monitored, interface);
     draw_preview_shortcuts(interface, monitored_count);
     int key = read_preview_key(&input_state, interval);
-    // Query input takes precedence over the preview's q, d and t shortcuts.
-    if (interface_is_typing_filter(interface) && key != ERR && key != KEY_RESIZE) {
+    // Text input takes precedence over the preview's q, d and t shortcuts.
+    if (interface_is_typing_text(interface) && key != ERR && key != KEY_RESIZE) {
       interface_key(key, interface);
       continue;
     }
@@ -570,9 +570,13 @@ int main(int argc, char **argv) {
     }
     if (key == 'q' || ((key == 27 || key == KEY_F(10)) && is_escape_for_quit(interface)))
       break;
-    if (key == KEY_RESIZE)
-      update_window_size_to_terminal_size(interface);
-    else if (key == 't' && !interface->setup_win.visible) {
+    if (key == KEY_RESIZE) {
+      // Refreshing after the signal handler's rebuild can queue another resize.
+      // Avoid restoring cooked terminal input a second time as typing resumes.
+      if (getbegy(interface->shortcut_window) != getmaxy(stdscr) - 1 ||
+          getmaxx(interface->shortcut_window) != getmaxx(stdscr))
+        update_window_size_to_terminal_size(interface);
+    } else if (key == 't' && !interface->setup_win.visible) {
       interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
       update_window_size_to_terminal_size(interface);
     } else if (key != ERR && key != KEY_F(9) && key != KEY_F(12)) {

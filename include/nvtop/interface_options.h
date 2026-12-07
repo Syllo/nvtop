@@ -61,6 +61,15 @@ typedef struct nvtop_interface_option_struct {
   bool show_compute_processes;                      // Show the processes doing compute work
   char filter_user_name[64];                        // Show only this user processes, empty string for all users
   char hide_user_names[256];                        // Comma separated users whose processes are hidden
+  // The process filters F12 saves, as loaded from the configuration file or set
+  // in setup. The command line filters only override the fields above for the
+  // current run, so they are never saved.
+  struct {
+    bool show_graphical_processes;
+    bool show_compute_processes;
+    char filter_user_name[64];
+    char hide_user_names[256];
+  } saved_process_filters;
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface
   bool has_gpu_info_bar;                            // Show the dynamic GPU parameters (clock domains, NVLink errors)
   bool has_all_info_bar;                            // Show the static specs and the secondary clock domains
@@ -131,6 +140,18 @@ bool interface_compute_sriov_roots(unsigned num_devices, unsigned num_monitored,
                                    const nvtop_interface_gpu_opts *gpu_opts, int *roots);
 
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
+
+// Normalize a comma separated list of nonempty names without internal whitespace.
+// Empty input clears the list. Invalid or overlong input leaves it unchanged.
+bool interface_set_hidden_users(nvtop_interface_option *options, const char *input);
+
+// Set the only user whose processes are shown, trimming surrounding whitespace.
+// Empty input shows all users. A name with whitespace, control characters or
+// too long to fit leaves the option unchanged and returns false.
+bool interface_set_filter_user(nvtop_interface_option *options, const char *input);
+
+// Make the process filters in effect the ones F12 saves.
+void interface_keep_process_filters_for_saving(nvtop_interface_option *options);
 
 bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop_interface_option *options);
 

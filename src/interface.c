@@ -1842,11 +1842,10 @@ static bool process_matches_filter(const struct gpu_process *process, const char
   return false;
 }
 
-// Names in the comma separated list are matched exactly, spaces after a comma are skipped
+// The list is normalized by interface_set_hidden_users; names are matched exactly.
 static bool user_in_list(const char *user, const char *list) {
   size_t user_len = strlen(user);
   for (const char *name = list; *name;) {
-    name += strspn(name, " ");
     size_t name_len = strcspn(name, ",");
     if (name_len == user_len && strncmp(name, user, user_len) == 0)
       return true;
@@ -2898,6 +2897,11 @@ static void handle_process_filter_keypress(int keyId, struct nvtop_interface *in
 
 bool interface_is_typing_filter(const struct nvtop_interface *interface) {
   return !interface->setup_win.visible && interface->process.option_window.state == nvtop_option_state_filter;
+}
+
+bool interface_is_typing_text(const struct nvtop_interface *interface) {
+  return interface_is_typing_filter(interface) ||
+         (interface->setup_win.visible && interface->setup_win.editing_text);
 }
 
 void interface_key(int keyId, struct nvtop_interface *interface) {
