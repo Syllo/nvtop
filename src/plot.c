@@ -105,7 +105,8 @@ static inline int data_level(double rows, double data, double increment) {
 
 static void draw_plot_legend(WINDOW *win, int rows, int cols, unsigned num_lines, bool legend_left,
                              char legend[MAX_LINES_PER_PLOT][PLOT_MAX_LEGEND_SIZE]) {
-  for (unsigned i = 0; i < num_lines && (int)i < rows - 1; ++i) {
+  // This window contains only the graph; its border and time axis are outside.
+  for (unsigned i = 0; i < num_lines && (int)i < rows; ++i) {
     size_t length = strlen(legend[i]);
     wcolor_set(win, plot_line_colors[i], NULL);
     if (legend_left)

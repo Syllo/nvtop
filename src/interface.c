@@ -432,6 +432,37 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
   interface->process.option_window.input_number = 0;
 }
 
+// Keep titles inside the top border, including when a device name is wider
+// than its chart. A one-row subwindow clips text by terminal cells.
+static void draw_plot_device_title(struct plot_window *plot, unsigned box_x, unsigned cols,
+                                   const nvtop_interface_option *options) {
+  unsigned title_cols = cols > 4 ? cols - 4 : 0;
+  if (!title_cols)
+    return;
+  // The spare cell distinguishes an exact fit from a truncated title.
+  WINDOW *title = derwin(plot->win, 1, title_cols + 1, 0, box_x + 3);
+  if (!title)
+    return;
+  int result = OK;
+  for (unsigned i = 0; i < plot->num_devices_to_plot && result != ERR; ++i) {
+    unsigned id = plot->devices_ids[i];
+    const struct gpu_info *device = options->gpu_specific_opts[id].linkedGpu;
+    result = wprintw(title, "%s%u", i ? ", " : "", id);
+    if (result != ERR && device && GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name))
+      result = wprintw(title, ": %s", device->static_info.device_name);
+  }
+  unsigned used_cols = (unsigned)getcurx(title);
+  bool truncated = result == ERR || used_cols > title_cols;
+  delwin(title);
+  if (truncated) {
+    used_cols = title_cols;
+    unsigned dots = min(3u, used_cols);
+    mvwhline(plot->win, 0, box_x + 3 + used_cols - dots, '.', dots);
+  }
+  mvwaddch(plot->win, 0, box_x + 2, ' ');
+  mvwaddch(plot->win, 0, box_x + 3 + used_cols, ' ');
+}
+
 static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_position *position,
                                     nvtop_interface_option *options) {
   unsigned box_x = 3;
@@ -440,6 +471,8 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
   unsigned cols = position->sizeX - box_x - 2;
   plot->plot_window = newwin(rows, cols, position->posY + top, position->posX + box_x + 1);
   draw_rectangle(plot->win, box_x, 0, cols + 2, rows + 2);
+  if (options->hide_device_headers)
+    draw_plot_device_title(plot, box_x, cols, options);
   mvwprintw(plot->win, top + rows * 3 / 4, 0, " 25");
   mvwprintw(plot->win, top + rows / 4, 0, " 75");
   mvwprintw(plot->win, top + rows / 2, 0, " 50");
@@ -2675,8 +2708,8 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
     unsigned dev_id = plot_win->devices_ids[i];
     plot_info_to_draw to_draw = interface->options.gpu_specific_opts[dev_id].to_draw;
     struct gpu_info *device = get_device_by_id(devices, dev_id);
-    // Compact legends drop the unit name: "0 45%"
-    const char *unit = device ? DEVICE_UNIT_NAME(device) : "GPU";
+    // The chart title identifies the device when its header is hidden.
+    const char *unit = interface->options.hide_device_headers ? "" : device ? DEVICE_UNIT_NAME(device) : "GPU";
     const char *memory_label = interface->devices_win[dev_id].memory_plot_system_memory ? "ram" : "mem";
     unsigned data_ring_index = 0;
     for (enum plot_information info = plot_gpu_rate; info < plot_information_count; ++info) {

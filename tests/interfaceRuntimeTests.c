@@ -23,12 +23,14 @@
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 static unsigned layouts;
 static const char *failure;
 static struct gpu_vendor test_vendor = {.name = "Runtime test"};
+static struct gpu_vendor test_npu_vendor = {.name = "Runtime NPU test", .processing_unit = gpu_processing_unit_npu};
 
 WINDOW *__real_newwin(int rows, int cols, int y, int x);
 WINDOW *__wrap_newwin(int rows, int cols, int y, int x) {
@@ -79,6 +81,8 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
   LIST_HEAD(devices);
   for (unsigned i = 0; i < device_count; ++i) {
     initialize_gpu(&gpus[i], i, extra_rows);
+    if (i % 2)
+      gpus[i].vendor = &test_npu_vendor;
     list_add_tail(&gpus[i].list, &devices);
   }
   nvtop_interface_option options = {0};
@@ -140,10 +144,24 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
     WINDOW *plot = interface->plots[i].win;
     CHECK(getbegx(plot) >= 0 && getbegx(plot) + getmaxx(plot) <= getmaxx(stdscr));
     CHECK(getbegy(plot) >= 0 && getbegy(plot) + getmaxy(plot) <= getmaxy(stdscr) - 1);
-    CHECK(getbegx(interface->plots[i].plot_window) == getbegx(plot) + 4);
+    WINDOW *inner = interface->plots[i].plot_window;
+    CHECK(getbegy(inner) == getbegy(plot) + 1);
+    CHECK(getbegx(inner) == getbegx(plot) + 4);
+    CHECK((mvwinch(plot, 0, 3) & A_CHARTEXT) == (ACS_ULCORNER & A_CHARTEXT));
+    CHECK((mvwinch(plot, 0, getmaxx(plot) - 1) & A_CHARTEXT) == (ACS_URCORNER & A_CHARTEXT));
     char tick[4] = {0};
     mvwinnstr(plot, 1, 0, tick, 3);
     CHECK(strcmp(tick, "100") == 0);
+    char title[256] = {0}, expected[64];
+    unsigned id = interface->plots[i].devices_ids[0];
+    snprintf(expected, sizeof(expected), "%u: Test GPU %u", id, id);
+    mvwinnstr(plot, 0, 0, title, sizeof(title) - 1);
+    CHECK((strstr(title, expected) != NULL) == interface->options.hide_device_headers);
+    char label[PLOT_MAX_LEGEND_SIZE] = {0};
+    const char *prefix = interface->options.hide_device_headers ? "" : id % 2 ? "NPU" : "GPU";
+    snprintf(expected, sizeof(expected), "%s%u %%", prefix, id);
+    mvwinnstr(inner, 0, 0, label, strlen(expected));
+    CHECK(strcmp(label, expected) == 0);
   }
   draw_gpu_info_ncurses(device_count, &devices, interface);
   CHECK(layouts == 1);
@@ -156,6 +174,98 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
   draw_gpu_info_ncurses(device_count, &devices, interface);
   CHECK(layouts == 1);
 
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+static bool check_narrow_title(unsigned devices, bool valid_name) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(8, devices == 1 ? 26 : 45));
+  struct gpu_info gpus[2] = {0};
+  LIST_HEAD(device_list);
+  for (unsigned i = 0; i < devices; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    if (devices == 1) {
+      memset(gpus[i].static_info.device_name, 'N', MAX_DEVICE_NAME - 1);
+      gpus[i].static_info.device_name[MAX_DEVICE_NAME - 1] = '\0';
+    } else {
+      snprintf(gpus[i].static_info.device_name, MAX_DEVICE_NAME, "Name%u", i);
+    }
+    if (!valid_name)
+      RESET_VALID(gpuinfo_device_name_valid, gpus[i].static_info.valid);
+    list_add_tail(&gpus[i].list, &device_list);
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, devices, &device_list, &options);
+  options.hide_device_headers = true;
+  options.hide_processes_list = true;
+  for (unsigned i = 0; i < devices; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  interface = initialize_curses(devices, devices, 0, options);
+  draw_gpu_info_ncurses(devices, &device_list, interface);
+  CHECK(interface->num_plots == 1);
+  WINDOW *plot = interface->plots[0].win;
+  char title[128] = {0};
+  mvwinnstr(plot, 0, 0, title, sizeof(title) - 1);
+  CHECK(strstr(title, " 0") != NULL);
+  if (devices == 2) {
+    CHECK(strstr(title, valid_name ? "0: Name0, 1: Name1" : "0, 1") != NULL);
+  } else {
+    CHECK((strstr(title, "0: N") != NULL) == valid_name);
+    CHECK((strstr(title, "...") != NULL) == valid_name);
+  }
+  CHECK((mvwinch(plot, 0, 3) & A_CHARTEXT) == (ACS_ULCORNER & A_CHARTEXT));
+  CHECK((mvwinch(plot, 0, getmaxx(plot) - 1) & A_CHARTEXT) == (ACS_URCORNER & A_CHARTEXT));
+  CHECK((mvwinch(plot, 0, getmaxx(plot) - 2) & A_CHARTEXT) == (ACS_HLINE & A_CHARTEXT));
+  CHECK(getmaxy(interface->plots[0].plot_window) == 5);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+static bool check_merged_plot_legends(enum nvtop_plot_style style, bool newest_left) {
+  enum { devices = 4 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(30, 47));
+  struct gpu_info gpus[devices] = {0};
+  LIST_HEAD(device_list);
+  for (unsigned i = 0; i < devices; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    list_add_tail(&gpus[i].list, &device_list);
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, devices, &device_list, &options);
+  options.group_headers_with_plots = true;
+  options.hide_device_headers = true;
+  options.plot_style = style;
+  options.plot_left_to_right = newest_left;
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < devices; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  options.gpu_specific_opts[2].to_draw = plot_add_draw_info(plot_gpu_temperature, options.gpu_specific_opts[2].to_draw);
+  options.gpu_specific_opts[3].to_draw = plot_remove_draw_info(plot_gpu_mem_rate, options.gpu_specific_opts[3].to_draw);
+  interface = initialize_curses(devices, devices, 0, options);
+  save_current_data_to_ring(&device_list, interface);
+  draw_gpu_info_ncurses(devices, &device_list, interface);
+  CHECK(interface->num_plots == 3);
+  struct plot_window *plot = &interface->plots[2];
+  CHECK(plot->num_devices_to_plot == 2);
+  CHECK(plot->devices_ids[0] == 2 && plot->devices_ids[1] == 3);
+  CHECK(getbegy(plot->win) == 14 && getmaxy(plot->win) == 7 && getmaxx(plot->win) == 45);
+  CHECK(getmaxy(plot->plot_window) == 5 && getmaxx(plot->plot_window) == 40);
+  const char *legends[] = {"2 %", "2 mem%", "2 temp(c)", "3 %"};
+  for (unsigned row = 0; row < 4; ++row) {
+    int x = newest_left ? getmaxx(plot->plot_window) - (int)strlen(legends[row]) : 0;
+    char label[PLOT_MAX_LEGEND_SIZE] = {0};
+    mvwinnstr(plot->plot_window, row, x, label, strlen(legends[row]));
+    CHECK(strcmp(label, legends[row]) == 0);
+    CHECK(PAIR_NUMBER(mvwinch(plot->plot_window, row, x)) == 7 + row);
+  }
+  CHECK((mvwinch(plot->win, 6, 3) & A_CHARTEXT) == (ACS_LLCORNER & A_CHARTEXT));
+  CHECK((mvwinch(plot->win, 6, 44) & A_CHARTEXT) == (ACS_LRCORNER & A_CHARTEXT));
 cleanup:
   if (interface)
     clean_ncurses(interface);
@@ -178,6 +288,19 @@ int main(void) {
             }
             ++cases;
           }
+  for (unsigned devices = 1; devices <= 2; ++devices)
+    for (unsigned valid_name = 0; valid_name < 2; ++valid_name)
+      if (!check_narrow_title(devices, valid_name)) {
+        fprintf(stderr, "Chart title check failed: devices=%u valid_name=%u: %s\n", devices, valid_name, failure);
+        return EXIT_FAILURE;
+      }
+  const enum nvtop_plot_style styles[] = {nvtop_plot_style_line, nvtop_plot_style_braille};
+  for (unsigned s = 0; s < sizeof(styles) / sizeof(*styles); ++s)
+    for (unsigned newest_left = 0; newest_left < 2; ++newest_left)
+      if (!check_merged_plot_legends(styles[s], newest_left)) {
+        fprintf(stderr, "Merged chart legend check failed: style=%u newest_left=%u: %s\n", styles[s], newest_left, failure);
+        return EXIT_FAILURE;
+      }
   printf("%u runtime layout checks passed\n", cases);
   return EXIT_SUCCESS;
 }

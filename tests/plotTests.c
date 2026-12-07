@@ -257,6 +257,9 @@ static int test_time_axis_bounds_and_order(void) {
 
 // Braille renderer tests.
 
+// Glyph tests inspect the whole plotting window, including legend positions.
+static char no_legend[MAX_LINES_PER_PLOT][PLOT_MAX_LEGEND_SIZE] = {0};
+
 // Plot num_shown samples per line given in screen order, sample-major. The
 // renderer also takes samples preceding the oldest shown one, which are not
 // shown: one here, repeating the oldest shown sample. With several metrics,
@@ -273,7 +276,7 @@ static void plot_shown(WINDOW *win, struct nvtop_braille_plot *state, size_t num
   for (unsigned line = 0; line < num_lines; ++line)
     extended[hidden * num_lines + line] = data[oldest * num_lines + line];
   werase(win);
-  nvtop_line_plot(win, num_shown + 1, extended, num_lines, nvtop_plot_style_braille, newest_left, state, legend);
+  nvtop_line_plot(win, num_shown + 1, extended, num_lines, nvtop_plot_style_braille, newest_left, state, no_legend);
 }
 
 // Render one line and compare the braille glyphs of a one-row plot with the
@@ -287,7 +290,7 @@ static int check_glyphs_of(int cols, size_t num_values, const double *values, bo
   CHECK(nvtop_braille_plot_init(&state, 1, (unsigned)cols));
   werase(win);
   if (with_hidden)
-    nvtop_line_plot(win, num_values, values, 1, nvtop_plot_style_braille, newest_left, &state, legend);
+    nvtop_line_plot(win, num_values, values, 1, nvtop_plot_style_braille, newest_left, &state, no_legend);
   else
     plot_shown(win, &state, num_values, 1, values, newest_left);
   for (int x = 0; x < cols; ++x) {
@@ -402,9 +405,8 @@ static int test_lines_apart_keep_colors(void) {
   CHECK(nvtop_braille_plot_init(&state, rows, cols));
   const double levels[] = {100, 0};
   render_steps(win, &state, cols / 2, 2, levels, levels, false);
-  // The legend ("A") is in the top left cell.
   for (int x = 0; x < cols; ++x) {
-    CHECK(x == 0 || (cell_pair(win, 0, x) == PAIR_LINE0 && cell_char(win, 0, x) == glyph(0x09)));
+    CHECK(cell_pair(win, 0, x) == PAIR_LINE0 && cell_char(win, 0, x) == glyph(0x09));
     CHECK(cell_pair(win, 1, x) == PAIR_LINE1 && cell_char(win, 1, x) == glyph(0xc0));
   }
   nvtop_braille_plot_free(&state);
@@ -443,8 +445,7 @@ static int test_free_cell_goes_to_nearest_metric(void) {
   static const short top[4] = {PAIR_LINE0, PAIR_LINE1, PAIR_LINE1, PAIR_LINE0};
   static const short bottom[4] = {PAIR_LINE0 + 3, PAIR_LINE0 + 2, PAIR_LINE0 + 2, PAIR_LINE0 + 3};
   for (int x = 0; x < cols; ++x) {
-    // The legend ("A") is in the top left cell.
-    CHECK(x == 0 || (cell_pair(win, 0, x) == top[x % 4] && is_braille(win, 0, x)));
+    CHECK(cell_pair(win, 0, x) == top[x % 4] && is_braille(win, 0, x));
     CHECK(cell_pair(win, 1, x) == bottom[x % 4] && is_braille(win, 1, x));
   }
   nvtop_braille_plot_free(&state);
@@ -690,8 +691,9 @@ static int check_legend(bool newest_left) {
   WINDOW *win = newwin(rows, cols, 0, 0);
   struct nvtop_braille_plot state;
   CHECK(nvtop_braille_plot_init(&state, rows, cols));
-  const double level[] = {0, 0};
-  render_steps(win, &state, cols / 2, 2, level, level, newest_left);
+  const double data[(cols / 2 + 1) * 2] = {0};
+  werase(win);
+  nvtop_line_plot(win, cols / 2 + 1, data, 2, nvtop_plot_style_braille, newest_left, &state, legend);
   int label_x = newest_left ? cols - 1 : 0;
   CHECK(cell_char(win, 0, label_x) == L'A' && cell_pair(win, 0, label_x) == PAIR_LINE0);
   CHECK(cell_char(win, 1, label_x) == L'B' && cell_pair(win, 1, label_x) == PAIR_LINE1);
@@ -710,7 +712,7 @@ static int test_legend_newest_left(void) { return check_legend(true); }
 // new. The legend corner is skipped. Checked for several numbers of metrics
 // and plot sizes, widths that are not a multiple of the number of metrics
 // included (the oldest group is then only partially visible).
-enum { max_stable_rows = 5, max_stable_cols = 40, stable_steps = 400, legend_width = 12 };
+enum { max_stable_rows = 5, max_stable_cols = 40, stable_steps = 400 };
 
 struct frame {
   wchar_t glyph[max_stable_rows][max_stable_cols];
@@ -725,10 +727,10 @@ static void snapshot(WINDOW *win, int rows, int cols, struct frame *frame) {
     }
 }
 
-// The legend takes one row per line, the bottom row excepted.
+// The legend takes one row per line, up to the full inner height.
 static bool in_legend(int y, int x, unsigned lines, int rows, int cols, bool newest_left) {
   int from_oldest = newest_left ? cols - 1 - x : x;
-  return y < (int)lines && y < rows - 1 && from_oldest < legend_width;
+  return y < (int)lines && y < rows && from_oldest < (int)strlen(legend[y]);
 }
 
 static unsigned next_random(unsigned *seed) {

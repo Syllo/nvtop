@@ -546,7 +546,11 @@ class LayoutPreviewTests(unittest.TestCase):
                     try:
                         session.wait_for(b"SIMULATED")
                         if mask & 1:
-                            self.assertNotIn(b"Demo GPU", session.output)
+                            self.assertNotIn(b"Device 0", session.output)
+                            if not mask & 2:
+                                self.assertIn(b"0: Demo GPU 0", session.output)
+                            else:
+                                self.assertNotIn(b"Demo GPU", session.output)
                         for rows, cols in ((35, 90), (52, 180)):
                             session.resize(rows, cols)
                             session.wait_for(b"SIMULATED")
@@ -643,6 +647,8 @@ class LayoutPreviewTests(unittest.TestCase):
                     session.send(b"jjljj\n\x1b")
                     session.wait_for(b"SIMULATED")
                     self.assertIn(b"GiB", session.output)
+                    if hidden_headers:
+                        self.assertIn(b"0: Demo GPU 0", session.output)
                     rows, cols = (8, 100) if hidden_headers else (30, 136)
                     session.resize(rows, cols)
                     session.wait_for(b"SIMULATED")
