@@ -1,0 +1,339 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+#include "nvtop/extract_gpuinfo.h"
+
+static int test_fstat(int fd, struct stat *buf);
+static int test_open(const char *path, int flags, ...);
+static ssize_t test_pread(int fd, void *buf, size_t size, off_t offset);
+static ssize_t test_pwrite(int fd, const void *buf, size_t size, off_t offset);
+static int test_close(int fd);
+
+// Use real enumeration and shutdown, with DRM devices and profiling files backed by fixtures.
+#define fstat test_fstat
+#define open test_open
+#define pread test_pread
+#define pwrite test_pwrite
+#define close test_close
+#include "../src/extract_gpuinfo_panthor.c"
+#undef fstat
+#undef open
+#undef pread
+#undef pwrite
+#undef close
+
+#define CHECK(condition)                                                                                               \
+  do {                                                                                                                 \
+    if (!(condition)) {                                                                                                \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                                                  \
+      exit(EXIT_FAILURE);                                                                                              \
+    }                                                                                                                  \
+  } while (0)
+
+static char fixture_dir[] = "/tmp/nvtop-panthor-XXXXXX";
+static unsigned fixture_count;
+static struct fixture {
+  char node_path[128];
+  char profile_path[128];
+  ino_t node_inode;
+  int gpu_fd;
+  int profile_fd;
+  bool read_only;
+  bool fail_read;
+  bool fail_enable;
+  bool fail_restore;
+  bool interrupt_read;
+  bool interrupt_write;
+  unsigned open_handles;
+  unsigned enable_writes;
+  unsigned restore_writes;
+  char *nodes[DRM_NODE_MAX];
+  drmDevice device;
+} fixtures[2];
+
+static int test_fstat(int fd, struct stat *buf) {
+  int ret = fstat(fd, buf);
+  if (ret == 0) {
+    for (unsigned i = 0; i < fixture_count; ++i) {
+      if (buf->st_ino == fixtures[i].node_inode) {
+        buf->st_mode = S_IFCHR | 0600;
+        buf->st_rdev = makedev(226, 128 + i);
+        break;
+      }
+    }
+  }
+  return ret;
+}
+
+static int test_open(const char *path, int flags, ...) {
+  for (unsigned i = 0; i < fixture_count; ++i) {
+    struct fixture *fixture = &fixtures[i];
+    char expected[128];
+    snprintf(expected, sizeof(expected), "/sys/dev/char/226:%u/device/profiling", 128 + i);
+    if (strcmp(path, expected))
+      continue;
+    CHECK(flags & O_CLOEXEC);
+    if ((flags & O_ACCMODE) != O_RDONLY && fixture->read_only) {
+      errno = EACCES;
+      return -1;
+    }
+    fixture->profile_fd = open(fixture->profile_path, flags);
+    if (fixture->profile_fd >= 0)
+      ++fixture->open_handles;
+    return fixture->profile_fd;
+  }
+  // A wrong device path must fail without touching the host's sysfs.
+  errno = ENOENT;
+  return -1;
+}
+
+static struct fixture *fixture_for_fd(int fd) {
+  for (unsigned i = 0; i < fixture_count; ++i) {
+    if (fixtures[i].profile_fd == fd)
+      return &fixtures[i];
+  }
+  CHECK(false);
+  return NULL;
+}
+
+static ssize_t test_pread(int fd, void *buf, size_t size, off_t offset) {
+  struct fixture *fixture = fixture_for_fd(fd);
+  if (fixture->interrupt_read) {
+    fixture->interrupt_read = false;
+    errno = EINTR;
+    return -1;
+  }
+  if (fixture->fail_read) {
+    errno = EIO;
+    return -1;
+  }
+  return pread(fd, buf, size, offset);
+}
+
+static ssize_t test_pwrite(int fd, const void *buf, size_t size, off_t offset) {
+  struct fixture *fixture = fixture_for_fd(fd);
+  CHECK(size == 1 && offset == 0);
+  bool enabling = *(const char *)buf == '3';
+  if (fixture->interrupt_write) {
+    fixture->interrupt_write = false;
+    errno = EINTR;
+    return -1;
+  }
+  if ((enabling && fixture->fail_enable) || (!enabling && fixture->fail_restore)) {
+    errno = EIO;
+    return -1;
+  }
+  if (enabling)
+    ++fixture->enable_writes;
+  else
+    ++fixture->restore_writes;
+  return pwrite(fd, buf, size, offset);
+}
+
+static int test_close(int fd) {
+  struct fixture *fixture = fixture_for_fd(fd);
+  CHECK(fixture->open_handles == 1);
+  --fixture->open_handles;
+  fixture->profile_fd = -1;
+  return close(fd);
+}
+
+static int fake_get_devices(uint32_t flags, drmDevicePtr devices[], int max_devices) {
+  (void)flags;
+  if (devices) {
+    CHECK(max_devices >= (int)fixture_count);
+    for (unsigned i = 0; i < fixture_count; ++i)
+      devices[i] = &fixtures[i].device;
+  }
+  return fixture_count;
+}
+
+static void fake_free_devices(drmDevicePtr devices[], int count) {
+  (void)devices;
+  (void)count;
+}
+
+static drmVersionPtr fake_get_version(int fd) {
+  struct stat statbuf;
+  CHECK(fstat(fd, &statbuf) == 0);
+  for (unsigned i = 0; i < fixture_count; ++i) {
+    if (statbuf.st_ino == fixtures[i].node_inode)
+      fixtures[i].gpu_fd = fd;
+  }
+  drmVersionPtr version = calloc(1, sizeof(*version));
+  CHECK(version != NULL);
+  version->name = strdup("panthor");
+  CHECK(version->name != NULL);
+  return version;
+}
+
+static void fake_free_version(drmVersionPtr version) {
+  free(version->name);
+  free(version);
+}
+
+static int fake_get_magic(int fd, drm_magic_t *magic) {
+  (void)fd;
+  (void)magic;
+  return -1;
+}
+
+static void set_profile(unsigned index, const char *value) {
+  FILE *file = fopen(fixtures[index].profile_path, "w");
+  CHECK(file != NULL);
+  CHECK(fputs(value, file) >= 0);
+  CHECK(fclose(file) == 0);
+}
+
+static void check_profile(unsigned index, char value) {
+  FILE *file = fopen(fixtures[index].profile_path, "r");
+  CHECK(file != NULL);
+  CHECK(fgetc(file) == value);
+  CHECK(fgetc(file) == '\n');
+  CHECK(fgetc(file) == EOF);
+  CHECK(fclose(file) == 0);
+}
+
+static void setup(unsigned count) {
+  fixture_count = count;
+  memset(fixtures, 0, sizeof(fixtures));
+  for (unsigned i = 0; i < count; ++i) {
+    struct fixture *fixture = &fixtures[i];
+    fixture->gpu_fd = fixture->profile_fd = -1;
+    snprintf(fixture->node_path, sizeof(fixture->node_path), "%s/renderD%u", fixture_dir, 128 + i);
+    snprintf(fixture->profile_path, sizeof(fixture->profile_path), "%s/profiling%u", fixture_dir, i);
+    int fd = open(fixture->node_path, O_CREAT | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    struct stat statbuf;
+    CHECK(fstat(fd, &statbuf) == 0);
+    fixture->node_inode = statbuf.st_ino;
+    CHECK(close(fd) == 0);
+    fixture->nodes[DRM_NODE_RENDER] = fixture->node_path;
+    fixture->device.nodes = fixture->nodes;
+    fixture->device.available_nodes = 1 << DRM_NODE_RENDER;
+    set_profile(i, "0\n");
+  }
+  CHECK(gpuinfo_panthor_init());
+  drmFuncs.drmGetDevices2 = fake_get_devices;
+  drmFuncs.drmFreeDevices = fake_free_devices;
+  drmFuncs.drmGetVersion = fake_get_version;
+  drmFuncs.drmFreeVersion = fake_free_version;
+  drmFuncs.drmGetMagic = fake_get_magic;
+}
+
+static void discover(struct list_head *devices) {
+  unsigned count = 0;
+  CHECK(gpuinfo_panthor_get_device_handles(devices, &count));
+  CHECK(count == fixture_count);
+  unsigned listed = 0;
+  struct gpu_info *gpu_info;
+  list_for_each_entry(gpu_info, devices, list) {
+    CHECK(container_of(gpu_info, struct gpu_info_mali, base)->version == MALI_PANTHOR);
+    ++listed;
+  }
+  CHECK(listed == count);
+  for (unsigned i = 0; i < count; ++i)
+    CHECK(fixtures[i].open_handles == 0);
+}
+
+static void shutdown_devices(struct list_head *devices) {
+  CHECK(gpuinfo_shutdown_info_extraction(devices));
+  CHECK(list_empty(devices));
+  CHECK(mali_state.gpu_infos == NULL && mali_state.mali_gpu_count == 0);
+  for (unsigned i = 0; i < fixture_count; ++i) {
+    CHECK(fixtures[i].open_handles == 0);
+    CHECK(close(fixtures[i].gpu_fd) == 0);
+    fixtures[i].gpu_fd = -1;
+  }
+  // Cleanup must be harmless when called again.
+  gpuinfo_panthor_shutdown();
+}
+
+static void test_states(void) {
+  for (char original = '0'; original <= '3'; ++original) {
+    setup(1);
+    char value[] = {original, '\n', '\0'};
+    set_profile(0, value);
+    LIST_HEAD(devices);
+    discover(&devices);
+    check_profile(0, '3');
+    CHECK(fixtures[0].enable_writes == (original == '3' ? 0u : 1u));
+    shutdown_devices(&devices);
+    check_profile(0, original);
+    CHECK(fixtures[0].restore_writes == (original == '3' ? 0u : 1u));
+  }
+}
+
+int main(int argc, char **argv) {
+  CHECK(argc == 2);
+  CHECK(mkdtemp(fixture_dir) != NULL);
+  const char *test_case = argv[1];
+  if (!strcmp(test_case, "states")) {
+    test_states();
+  } else {
+    setup(!strcmp(test_case, "multiple") ? 2 : 1);
+    struct fixture *fixture = &fixtures[0];
+    bool enabled = false;
+    bool readable = true;
+    if (!strcmp(test_case, "read_only")) {
+      fixture->read_only = true;
+    } else if (!strcmp(test_case, "read_only_enabled")) {
+      set_profile(0, "3\n");
+      fixture->read_only = true;
+      readable = false;
+    } else if (!strcmp(test_case, "missing")) {
+      CHECK(unlink(fixture->profile_path) == 0);
+      readable = false;
+    } else if (!strcmp(test_case, "malformed")) {
+      set_profile(0, "4\n");
+      readable = false;
+    } else if (!strcmp(test_case, "read_failure")) {
+      fixture->fail_read = true;
+    } else if (!strcmp(test_case, "enable_failure")) {
+      fixture->fail_enable = true;
+    } else if (!strcmp(test_case, "restore_failure") || !strcmp(test_case, "reopen_failure")) {
+      enabled = true;
+    } else if (!strcmp(test_case, "interrupted")) {
+      fixture->interrupt_read = fixture->interrupt_write = true;
+      enabled = true;
+    } else if (!strcmp(test_case, "multiple")) {
+      set_profile(1, "2\n");
+      enabled = true;
+    } else {
+      CHECK(false);
+    }
+    LIST_HEAD(devices);
+    discover(&devices);
+    if (readable)
+      check_profile(0, enabled ? '3' : '0');
+    CHECK((mali_state.gpu_infos[0].model.panthor.sysfs_filename != NULL) == enabled);
+    if (!strcmp(test_case, "restore_failure"))
+      fixture->fail_restore = true;
+    if (!strcmp(test_case, "reopen_failure"))
+      fixture->read_only = true;
+    shutdown_devices(&devices);
+    if (readable)
+      check_profile(0, fixture->fail_restore || !strcmp(test_case, "reopen_failure") ? '3' : '0');
+    if (!strcmp(test_case, "read_only_enabled"))
+      check_profile(0, '3');
+    if (!strcmp(test_case, "malformed"))
+      check_profile(0, '4');
+    if (fixture_count == 2)
+      check_profile(1, '2');
+    if (!enabled)
+      CHECK(fixture->enable_writes == 0 && fixture->restore_writes == 0);
+  }
+  for (unsigned i = 0; i < fixture_count; ++i) {
+    CHECK(unlink(fixtures[i].node_path) == 0);
+    CHECK(unlink(fixtures[i].profile_path) == 0 || errno == ENOENT);
+  }
+  CHECK(rmdir(fixture_dir) == 0);
+  return EXIT_SUCCESS;
+}

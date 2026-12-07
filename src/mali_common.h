@@ -59,7 +59,8 @@ struct panfrost_driver_data {
   char *sysfs_filename;
 };
 struct panthor_driver_data {
-  uint32_t unused;
+  char *sysfs_filename;
+  char original_profiling_state;
 };
 
 struct gpu_info_mali {
