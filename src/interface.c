@@ -424,7 +424,9 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
 
   interface->process.option_window.option_win = newwin(sizeY, option_window_size, posY, posX);
 
-  interface->process.option_window.state = nvtop_option_state_hidden;
+  // Keep editing the existing filter query when a resize rebuilds the windows.
+  if (interface->process.option_window.state != nvtop_option_state_filter)
+    interface->process.option_window.state = nvtop_option_state_hidden;
   interface->process.option_window.previous_state = nvtop_option_state_sort_by;
   interface->process.option_window.offset = 0;
   interface->process.option_window.selected_row = 0;

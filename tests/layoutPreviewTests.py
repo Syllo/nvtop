@@ -194,6 +194,58 @@ class LayoutPreviewTests(unittest.TestCase):
         finally:
             self.assertEqual(session.close(), 0)
 
+    def test_process_filter_in_preview(self):
+        session = PreviewSession(["--gpus", "4"])
+        try:
+            session.wait_for(b"SIMULATED")
+            session.send(b"\x1bOS")  # F4 in xterm.
+            session.wait_for(b"Enter: Apply")
+            query = b"--GPU 2"
+            # Apply before checking the complete query: ncurses transmits
+            # individual edits as terminal updates, not complete strings.
+            session.send(query + b"\n")
+            session.wait_for(query)
+            session.resize(53, 180)
+            session.wait_for(query)
+            self.assertIn(b"10004", session.output)
+            self.assertIn(b"10005", session.output)
+            for pid in (10000, 10001, 10002, 10003, 10006, 10007):
+                self.assertNotIn(str(pid).encode(), session.output)
+
+            # Reopen the retained query and resize while editing it.
+            session.send(b"/")
+            session.wait_for(b"Enter: Apply")
+            session.resize(52, 180)
+            session.wait_for(b"Enter: Apply")
+            self.assertIn(query, session.output)
+            self.assertIn(b"10004", session.output)
+            self.assertNotIn(b"10000", session.output)
+
+            # The preview's quit, dump and layout shortcuts must be query text.
+            session.send(b"\x7f" * len(query) + b"qdt\n")
+            session.wait_for(b"qdt")
+            self.assertIsNone(session.process.poll())
+            session.resize(53, 180)
+            session.wait_for(b"qdt")
+            self.assertNotIn(b"10004", session.output)
+
+            session.send(b"\x1bOS")
+            session.wait_for(b"Enter: Apply")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            self.assertIsNone(session.process.poll())
+            session.resize(52, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertIn(b"10000", session.output)
+            self.assertIn(b"10004", session.output)
+            report = session.dump_report()
+            self.assertEqual(report["layout"], "grouped")
+        finally:
+            # A failed assertion can leave the filter consuming q.
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
+            self.assertEqual(session.close(), 0)
+
     def test_original_layout_at_start(self):
         session = PreviewSession(["--gpus", "4", "--legacy-layout"])
         try:

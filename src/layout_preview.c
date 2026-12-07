@@ -51,7 +51,8 @@ static const char help[] = "Usage: nvtop-layout-preview [options]\n"
                            "  --help              Show this help\n"
                            "\n"
                            "Resize your terminal to explore the layout. Press t to switch layouts,\n"
-                           "F2 to change metrics, header info and monitored GPUs, and q to quit.\n"
+                           "F2 to change metrics, header info and monitored GPUs, F4 or / to filter\n"
+                           "processes, and q to quit.\n"
                            "Press d to stop and print a pasteable layout report (also works in setup).\n"
                            "Settings last for this preview session. All data is simulated; F9 is disabled.\n";
 
@@ -217,12 +218,15 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
 }
 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
-  if (interface->setup_win.visible)
+  // Keep nvtop's filter prompt and applied-query indicator visible.
+  if (interface->setup_win.visible || interface_is_typing_filter(interface) || interface->process.filter[0])
     return;
   char text[160];
+  bool can_filter = !interface->options.hide_processes_list &&
+                    process_field_displayed_count(interface->options.process_fields_displayed) > 0;
   snprintf(text, sizeof(text),
-           "SIMULATED | %u GPUs | layout: %s | d: dump & quit | t: switch layout | F2: setup | q: quit", count,
-           interface->options.group_headers_with_plots ? "grouped" : "original");
+           "SIMULATED | %u GPUs | layout: %s | %sd: dump & quit | t: switch layout | F2: setup | q: quit", count,
+           interface->options.group_headers_with_plots ? "grouped" : "original", can_filter ? "F4: filter | " : "");
   WINDOW *window = interface->shortcut_window;
   werase(window);
   waddnstr(window, text, getmaxx(window) - 1);
@@ -554,6 +558,11 @@ int main(int argc, char **argv) {
     draw_gpu_info_ncurses(monitored_count, &monitored, interface);
     draw_preview_shortcuts(interface, monitored_count);
     int key = read_preview_key(&input_state, interval);
+    // Query input takes precedence over the preview's q, d and t shortcuts.
+    if (interface_is_typing_filter(interface) && key != ERR && key != KEY_RESIZE) {
+      interface_key(key, interface);
+      continue;
+    }
     if (key == 'd') {
       dump_requested = true;
       report = capture_preview_report(interface, extra_rows);
