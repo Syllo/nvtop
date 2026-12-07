@@ -70,10 +70,19 @@ Use the legacy bracketed pipe utilization meters instead of the graphical meters
 Print the help and exit.
 .TP
 .BR \-s ", " \-\-snapshot
-Output the current GPU stats without ncurses, then exit (useful for scripting).
+Output the current GPU stats without ncurses, then exit (useful for scripting). Like the other snapshot settings, the process list ignores the configuration file: only the \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR filters of the command line apply.
 .TP
 .BR \-l ", " \-\-loop
 Keep outputting the current GPU stats without ncurses in a loop.
+.TP
+.BR \-t ", " \-\-type =\fItype\fR
+Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). When given more than once, the last one applies. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
+.TP
+.BR \-\-user =\fIusername\fR
+Show only the processes belonging to \fIusername\fR. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
+.TP
+.BR \-U ", " \-\-hide\-user =\fIuser1,user2\fR
+Hide the processes belonging to any user of the comma separated list. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
 
 .SH INTERACTIVE SETUP WINDOW
 .TP
@@ -86,10 +95,12 @@ This section deals with general interface options. \fBColor support\fR and \fBin
 This section deals with device headers. You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host. The system RAM option is shown only when at least one monitored device shares its memory with the host.
 .TP
 .I Chart
-This section deals with the line plots. You can \fBreverse the plot direction\fR, \fBchoose between finer plot lines (Unicode braille dots) and the legacy line style\fR and \fBselect which metric is being shown in the plots\fR. The entry of a device sharing its memory with the host also offers to \fBshow the system RAM instead of the device memory\fR for that device. The available metrics are GPU utilization, GPU memory utilization, encoder rate, decoder rate, temperature, power draw rate, fan speed, GPU clock rate, GPU memory clock rate, effective load rate and PCIe RX / TX load. The PCIe RX and TX load are the receive and transmit throughput expressed as a percentage of the maximum link bandwidth (link generation times link width).
+This section deals with the line plots. You can \fBreverse the plot direction\fR, \fBchoose between finer plot lines (Unicode braille dots) and the legacy line style\fR, \fBshow the latest value in the plot legends\fR and \fBselect which metric is being shown in the plots\fR. When device headers are hidden, the top border lists the plotted devices as \fB0: Name, 1: Name\fR, ending with an ellipsis when the names do not fit. The legends also omit the processing unit prefix in this mode, using labels such as \fB2 %\fR and \fB2 mem%\fR. The entry of a device sharing its memory with the host also offers to \fBshow the system RAM instead of the device memory\fR for that device. The available metrics are GPU utilization, GPU memory utilization, encoder rate, decoder rate, temperature, power draw rate, fan speed, GPU clock rate, GPU memory clock rate, effective load rate and PCIe RX / TX load. The PCIe RX and TX load are the receive and transmit throughput expressed as a percentage of the maximum link bandwidth (link generation times link width).
 .TP
 .I Processes
-This section deals with the process list (bottom of the interface). You can \fBscale the process memory units automatically\fR, \fBselect the sort order\fR, \fBselect the metric by which to sort the processes by\fR and \fBselect which metric is displayed\fR.
+This section deals with the process list (bottom of the interface). \fBHide users\fR edits a comma-separated list of users whose processes are hidden. Press \fBEnter\fR to start editing, \fBEscape\fR (or \fBEnter\fR) to validate and apply the list, and \fBCtrl+U\fR to clear the input. Spaces around each name are removed; empty names between commas and whitespace inside a name are rejected. Invalid input stays in edit mode for correction. The same validation applies when loading \fBHideUsers\fR from the configuration file; invalid lists leave the current setting unchanged. The list can contain at most 255 characters after spaces around names are removed. An empty list hides no users. After applying, \fBEscape\fR exits setup and \fBF12\fR saves the list. \fBShow only user\fR is edited the same way and sets the single user whose processes are shown, like \fB\-\-user\fR; surrounding spaces are removed, whitespace inside the name is rejected and an empty name shows all users. \fBF12\fR saves it as \fBFilterUser\fR. The type and user filters of the command line (\fB\-t\fR, \fB\-\-user\fR, \fB\-U\fR) apply to the current run only: \fBF12\fR saves the values of this section, and editing one of them here makes it the saved value. You can \fBscale the process memory units automatically\fR, \fBselect the sort order\fR, \fBselect multiple sort keys\fR, \fBfilter the graphics or compute processes out\fR and \fBselect which metric is displayed\fR.
+
+In \fBSort by\fR, \fBEnter\fR adds an unselected field as the next sort key or removes a selected field. One selected field is marked \fB[*]\fR; multiple selected fields are numbered \fB[1]\fR, \fB[2]\fR, and so on, in priority order. A later key sorts only processes equal on all earlier keys. On a selected field, \fB+\fR raises its priority and \fB-\fR lowers it, swapping it with the neighbouring key. Removing a key renumbers the others; at least one key remains when sortable fields are displayed. Hiding a field also removes its sort key. The ascending or descending setting applies to all keys, and unavailable values sort last in either direction. \fBF6\fR selects a single sort key, replacing the list. \fBF12\fR saves the ordered keys as a comma-separated \fBSortBy\fR value; existing single-field values remain supported.
 
 For drivers whose process list comes from DRM fdinfo, a DRM client shared by several processes (for example an fd inherited through \fBfork\fR) is counted once for its GPU utilization, encoder/decoder rates and memory. These values are attributed to the first process found holding the client; the other holders are listed without GPU metrics for that client. A holder that later opens its own DRM client gets separate metrics for it.
 
@@ -122,11 +133,14 @@ See the \fBCONFIGURATION FILE\fR section.
 .BR F9
 "Kill" process: Select a signal to send to the highlighted process.
 .TP
+.BR F4 ", " /
+Filter: Type a query to show only the processes whose command or user name contains it. The process list is filtered as you type. \fBEnter\fR keeps the filter and gives the keyboard back to the process list, \fBEsc\fR clears it. With a kept filter shown, \fBEsc\fR clears it instead of quitting.
+.TP
 .BR F6
 Sort: Select the field for sorting. The current sort field is highlighted inside the header bar.
 .TP
 .BR F10 ", " q ", " Esc
-Quit.
+Quit. \fBEsc\fR first clears a kept process filter.
 
 .SH DYNAMIC METERS
 .TP

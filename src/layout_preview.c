@@ -51,7 +51,8 @@ static const char help[] = "Usage: nvtop-layout-preview [options]\n"
                            "  --help              Show this help\n"
                            "\n"
                            "Resize your terminal to explore the layout. Press t to switch layouts,\n"
-                           "F2 to change metrics, header info and monitored GPUs, and q to quit.\n"
+                           "F2 to change metrics, header info and monitored GPUs, F4 or / to filter\n"
+                           "processes, and q to quit.\n"
                            "Press d to stop and print a pasteable layout report (also works in setup).\n"
                            "Settings last for this preview session. All data is simulated; F9 is disabled.\n";
 
@@ -217,12 +218,15 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
 }
 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
-  if (interface->setup_win.visible)
+  // Keep nvtop's filter prompt and applied-query indicator visible.
+  if (interface->setup_win.visible || interface_is_typing_filter(interface) || interface->process.filter[0])
     return;
   char text[160];
+  bool can_filter = !interface->options.hide_processes_list &&
+                    process_field_displayed_count(interface->options.process_fields_displayed) > 0;
   snprintf(text, sizeof(text),
-           "SIMULATED | %u GPUs | layout: %s | d: dump & quit | t: switch layout | F2: setup | q: quit", count,
-           interface->options.group_headers_with_plots ? "grouped" : "original");
+           "SIMULATED | %u GPUs | layout: %s | %sd: dump & quit | t: switch layout | F2: setup | q: quit", count,
+           interface->options.group_headers_with_plots ? "grouped" : "original", can_filter ? "F4: filter | " : "");
   WINDOW *window = interface->shortcut_window;
   werase(window);
   waddnstr(window, text, getmaxx(window) - 1);
@@ -336,6 +340,7 @@ static void write_pending_settings(FILE *stream, const struct nvtop_interface *i
   PENDING_BOOL("processes_hidden", hide_processes_list)
   PENDING_BOOL("headers_hidden", hide_device_headers)
   PENDING_BOOL("plots_hidden", hide_plots)
+  PENDING_BOOL("legend_values", plot_legend_values)
 #undef PENDING_BOOL
   if (applied->plot_style != edited->plot_style) {
     fprintf(stream, "%s\"plot_style\":\"%s\"", separator ? "," : "",
@@ -372,7 +377,7 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
           "\"layout\":\"%s\",\"total_gpus\":%u,\"monitored_gpus\":%u,\"simulation_extra_rows\":%u,"
           "\"extra_header_rows\":%u,\"dynamic_info\":%s,\"static_info\":%s,\"plot_style\":\"%s\","
           "\"meter_style\":\"%s\",\"plot_left_to_right\":%s,\"processes_hidden\":%s,\"process_fields_mask\":%d,"
-          "\"headers_hidden\":%s,\"plots_hidden\":%s,"
+          "\"headers_hidden\":%s,\"plots_hidden\":%s,\"legend_values\":%s,"
           "\"devices\":[",
           getmaxy(stdscr), getmaxx(stdscr), options->group_headers_with_plots ? "grouped" : "original",
           interface->total_dev_count, interface->monitored_dev_count, simulation_extra_rows, interface->extra_info_rows,
@@ -382,7 +387,8 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
           interface->options.meter_style == nvtop_meter_style_graphical ? "graphical" : "legacy",
           options->plot_left_to_right ? "true" : "false", options->hide_processes_list ? "true" : "false",
           options->process_fields_displayed, options->hide_device_headers ? "true" : "false",
-          options->hide_plots ? "true" : "false");
+          options->hide_plots ? "true" : "false",
+          options->plot_legend_values ? "true" : "false");
   for (unsigned i = 0; i < interface->total_dev_count; ++i) {
     const nvtop_interface_gpu_opts *gpu = &options->gpu_specific_opts[i];
     bool monitored = i < interface->monitored_dev_count;
@@ -552,16 +558,26 @@ int main(int argc, char **argv) {
     draw_gpu_info_ncurses(monitored_count, &monitored, interface);
     draw_preview_shortcuts(interface, monitored_count);
     int key = read_preview_key(&input_state, interval);
+    // Text input takes precedence over the preview's q, d and t shortcuts.
+    if (interface_is_typing_text(interface) && key != ERR && key != KEY_RESIZE) {
+      interface_key(key, interface);
+      continue;
+    }
     if (key == 'd') {
       dump_requested = true;
       report = capture_preview_report(interface, extra_rows);
       break;
     }
-    if (key == 'q' || ((key == 27 || key == KEY_F(10)) && is_escape_for_quit(interface)))
+    if (key == 'q' || (key == KEY_F(10) && is_escape_for_quit(interface)) ||
+        (key == 27 && is_escape_for_quit(interface) && !interface_escape_clears_filter(interface)))
       break;
-    if (key == KEY_RESIZE)
-      update_window_size_to_terminal_size(interface);
-    else if (key == 't' && !interface->setup_win.visible) {
+    if (key == KEY_RESIZE) {
+      // Refreshing after the signal handler's rebuild can queue another resize.
+      // Avoid restoring cooked terminal input a second time as typing resumes.
+      if (getbegy(interface->shortcut_window) != getmaxy(stdscr) - 1 ||
+          getmaxx(interface->shortcut_window) != getmaxx(stdscr))
+        update_window_size_to_terminal_size(interface);
+    } else if (key == 't' && !interface->setup_win.visible) {
       interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
       update_window_size_to_terminal_size(interface);
     } else if (key != ERR && key != KEY_F(9) && key != KEY_F(12)) {

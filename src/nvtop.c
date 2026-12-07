@@ -89,7 +89,10 @@ static const char helpstring[] =
     "  -h --help                 : Print help and exit\n"
     "  -s --snapshot             : Output the current gpu stats without ncurses"
     "(useful for scripting)\n"
-    "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n";
+    "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n"
+    "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
+    "     --user                 : Show only the processes of this user\n"
+    "  -U --hide-user            : Hide the processes of these comma separated users\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -105,6 +108,9 @@ static bool vendor_uses_npu_plots(const struct gpu_vendor *vendor) {
   }
   return false;
 }
+
+// Long-only options take a value past any short option character
+enum { OPT_USER = 256 };
 
 static const struct option long_opts[] = {
     {.name = "delay", .has_arg = required_argument, .flag = NULL, .val = 'd'},
@@ -127,10 +133,13 @@ static const struct option long_opts[] = {
     {.name = "legacy-bars", .has_arg = no_argument, .flag = NULL, .val = 'B'},
     {.name = "snapshot", .has_arg = no_argument, .flag = NULL, .val = 's'},
     {.name = "loop", .has_arg = no_argument, .flag = NULL, .val = 'l'},
+    {.name = "type", .has_arg = required_argument, .flag = NULL, .val = 't'},
+    {.name = "user", .has_arg = required_argument, .flag = NULL, .val = OPT_USER},
+    {.name = "hide-user", .has_arg = required_argument, .flag = NULL, .val = 'U'},
     {0, 0, 0, 0},
 };
 
-static const char opts[] = "hvd:c:CfE:pPrislXuMLB";
+static const char opts[] = "hvd:c:CfE:pPrislXuMLBt:U:";
 
 // Some backends keep many file descriptors open, e.g. Intel xe opens a perf
 // counter per engine and per SR-IOV function, which can go past the usual soft
@@ -169,6 +178,10 @@ int main(int argc, char **argv) {
   bool loop_snapshot = false;
   double encode_decode_hide_time = -1.;
   char *custom_config_file_path = NULL;
+  char *filter_user_option = NULL;
+  char *hide_users_option = NULL;
+  nvtop_interface_option process_filter_options = {.show_graphical_processes = true, .show_compute_processes = true};
+  bool filter_type_option_set = false;
   while (true) {
     int optchar = getopt_long(argc, argv, opts, long_opts, NULL);
     if (optchar == -1)
@@ -251,12 +264,46 @@ int main(int argc, char **argv) {
     case 'l':
       loop_snapshot = true;
       break;
+    case 't':
+      if (strcmp(optarg, "graphics") != 0 && strcmp(optarg, "compute") != 0 && strcmp(optarg, "all") != 0) {
+        fprintf(stderr, "Error: The process type must be one of graphics, compute or all\n");
+        exit(EXIT_FAILURE);
+      }
+      process_filter_options.show_graphical_processes = strcmp(optarg, "compute") != 0;
+      process_filter_options.show_compute_processes = strcmp(optarg, "graphics") != 0;
+      filter_type_option_set = true;
+      break;
+    case OPT_USER:
+      filter_user_option = optarg;
+      if (!interface_set_filter_user(&process_filter_options, optarg)) {
+        fprintf(stderr, "Error: --user requires a name without whitespace (maximum %zu characters)\n",
+                sizeof(process_filter_options.filter_user_name) - 1);
+        exit(EXIT_FAILURE);
+      }
+      break;
+    case 'U':
+      hide_users_option = optarg;
+      if (!interface_set_hidden_users(&process_filter_options, optarg)) {
+        fprintf(stderr, "Error: --hide-user requires nonempty names separated by commas (maximum %zu characters)\n",
+                sizeof(process_filter_options.hide_user_names) - 1);
+        exit(EXIT_FAILURE);
+      }
+      break;
     case ':':
     case '?':
       switch (optopt) {
       case 'd':
         fprintf(stderr, "Error: The delay option takes a positive value "
                         "representing tenths of seconds\n");
+        break;
+      case 't':
+        fprintf(stderr, "Error: --type requires one of graphics, compute or all\n");
+        break;
+      case OPT_USER:
+        fprintf(stderr, "Error: --user requires a user name\n");
+        break;
+      case 'U':
+        fprintf(stderr, "Error: --hide-user requires a comma separated list of user names\n");
         break;
       default:
         fprintf(stderr, "Unhandled error in getopt missing argument\n");
@@ -331,7 +378,7 @@ int main(int argc, char **argv) {
       gpuinfo_refresh_processes(&monitoredGpus);
       gpuinfo_utilisation_rate(&monitoredGpus);
       gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-      print_snapshot(&monitoredGpus, use_fahrenheit_option, hide_processes_option);
+      print_snapshot(&monitoredGpus, use_fahrenheit_option, hide_processes_option, &process_filter_options);
     } while (loop_snapshot && !signal_exit);
 
     gpuinfo_shutdown_info_extraction(&monitoredGpus);
@@ -368,6 +415,7 @@ int main(int argc, char **argv) {
     allDevicesOptions.process_fields_displayed =
         process_remove_field_to_display(process_field_count, allDevicesOptions.process_fields_displayed);
   }
+  interface_normalize_process_sort(&allDevicesOptions, allDevicesOptions.process_fields_displayed);
   if (no_color_option)
     allDevicesOptions.use_color = false;
   if (hide_plot_option)
@@ -376,6 +424,16 @@ int main(int argc, char **argv) {
     allDevicesOptions.hide_device_headers = true;
   if (hide_processes_option)
     allDevicesOptions.hide_processes_list = true;
+  if (filter_type_option_set) {
+    allDevicesOptions.show_graphical_processes = process_filter_options.show_graphical_processes;
+    allDevicesOptions.show_compute_processes = process_filter_options.show_compute_processes;
+  }
+  if (filter_user_option)
+    snprintf(allDevicesOptions.filter_user_name, sizeof(allDevicesOptions.filter_user_name), "%s",
+             process_filter_options.filter_user_name);
+  if (hide_users_option)
+    snprintf(allDevicesOptions.hide_user_names, sizeof(allDevicesOptions.hide_user_names), "%s",
+             process_filter_options.hide_user_names);
   if (encode_decode_timer_option_set) {
     allDevicesOptions.encode_decode_hiding_timer = encode_decode_hide_time;
     if (allDevicesOptions.encode_decode_hiding_timer < 0.)
@@ -470,19 +528,30 @@ int main(int argc, char **argv) {
     int input_char = getch();
     nvtop_get_current_time(&time_after_sleep);
     time_slept += nvtop_difftime(time_before_sleep, time_after_sleep) * 1000;
-    switch (input_char) {
-    case 27: // ESC
-    {
+    // An ESC followed by another key is an Alt combination: ignore it, also
+    // while typing, so that it neither applies nor edits the text.
+    if (input_char == 27) {
       timeout(0);
-      int in = getch();
-      if (in == ERR) { // ESC alone
-        if (is_escape_for_quit(interface))
-          signal_exit = 1;
-        else
-          interface_key(27, interface);
-      }
-      // else ALT key
-    } break;
+      int next = getch();
+      // A resize right after ESC is not an Alt combination: keep it for the
+      // next iteration and handle the ESC alone.
+      if (next == KEY_RESIZE)
+        ungetch(next);
+      else if (next != ERR)
+        continue;
+    }
+    // Text editors consume keys such as q before they reach the main shortcuts.
+    if (interface_is_typing_text(interface) && input_char != ERR && input_char != KEY_RESIZE) {
+      interface_key(input_char, interface);
+      continue;
+    }
+    switch (input_char) {
+    case 27: // ESC alone
+      if (is_escape_for_quit(interface) && !interface_escape_clears_filter(interface))
+        signal_exit = 1;
+      else
+        interface_key(27, interface);
+      break;
     case KEY_F(10):
       if (is_escape_for_quit(interface))
         signal_exit = 1;
@@ -494,6 +563,8 @@ int main(int argc, char **argv) {
       update_window_size_to_terminal_size(interface);
       break;
     case KEY_F(2):
+    case KEY_F(4):
+    case '/':
     case KEY_F(5):
     case KEY_F(9):
     case KEY_F(6):

@@ -49,13 +49,23 @@ void interface_key(int keyId, struct nvtop_interface *inter);
 
 bool is_escape_for_quit(struct nvtop_interface *inter);
 
+// Whether Esc clears an applied process filter shown on screen instead of quitting.
+bool interface_escape_clears_filter(const struct nvtop_interface *interface);
+
 bool interface_freeze_processes(struct nvtop_interface *interface);
+
+// True while the process filter query is being typed and swallows every keypress
+bool interface_is_typing_filter(const struct nvtop_interface *interface);
+
+// True while a text editor should consume keys before the main shortcuts.
+bool interface_is_typing_text(const struct nvtop_interface *interface);
 
 int interface_update_interval(const struct nvtop_interface *interface);
 
 bool show_information_messages(unsigned num_messages, const char **messages);
 
-void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option);
+void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
+                    const nvtop_interface_option *process_filter_options);
 
 void apply_plot_colors(const unsigned char plot_color_idx[MAX_LINES_PER_PLOT]);
 

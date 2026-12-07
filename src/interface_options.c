@@ -25,6 +25,7 @@
 #include "nvtop/interface_common.h"
 
 #include <assert.h>
+#include <ctype.h>
 #include <errno.h>
 #include <libgen.h>
 #include <limits.h>
@@ -125,7 +126,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->temperature_in_fahrenheit = false;
   options->show_hotspot_temperature = true;
   options->config_file_location = NULL;
-  options->sort_processes_by = process_memory;
+  interface_set_process_sort(options, process_memory);
   options->sort_descending_order = true;
   options->update_interval = 1000;
   options->process_fields_displayed = 0;
@@ -136,9 +137,15 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->hide_plots = false;
   options->filter_nvtop_pid = true;
   options->hide_processes_list = false;
+  options->show_graphical_processes = true;
+  options->show_compute_processes = true;
+  options->filter_user_name[0] = '\0';
+  options->hide_user_names[0] = '\0';
+  interface_keep_process_filters_for_saving(options);
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
+  options->plot_legend_values = false;
   options->gpu_plot_color_idx[0] = 1;  // Cyan
   options->gpu_plot_color_idx[1] = 3;  // Yellow
   options->gpu_plot_color_idx[2] = 2;  // Green
@@ -165,6 +172,124 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
       strcpy(options->config_file_location, default_path);
     }
   }
+}
+
+bool interface_set_hidden_users(nvtop_interface_option *options, const char *input) {
+  char normalized[sizeof(options->hide_user_names)];
+  size_t used = 0;
+  while (isspace((unsigned char)*input))
+    input++;
+  if (!*input) {
+    options->hide_user_names[0] = '\0';
+    return true;
+  }
+  for (;;) {
+    while (isspace((unsigned char)*input))
+      input++;
+    const char *end = input + strcspn(input, ",");
+    const char *name_end = end;
+    while (name_end > input && isspace((unsigned char)name_end[-1]))
+      name_end--;
+    if (name_end == input)
+      return false;
+    for (const char *p = input; p < name_end; p++)
+      if (isspace((unsigned char)*p) || iscntrl((unsigned char)*p))
+        return false;
+    size_t length = name_end - input;
+    size_t separator = used ? 1 : 0;
+    if (length >= sizeof(normalized) - used - separator)
+      return false;
+    if (separator)
+      normalized[used++] = ',';
+    memcpy(normalized + used, input, length);
+    used += length;
+    if (!*end)
+      break;
+    input = end + 1;
+  }
+  normalized[used] = '\0';
+  memcpy(options->hide_user_names, normalized, used + 1);
+  return true;
+}
+
+bool interface_set_filter_user(nvtop_interface_option *options, const char *input) {
+  while (isspace((unsigned char)*input))
+    input++;
+  size_t length = strlen(input);
+  while (length && isspace((unsigned char)input[length - 1]))
+    length--;
+  if (length >= sizeof(options->filter_user_name))
+    return false;
+  for (size_t i = 0; i < length; i++)
+    if (isspace((unsigned char)input[i]) || iscntrl((unsigned char)input[i]))
+      return false;
+  memcpy(options->filter_user_name, input, length);
+  options->filter_user_name[length] = '\0';
+  return true;
+}
+
+void interface_keep_process_filters_for_saving(nvtop_interface_option *options) {
+  options->saved_process_filters.show_graphical_processes = options->show_graphical_processes;
+  options->saved_process_filters.show_compute_processes = options->show_compute_processes;
+  memcpy(options->saved_process_filters.filter_user_name, options->filter_user_name,
+         sizeof(options->saved_process_filters.filter_user_name));
+  memcpy(options->saved_process_filters.hide_user_names, options->hide_user_names,
+         sizeof(options->saved_process_filters.hide_user_names));
+}
+
+void interface_set_process_sort(nvtop_interface_option *options, enum process_field field) {
+  memset(options->process_sort_fields, 0, sizeof(options->process_sort_fields));
+  options->process_sort_count = field >= process_pid && field < process_field_count ? 1 : 0;
+  if (options->process_sort_count)
+    options->process_sort_fields[0] = field;
+}
+
+unsigned interface_process_sort_priority(const nvtop_interface_option *options, enum process_field field) {
+  for (unsigned i = 0; i < options->process_sort_count; ++i)
+    if (options->process_sort_fields[i] == field)
+      return i + 1;
+  return 0;
+}
+
+void interface_toggle_process_sort(nvtop_interface_option *options, enum process_field field) {
+  if (field < process_pid || field >= process_field_count ||
+      !process_is_field_displayed(field, options->process_fields_displayed))
+    return;
+  unsigned priority = interface_process_sort_priority(options, field);
+  if (priority) {
+    if (options->process_sort_count == 1)
+      return;
+    memmove(&options->process_sort_fields[priority - 1], &options->process_sort_fields[priority],
+            (options->process_sort_count - priority) * sizeof(*options->process_sort_fields));
+    options->process_sort_count--;
+  } else if (options->process_sort_count < process_field_count) {
+    options->process_sort_fields[options->process_sort_count++] = field;
+  }
+}
+
+void interface_move_process_sort(nvtop_interface_option *options, enum process_field field, bool higher) {
+  unsigned priority = interface_process_sort_priority(options, field);
+  if (!priority || (higher && priority == 1) || (!higher && priority == options->process_sort_count))
+    return;
+  unsigned other = higher ? priority - 2 : priority;
+  options->process_sort_fields[priority - 1] = options->process_sort_fields[other];
+  options->process_sort_fields[other] = field;
+}
+
+void interface_normalize_process_sort(nvtop_interface_option *options, process_field_displayed displayed_fields) {
+  unsigned kept = 0;
+  process_field_displayed seen = 0;
+  for (unsigned i = 0; i < options->process_sort_count && i < process_field_count; ++i) {
+    enum process_field field = options->process_sort_fields[i];
+    if (field < process_pid || field >= process_field_count || !process_is_field_displayed(field, displayed_fields) ||
+        process_is_field_displayed(field, seen))
+      continue;
+    options->process_sort_fields[kept++] = field;
+    seen = process_add_field_to_display(field, seen);
+  }
+  options->process_sort_count = kept;
+  if (!kept)
+    interface_set_process_sort(options, process_default_sort_by_from(displayed_fields));
 }
 
 struct nvtop_option_ini_data {
@@ -205,6 +330,7 @@ static const char header_value_meter_red_from[] = "MeterRedFrom";
 static const char chart_section[] = "ChartOption";
 static const char chart_value_reverse[] = "ReverseChart";
 static const char chart_value_graph_style[] = "GraphStyle";
+static const char chart_value_legend_values[] = "LegendValues";
 static const char *chart_graph_style_names[nvtop_plot_style_count] = {"fine", "legacy"};
 static const char *chart_value_gpu_plot_color[MAX_LINES_PER_PLOT] = {
     "GpuPlotColor0", "GpuPlotColor1", "GpuPlotColor2", "GpuPlotColor3"};
@@ -217,6 +343,10 @@ static const char process_list_section[] = "ProcessListOption";
 static const char process_hide_nvtop_process_list[] = "HideNvtopProcessList";
 static const char process_hide_nvtop_process[] = "HideNvtopProcess";
 static const char process_value_dynamic_memory_units[] = "DynamicMemoryUnits";
+static const char process_show_graphical[] = "ShowGraphicalProcesses";
+static const char process_show_compute[] = "ShowComputeProcesses";
+static const char process_filter_user[] = "FilterUser";
+static const char process_hide_users[] = "HideUsers";
 static const char process_value_sortby[] = "SortBy";
 static const char process_value_display_field[] = "DisplayField";
 static const char *process_sortby_vals[process_field_count + 1] = {
@@ -234,6 +364,38 @@ static const char *device_draw_vals[plot_information_count + 1] = {
     "gpuRate",       "gpuMemRate", "encodeRate",   "decodeRate",      "temperature",
     "powerDrawRate", "fanSpeed",   "gpuClockRate", "gpuMemClockRate", "effectiveLoadRate",
     "pcieRxRate",    "pcieTxRate", "hvxUtilRate",  "hmxUtilRate",     "none"};
+
+static void parse_process_sort(const char *value, nvtop_interface_option *options) {
+  if (strcmp(value, process_sortby_vals[process_field_count]) == 0) {
+    options->process_sort_count = 0;
+    return;
+  }
+  enum process_field fields[process_field_count];
+  unsigned count = 0;
+  process_field_displayed seen = 0;
+  for (;;) {
+    value += strspn(value, " \t");
+    const char *end = value + strcspn(value, ",");
+    const char *name_end = end;
+    while (name_end > value && isspace((unsigned char)name_end[-1]))
+      name_end--;
+    enum process_field field;
+    for (field = process_pid; field < process_field_count; ++field)
+      if (strlen(process_sortby_vals[field]) == (size_t)(name_end - value) &&
+          strncmp(value, process_sortby_vals[field], name_end - value) == 0)
+        break;
+    // Apply the entire list only when every name is valid and unique.
+    if (field == process_field_count || process_is_field_displayed(field, seen) || count == process_field_count)
+      return;
+    fields[count++] = field;
+    seen = process_add_field_to_display(field, seen);
+    if (!*end)
+      break;
+    value = end + 1;
+  }
+  memcpy(options->process_sort_fields, fields, count * sizeof(*fields));
+  options->process_sort_count = count;
+}
 
 // Values other than "true" and "false" leave the option unchanged
 static void parse_boolean_value(const char *value, bool *option) {
@@ -321,6 +483,8 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
           ini_data->options->plot_style = (enum nvtop_plot_style)i;
       }
     }
+    if (strcmp(name, chart_value_legend_values) == 0)
+      parse_boolean_value(value, &ini_data->options->plot_legend_values);
     for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s) {
       if (strcmp(name, chart_value_gpu_plot_color[s]) == 0) {
         for (unsigned i = 0; i < plot_color_names_count; ++i) {
@@ -341,12 +505,30 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     if (strcmp(name, process_value_dynamic_memory_units) == 0) {
       parse_boolean_value(value, &ini_data->options->dynamic_memory_units);
     }
-    if (strcmp(name, process_value_sortby) == 0) {
-      for (enum process_field i = process_pid; i < process_field_count; ++i) {
-        if (strcmp(value, process_sortby_vals[i]) == 0) {
-          ini_data->options->sort_processes_by = i;
-        }
+    if (strcmp(name, process_show_graphical) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_graphical_processes = true;
       }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_graphical_processes = false;
+      }
+    }
+    if (strcmp(name, process_show_compute) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_compute_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_compute_processes = false;
+      }
+    }
+    if (strcmp(name, process_filter_user) == 0) {
+      interface_set_filter_user(ini_data->options, value);
+    }
+    if (strcmp(name, process_hide_users) == 0) {
+      interface_set_hidden_users(ini_data->options, value);
+    }
+    if (strcmp(name, process_value_sortby) == 0) {
+      parse_process_sort(value, ini_data->options);
     }
     if (strcmp(name, process_value_display_field) == 0) {
       for (enum process_field i = process_pid; i < process_field_count + 1; ++i) {
@@ -465,9 +647,12 @@ bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interfa
   struct nvtop_option_ini_data ini_data = {num_devices, num_devices, options};
   int retval = ini_parse_file(option_file, nvtop_option_ini_handler, &ini_data);
   fclose(option_file);
-  if (!process_is_field_displayed(options->sort_processes_by, options->process_fields_displayed)) {
-    options->sort_processes_by = process_default_sort_by_from(options->process_fields_displayed);
-  }
+  process_field_displayed displayed_fields =
+      process_is_field_displayed(process_field_count, options->process_fields_displayed)
+          ? options->process_fields_displayed
+          : process_default_displayed_field();
+  interface_normalize_process_sort(options, displayed_fields);
+  interface_keep_process_filters_for_saving(options);
   return retval >= 0;
 }
 
@@ -543,6 +728,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "\n[%s]\n", chart_section);
   fprintf(config_file, "%s = %s\n", chart_value_reverse, boolean_string(options->plot_left_to_right));
   fprintf(config_file, "%s = %s\n", chart_value_graph_style, chart_graph_style_names[options->plot_style]);
+  fprintf(config_file, "%s = %s\n", chart_value_legend_values, boolean_string(options->plot_legend_values));
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s)
     fprintf(config_file, "%s = %s\n", chart_value_gpu_plot_color[s],
             plot_color_names[options->gpu_plot_color_idx[s]]);
@@ -552,9 +738,21 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process_list, boolean_string(options->hide_processes_list));
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
+  // Save the configured filters, not those the command line set for this run.
+  fprintf(config_file, "%s = %s\n", process_show_graphical,
+          boolean_string(options->saved_process_filters.show_graphical_processes));
+  fprintf(config_file, "%s = %s\n", process_show_compute,
+          boolean_string(options->saved_process_filters.show_compute_processes));
+  fprintf(config_file, "%s = %s\n", process_filter_user, options->saved_process_filters.filter_user_name);
+  fprintf(config_file, "%s = %s\n", process_hide_users, options->saved_process_filters.hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
           options->sort_descending_order ? process_sort_descending : process_sort_ascending);
-  fprintf(config_file, "%s = %s\n", process_value_sortby, process_sortby_vals[options->sort_processes_by]);
+  fprintf(config_file, "%s = ", process_value_sortby);
+  for (unsigned i = 0; i < options->process_sort_count; ++i)
+    fprintf(config_file, "%s%s", i ? "," : "", process_sortby_vals[options->process_sort_fields[i]]);
+  if (!options->process_sort_count)
+    fputs(process_sortby_vals[process_field_count], config_file);
+  fputc('\n', config_file);
   bool display_any_field = false;
   for (enum process_field field = process_pid; field < process_field_count; ++field) {
     if (process_is_field_displayed(field, options->process_fields_displayed)) {

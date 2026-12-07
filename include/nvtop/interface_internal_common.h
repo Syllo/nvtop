@@ -45,6 +45,7 @@ enum nvtop_option_window_state {
   nvtop_option_state_hidden,
   nvtop_option_state_kill,
   nvtop_option_state_sort_by,
+  nvtop_option_state_filter,
 };
 
 enum interface_color {
@@ -101,12 +102,25 @@ static const unsigned int option_window_size = 13;
 struct option_window {
   enum nvtop_option_window_state state;
   enum nvtop_option_window_state previous_state;
+  // What the shortcuts were last drawn for besides the state: they change with
+  // the process list visibility and the applied filter.
+  bool previous_list_shown;
+  bool previous_filter_shown;
   unsigned int selected_row;
   unsigned int offset;
   WINDOW *option_win;
   bool last_key_was_number;
   unsigned int input_number;
 };
+
+struct text_entry_position {
+  size_t cursor;
+  size_t offset;
+};
+
+// Shared ASCII text editing and a viewport that keeps the cursor visible.
+bool interface_edit_text(char *text, size_t capacity, struct text_entry_position *position, int key);
+void interface_draw_text_entry(WINDOW *window, const char *text, struct text_entry_position *position, int width);
 
 struct process_window {
   unsigned offset;
@@ -115,6 +129,8 @@ struct process_window {
   WINDOW *process_with_option_win;
   unsigned selected_row;
   pid_t selected_pid;
+  char filter[64]; // Live filter query, empty string when no process is filtered out
+  struct text_entry_position filter_position;
   struct option_window option_window;
 };
 
@@ -146,6 +162,12 @@ struct setup_window {
   WINDOW *single;
   WINDOW *split[2];
   unsigned options_selected[2];
+  // Text option (Hide users, Show only user) being edited in the process list section
+  bool editing_text;
+  bool text_invalid;
+  unsigned text_option;
+  char text_edit[256];
+  struct text_entry_position text_position;
 };
 
 // Keep gpu information every 1 second for 10 minutes
@@ -202,6 +224,9 @@ enum device_field {
   device_extra_info,
   device_field_count,
 };
+
+// Draw the hostname right-aligned in the shortcut bar, if there is room left for it
+void draw_shortcut_bar_hostname(WINDOW *win);
 
 inline void set_attribute_between(WINDOW *win, int startY, int startX, int endX, attr_t attr, short pair) {
   int rows, cols;

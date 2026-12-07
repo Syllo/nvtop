@@ -47,7 +47,8 @@ typedef struct nvtop_interface_option_struct {
   double encode_decode_hiding_timer;                // Negative to always display, positive
   nvtop_interface_gpu_opts *gpu_specific_opts;      // GPU specific options
   char *config_file_location;                       // Location of the config file
-  enum process_field sort_processes_by;             // Specify the field used to order the processes
+  enum process_field process_sort_fields[process_field_count]; // Sort keys, in priority order
+  unsigned process_sort_count;                     // Number of active sort keys
   bool sort_descending_order;                       // Sort in descending order
   int update_interval;                              // Interval between interface update in milliseconds
   process_field_displayed process_fields_displayed; // Which columns of the
@@ -57,9 +58,23 @@ typedef struct nvtop_interface_option_struct {
   bool hide_device_headers;                         // Hide the device information panels
   bool hide_plots;                                  // Hide charts while keeping the selected metrics
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
+  bool show_graphical_processes;                    // Show the processes doing graphics work
+  bool show_compute_processes;                      // Show the processes doing compute work
+  char filter_user_name[64];                        // Show only this user processes, empty string for all users
+  char hide_user_names[256];                        // Comma separated users whose processes are hidden
+  // The process filters F12 saves, as loaded from the configuration file or set
+  // in setup. The command line filters only override the fields above for the
+  // current run, so they are never saved.
+  struct {
+    bool show_graphical_processes;
+    bool show_compute_processes;
+    char filter_user_name[64];
+    char hide_user_names[256];
+  } saved_process_filters;
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface
   bool has_gpu_info_bar;                            // Show the dynamic GPU parameters (clock domains, NVLink errors)
   bool has_all_info_bar;                            // Show the static specs and the secondary clock domains
+  bool plot_legend_values;                          // Append the latest value to each plot legend
   bool hide_processes_list;                         // Hide processes list
   bool dynamic_memory_units;                        // Scale process memory units automatically
   unsigned char gpu_plot_color_idx[MAX_LINES_PER_PLOT]; // index into plot_color_names[] per plot slot
@@ -126,6 +141,33 @@ bool interface_compute_sriov_roots(unsigned num_devices, unsigned num_monitored,
                                    const nvtop_interface_gpu_opts *gpu_opts, int *roots);
 
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
+
+// Normalize a comma separated list of nonempty names without internal whitespace.
+// Empty input clears the list. Invalid or overlong input leaves it unchanged.
+bool interface_set_hidden_users(nvtop_interface_option *options, const char *input);
+
+// Set the only user whose processes are shown, trimming surrounding whitespace.
+// Empty input shows all users. A name with whitespace, control characters or
+// too long to fit leaves the option unchanged and returns false.
+bool interface_set_filter_user(nvtop_interface_option *options, const char *input);
+
+// Make the process filters in effect the ones F12 saves.
+void interface_keep_process_filters_for_saving(nvtop_interface_option *options);
+
+void interface_set_process_sort(nvtop_interface_option *options, enum process_field field);
+
+// One-based priority of a selected sort key, or zero when it is unselected.
+unsigned interface_process_sort_priority(const nvtop_interface_option *options, enum process_field field);
+
+// Append an unselected key or remove a selected key, keeping at least one key.
+void interface_toggle_process_sort(nvtop_interface_option *options, enum process_field field);
+
+// Swap a selected sort key with the next higher (toward [1]) or lower priority key.
+// Unselected fields and keys already at that end are left unchanged.
+void interface_move_process_sort(nvtop_interface_option *options, enum process_field field, bool higher);
+
+// Remove hidden/invalid/duplicate keys and choose a default if none remain.
+void interface_normalize_process_sort(nvtop_interface_option *options, process_field_displayed displayed_fields);
 
 bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop_interface_option *options);
 

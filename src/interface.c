@@ -150,6 +150,42 @@ bool nvtop_probe_mem_temp_list(struct list_head *devices) {
   return any_device_has_mem_temp;
 }
 
+// Hostname shown at the right end of the shortcut bar, '@' prefixed. Resolved once, on first draw.
+// NVTOP_HOSTNAME overrides it; setting it empty hides the hostname altogether.
+static char nvtop_hostname[257];
+static bool nvtop_hostname_resolved = false;
+
+void draw_shortcut_bar_hostname(WINDOW *win) {
+  if (!nvtop_hostname_resolved) {
+    const char *hostname_override = getenv("NVTOP_HOSTNAME");
+    nvtop_hostname[0] = '@';
+    if (hostname_override)
+      snprintf(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1, "%s", hostname_override);
+    else if (gethostname(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1) != 0)
+      nvtop_hostname[1] = '\0';
+    // gethostname is allowed to truncate without terminating the string
+    nvtop_hostname[sizeof(nvtop_hostname) - 1] = '\0';
+    nvtop_hostname_resolved = true;
+  }
+  if (nvtop_hostname[1] == '\0')
+    return;
+  int rows, cols;
+  getmaxyx(win, rows, cols);
+  (void)rows;
+  int cur_row, cur_col;
+  getyx(win, cur_row, cur_col);
+  (void)cur_row;
+  // One blank column before the right border, which also keeps the write off the bottom-right
+  // cell, where ncurses has to resort to an insert-character to avoid wrapping.
+  int start_col = cols - (int)strlen(nvtop_hostname) - 1;
+  // Keep two blank columns after the shortcuts, and drop the hostname rather than overwrite them
+  if (start_col - 2 < cur_col)
+    return;
+  wattr_set(win, A_NORMAL, magenta_color, NULL);
+  mvwprintw(win, 0, start_col, "%s", nvtop_hostname);
+  wstandend(win);
+}
+
 static unsigned int sizeof_process_field[process_field_count] = {
     [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 8,
     [process_gpu_rate] = 4,  [process_enc_rate] = 4,      [process_dec_rate] = 4,
@@ -388,7 +424,9 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
 
   interface->process.option_window.option_win = newwin(sizeY, option_window_size, posY, posX);
 
-  interface->process.option_window.state = nvtop_option_state_hidden;
+  // Keep editing the existing filter query when a resize rebuilds the windows.
+  if (interface->process.option_window.state != nvtop_option_state_filter)
+    interface->process.option_window.state = nvtop_option_state_hidden;
   interface->process.option_window.previous_state = nvtop_option_state_sort_by;
   interface->process.option_window.offset = 0;
   interface->process.option_window.selected_row = 0;
@@ -396,19 +434,52 @@ static void alloc_process_with_option(struct nvtop_interface *interface, unsigne
   interface->process.option_window.input_number = 0;
 }
 
+// Keep titles inside the top border, including when a device name is wider
+// than its chart. A one-row subwindow clips text by terminal cells.
+static void draw_plot_device_title(struct plot_window *plot, unsigned box_x, unsigned cols,
+                                   const nvtop_interface_option *options) {
+  unsigned title_cols = cols > 4 ? cols - 4 : 0;
+  if (!title_cols)
+    return;
+  // The spare cell distinguishes an exact fit from a truncated title.
+  WINDOW *title = derwin(plot->win, 1, title_cols + 1, 0, box_x + 3);
+  if (!title)
+    return;
+  int result = OK;
+  for (unsigned i = 0; i < plot->num_devices_to_plot && result != ERR; ++i) {
+    unsigned id = plot->devices_ids[i];
+    const struct gpu_info *device = options->gpu_specific_opts[id].linkedGpu;
+    result = wprintw(title, "%s%u", i ? ", " : "", id);
+    if (result != ERR && device && GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name))
+      result = wprintw(title, ": %s", device->static_info.device_name);
+  }
+  unsigned used_cols = (unsigned)getcurx(title);
+  bool truncated = result == ERR || used_cols > title_cols;
+  delwin(title);
+  if (truncated) {
+    used_cols = title_cols;
+    unsigned dots = min(3u, used_cols);
+    mvwhline(plot->win, 0, box_x + 3 + used_cols - dots, '.', dots);
+  }
+  mvwaddch(plot->win, 0, box_x + 2, ' ');
+  mvwaddch(plot->win, 0, box_x + 3 + used_cols, ' ');
+}
+
 static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_position *position,
                                     nvtop_interface_option *options) {
-  unsigned rows = position->sizeY;
-  unsigned cols = position->sizeX;
-  cols -= 5;
-  rows -= 2;
-  plot->plot_window = newwin(rows, cols, position->posY + 1, position->posX + 4);
-  draw_rectangle(plot->win, 3, 0, cols + 2, rows + 2);
-  mvwprintw(plot->win, 1 + rows * 3 / 4, 0, " 25");
-  mvwprintw(plot->win, 1 + rows / 4, 0, " 75");
-  mvwprintw(plot->win, 1 + rows / 2, 0, " 50");
-  mvwprintw(plot->win, 1, 0, "100");
-  mvwprintw(plot->win, rows, 0, "  0");
+  unsigned box_x = 3;
+  unsigned top = 1;
+  unsigned rows = position->sizeY - 1 - top;
+  unsigned cols = position->sizeX - box_x - 2;
+  plot->plot_window = newwin(rows, cols, position->posY + top, position->posX + box_x + 1);
+  draw_rectangle(plot->win, box_x, 0, cols + 2, rows + 2);
+  if (options->hide_device_headers)
+    draw_plot_device_title(plot, box_x, cols, options);
+  mvwprintw(plot->win, top + rows * 3 / 4, 0, " 25");
+  mvwprintw(plot->win, top + rows / 4, 0, " 75");
+  mvwprintw(plot->win, top + rows / 2, 0, " 50");
+  mvwprintw(plot->win, top, 0, "100");
+  mvwprintw(plot->win, top + rows - 1, 0, "  0");
   unsigned column_divisor = 0;
   for (unsigned i = 0; i < plot->num_devices_to_plot; ++i) {
     unsigned dev_id = plot->devices_ids[i];
@@ -438,7 +509,7 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
   }
 
   uint64_t axis_ms = (uint64_t)options->update_interval * axis_samples;
-  nvtop_plot_draw_time_axis(plot->win, 4, cols, axis_ms, options->plot_left_to_right);
+  nvtop_plot_draw_time_axis(plot->win, box_x + 1, cols, axis_ms, options->plot_left_to_right);
   wnoutrefresh(plot->win);
 }
 
@@ -1538,236 +1609,150 @@ static all_processes all_processes_array(struct list_head *devices, const struct
   return merged_devices_processes;
 }
 
-static int compare_pid_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return p1->process->pid >= p2->process->pid ? -1 : 1;
-}
-
-static int compare_pid_asc(const void *pp1, const void *pp2) { return compare_pid_desc(pp2, pp1); }
-
-static int compare_username_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, user_name) && GPUINFO_PROCESS_FIELD_VALID(p2->process, user_name))
-    return -strcmp(p1->process->user_name, p2->process->user_name);
-  else
-    return 0;
-}
-
-static int compare_username_asc(const void *pp1, const void *pp2) { return compare_username_desc(pp2, pp1); }
-
-static int compare_process_name_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cmdline) && GPUINFO_PROCESS_FIELD_VALID(p2->process, cmdline))
-    return -strcmp(p1->process->cmdline, p2->process->cmdline);
-  else
-    return 0;
-}
-
-static int compare_process_name_asc(const void *pp1, const void *pp2) { return compare_process_name_desc(pp2, pp1); }
-
-static int compare_mem_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_memory_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_memory_usage))
-    return p1->process->gpu_memory_usage >= p2->process->gpu_memory_usage ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_mem_usage_asc(const void *pp1, const void *pp2) { return compare_mem_usage_desc(pp2, pp1); }
-
-static int compare_cpu_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cpu_usage) && GPUINFO_PROCESS_FIELD_VALID(p2->process, cpu_usage))
-    return p1->process->cpu_usage >= p2->process->cpu_usage ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_cpu_usage_asc(const void *pp1, const void *pp2) { return compare_cpu_usage_desc(pp2, pp1); }
-
-static int compare_cpu_mem_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cpu_memory_res) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, cpu_memory_res))
-    return p1->process->cpu_memory_res >= p2->process->cpu_memory_res ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_cpu_mem_usage_asc(const void *pp1, const void *pp2) { return compare_cpu_mem_usage_desc(pp2, pp1); }
-
-static int compare_gpu_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return p1->gpu_id >= p2->gpu_id ? -1 : 1;
-}
-
-static int compare_gpu_asc(const void *pp1, const void *pp2) { return -compare_gpu_desc(pp1, pp2); }
-
-static int compare_process_type_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return (p1->process->type == gpu_process_graphical) != (p2->process->type == gpu_process_graphical);
-}
-
-static int compare_process_type_asc(const void *pp1, const void *pp2) { return -compare_process_name_desc(pp1, pp2); }
-
-static int compare_process_gpu_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_usage) && GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_usage)) {
-    return p1->process->gpu_usage > p2->process->gpu_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_usage)) {
-      return p1->process->gpu_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_usage)) {
-      return p2->process->gpu_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-
-static int compare_process_gpu_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_gpu_rate_desc(pp1, pp2);
-}
-
-static int compare_process_enc_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, encode_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, encode_usage)) {
-    return p1->process->encode_usage >= p2->process->encode_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, encode_usage)) {
-      return p1->process->encode_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, encode_usage)) {
-      return p2->process->encode_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-
-static int compare_process_enc_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_enc_rate_desc(pp1, pp2);
-}
-
-static int compare_process_dec_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, decode_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, decode_usage)) {
-    return p1->process->decode_usage >= p2->process->decode_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, decode_usage)) {
-      return p1->process->decode_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, decode_usage)) {
-      return p2->process->decode_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-static int compare_process_dec_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_dec_rate_desc(pp1, pp2);
-}
-
-static void sort_process(all_processes all_procs, enum process_field criterion, bool asc_sort) {
-  if (all_procs.processes_count == 0 || !all_procs.processes)
-    return;
-  int (*sort_fun)(const void *, const void *);
-  switch (criterion) {
+static int compare_process_field(const struct gpuid_and_process *p1, const struct gpuid_and_process *p2,
+                                  enum process_field field, bool descending) {
+  const struct gpu_process *a = p1->process, *b = p2->process;
+  bool valid_a = true, valid_b = true;
+  int comparison = 0;
+#define COMPARE_PROCESS_VALUE(member)                                                                                 \
+  valid_a = GPUINFO_PROCESS_FIELD_VALID(a, member);                                                                      \
+  valid_b = GPUINFO_PROCESS_FIELD_VALID(b, member);                                                                      \
+  if (valid_a && valid_b)                                                                                               \
+    comparison = (a->member > b->member) - (a->member < b->member)
+  switch (field) {
   case process_pid:
-    if (asc_sort)
-      sort_fun = compare_pid_asc;
-    else
-      sort_fun = compare_pid_desc;
-    break;
-  case process_user:
-    if (asc_sort)
-      sort_fun = compare_username_asc;
-    else
-      sort_fun = compare_username_desc;
+    comparison = (a->pid > b->pid) - (a->pid < b->pid);
     break;
   case process_gpu_id:
-    if (asc_sort)
-      sort_fun = compare_gpu_asc;
-    else
-      sort_fun = compare_gpu_desc;
+    comparison = (p1->gpu_id > p2->gpu_id) - (p1->gpu_id < p2->gpu_id);
     break;
   case process_type:
-    if (asc_sort)
-      sort_fun = compare_process_type_asc;
-    else
-      sort_fun = compare_process_type_desc;
+    comparison = (a->type > b->type) - (a->type < b->type);
     break;
-  case process_memory:
-    if (asc_sort)
-      sort_fun = compare_mem_usage_asc;
-    else
-      sort_fun = compare_mem_usage_desc;
+  case process_user:
+    valid_a = GPUINFO_PROCESS_FIELD_VALID(a, user_name);
+    valid_b = GPUINFO_PROCESS_FIELD_VALID(b, user_name);
+    if (valid_a && valid_b)
+      comparison = strcmp(a->user_name, b->user_name);
     break;
   case process_command:
-    if (asc_sort)
-      sort_fun = compare_process_name_asc;
-    else
-      sort_fun = compare_process_name_desc;
+    valid_a = GPUINFO_PROCESS_FIELD_VALID(a, cmdline);
+    valid_b = GPUINFO_PROCESS_FIELD_VALID(b, cmdline);
+    if (valid_a && valid_b)
+      comparison = strcmp(a->cmdline, b->cmdline);
+    break;
+  case process_memory:
+    COMPARE_PROCESS_VALUE(gpu_memory_usage);
     break;
   case process_cpu_usage:
-    if (asc_sort)
-      sort_fun = compare_cpu_usage_asc;
-    else
-      sort_fun = compare_cpu_usage_desc;
+    COMPARE_PROCESS_VALUE(cpu_usage);
     break;
   case process_cpu_mem_usage:
-    if (asc_sort)
-      sort_fun = compare_cpu_mem_usage_asc;
-    else
-      sort_fun = compare_cpu_mem_usage_desc;
+    COMPARE_PROCESS_VALUE(cpu_memory_res);
     break;
   case process_gpu_rate:
-    if (asc_sort)
-      sort_fun = compare_process_gpu_rate_asc;
-    else
-      sort_fun = compare_process_gpu_rate_desc;
+    COMPARE_PROCESS_VALUE(gpu_usage);
     break;
   case process_enc_rate:
-    if (asc_sort)
-      sort_fun = compare_process_enc_rate_asc;
-    else
-      sort_fun = compare_process_enc_rate_desc;
+    COMPARE_PROCESS_VALUE(encode_usage);
     break;
   case process_dec_rate:
-    if (asc_sort)
-      sort_fun = compare_process_dec_rate_asc;
-    else
-      sort_fun = compare_process_dec_rate_desc;
+    COMPARE_PROCESS_VALUE(decode_usage);
     break;
   case process_field_count:
-    return;
+    return 0;
   }
-  qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), sort_fun);
+#undef COMPARE_PROCESS_VALUE
+  // Missing values sort last in either direction. Two missing values are tied.
+  if (valid_a != valid_b)
+    return valid_a ? -1 : 1;
+  comparison = (comparison > 0) - (comparison < 0);
+  return descending ? -comparison : comparison;
 }
 
-static void filter_out_nvtop_pid(all_processes *all_procs, struct nvtop_interface *interface) {
-  if (interface->options.filter_nvtop_pid) {
-    for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
-      if (all_procs->processes[procId].process->pid == nvtop_pid) {
-        memmove(&all_procs->processes[procId], &all_procs->processes[procId + 1],
-                (all_procs->processes_count - procId - 1) * sizeof(*all_procs->processes));
-        all_procs->processes_count = all_procs->processes_count - 1;
-        break;
-      }
-    }
+// qsort has no context argument; process sorting runs synchronously in the UI.
+static const nvtop_interface_option *process_sort_options;
+
+static int compare_processes(const void *pp1, const void *pp2) {
+  const struct gpuid_and_process *p1 = pp1, *p2 = pp2;
+  for (unsigned i = 0; i < process_sort_options->process_sort_count; ++i) {
+    int comparison = compare_process_field(p1, p2, process_sort_options->process_sort_fields[i],
+                                           process_sort_options->sort_descending_order);
+    if (comparison)
+      return comparison;
   }
+  // Keep exact ties deterministic across refreshes, including a PID on two GPUs.
+  int comparison = compare_process_field(p1, p2, process_pid, false);
+  return comparison ? comparison : compare_process_field(p1, p2, process_gpu_id, false);
+}
+
+static void sort_process(all_processes all_procs, const nvtop_interface_option *options) {
+  if (!all_procs.processes_count || !all_procs.processes || !options->process_sort_count)
+    return;
+  process_sort_options = options;
+  qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), compare_processes);
+  process_sort_options = NULL;
+}
+
+// The filter query is typed in the shortcut bar, hence the process list keeps its full width
+static bool process_option_window_is_open(const struct process_window *process) {
+  return process->option_window.state == nvtop_option_state_kill ||
+         process->option_window.state == nvtop_option_state_sort_by;
+}
+
+static bool process_matches_filter(const struct gpu_process *process, const char *filter) {
+  if (GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && process->cmdline && strcasestr(process->cmdline, filter))
+    return true;
+  if (GPUINFO_PROCESS_FIELD_VALID(process, user_name) && process->user_name && strcasestr(process->user_name, filter))
+    return true;
+  return false;
+}
+
+// The list is normalized by interface_set_hidden_users; names are matched exactly.
+static bool user_in_list(const char *user, const char *list) {
+  size_t user_len = strlen(user);
+  for (const char *name = list; *name;) {
+    size_t name_len = strcspn(name, ",");
+    if (name_len == user_len && strncmp(name, user, user_len) == 0)
+      return true;
+    name += name_len;
+    if (*name == ',')
+      name++;
+  }
+  return false;
+}
+
+static bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options) {
+  if (!options)
+    return true;
+  unsigned type_mask = (options->show_graphical_processes ? gpu_process_graphical : 0) |
+                       (options->show_compute_processes ? gpu_process_compute : 0);
+  // Processes of unknown type are always shown, there is nothing to filter on.
+  if (process->type != gpu_process_unknown && !(process->type & type_mask))
+    return false;
+  if (options->filter_user_name[0] && (!GPUINFO_PROCESS_FIELD_VALID(process, user_name) || !process->user_name ||
+                                       strcmp(process->user_name, options->filter_user_name) != 0))
+    return false;
+  if (options->hide_user_names[0] && GPUINFO_PROCESS_FIELD_VALID(process, user_name) && process->user_name &&
+      user_in_list(process->user_name, options->hide_user_names))
+    return false;
+  return true;
+}
+
+static void filter_processes(all_processes *all_procs, struct nvtop_interface *interface) {
+  const nvtop_interface_option *options = &interface->options;
+  unsigned kept = 0;
+  for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
+    struct gpu_process *process = all_procs->processes[procId].process;
+    if (options->filter_nvtop_pid && process->pid == nvtop_pid)
+      continue;
+    if (!process_matches_options(process, options))
+      continue;
+    if (interface->process.filter[0] && !process_matches_filter(process, interface->process.filter))
+      continue;
+    all_procs->processes[kept++] = all_procs->processes[procId];
+  }
+  all_procs->processes_count = kept;
 }
 
 static const char *columnName[process_field_count] = {
@@ -1799,8 +1784,7 @@ static char process_print_buffer[process_buffer_line_size];
 static void print_processes_on_screen(all_processes all_procs, struct process_window *process,
                                       enum process_field sort_criterion, process_field_displayed fields_to_display,
                                       bool dynamic_memory_units) {
-  WINDOW *win = process->option_window.state == nvtop_option_state_hidden ? process->process_win
-                                                                          : process->process_with_option_win;
+  WINDOW *win = process_option_window_is_open(process) ? process->process_with_option_win : process->process_win;
   struct gpuid_and_process *processes = all_procs.processes;
   bool show_pf_column = process_pf_column_shown;
 
@@ -2042,12 +2026,12 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
     wclear(interface->process.process_with_option_win);
     wnoutrefresh(interface->process.option_window.option_win);
   }
-  if (interface->process.option_window.state != nvtop_option_state_hidden)
+  if (process_option_window_is_open(&interface->process))
     update_process_option_win(interface);
 
   all_processes all_procs = all_processes_array(devices, interface);
-  filter_out_nvtop_pid(&all_procs, interface);
-  sort_process(all_procs, interface->options.sort_processes_by, !interface->options.sort_descending_order);
+  filter_processes(&all_procs, interface);
+  sort_process(all_procs, &interface->options);
 
   if (all_procs.processes_count > 0) {
     if (interface->process.selected_row >= all_procs.processes_count)
@@ -2068,7 +2052,9 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
   }
   sizeof_process_field[process_user] = largest_username;
 
-  print_processes_on_screen(all_procs, &interface->process, interface->options.sort_processes_by,
+  print_processes_on_screen(all_procs, &interface->process,
+                            interface->options.process_sort_count ? interface->options.process_sort_fields[0]
+                                                                 : process_field_count,
                             interface->options.process_fields_displayed, interface->options.dynamic_memory_units);
   free(all_procs.processes);
 }
@@ -2207,10 +2193,10 @@ static void update_process_option_win(struct nvtop_interface *interface) {
 }
 
 static const char *option_selection_hidden[] = {
-    "Setup", "Sort", "Kill", "Quit", "Save Config",
+    "Setup", "Filter", "Sort", "Kill", "Quit", "Save Config",
 };
 static const char *option_selection_hidden_num[] = {
-    "2", "6", "9", "10", "12",
+    "2", "4", "6", "9", "10", "12",
 };
 
 static const char *option_selection_sort[][2] = {
@@ -2227,53 +2213,180 @@ static const char *option_selection_kill[][2] = {
 
 static const unsigned int option_selection_width = 8;
 
+bool interface_edit_text(char *text, size_t capacity, struct text_entry_position *position, int key) {
+  size_t length = strlen(text);
+  if (position->cursor > length)
+    position->cursor = length;
+  switch (key) {
+  case KEY_LEFT:
+    if (position->cursor)
+      --position->cursor;
+    break;
+  case KEY_RIGHT:
+    if (position->cursor < length)
+      ++position->cursor;
+    break;
+  case KEY_HOME:
+  case 1: // Ctrl+A
+    position->cursor = 0;
+    break;
+  case KEY_END:
+  case 5: // Ctrl+E
+    position->cursor = length;
+    break;
+  case 21: // Ctrl+U
+    text[0] = '\0';
+    *position = (struct text_entry_position){0};
+    return true;
+  case KEY_BACKSPACE:
+  case 127:
+  case 8:
+    if (position->cursor) {
+      --position->cursor;
+      memmove(text + position->cursor, text + position->cursor + 1, length - position->cursor);
+      return true;
+    }
+    break;
+  case KEY_DC:
+    if (position->cursor < length) {
+      memmove(text + position->cursor, text + position->cursor + 1, length - position->cursor);
+      return true;
+    }
+    break;
+  default:
+    if (key >= ' ' && key <= '~' && length + 1 < capacity) {
+      memmove(text + position->cursor + 1, text + position->cursor, length - position->cursor + 1);
+      text[position->cursor++] = (char)key;
+      return true;
+    }
+    break;
+  }
+  return false;
+}
+
+void interface_draw_text_entry(WINDOW *window, const char *text, struct text_entry_position *position, int width) {
+  if (width <= 0)
+    return;
+  size_t length = strlen(text);
+  if (position->cursor > length)
+    position->cursor = length;
+  // Reserve a cell for the cursor after the last character. On resize or
+  // deletion, pull the viewport back so it does not show unnecessary blanks.
+  size_t last_offset = length + 1 > (size_t)width ? length + 1 - width : 0;
+  if (position->offset > last_offset)
+    position->offset = last_offset;
+  if (position->cursor < position->offset)
+    position->offset = position->cursor;
+  if (position->cursor - position->offset >= (size_t)width)
+    position->offset = position->cursor - width + 1;
+  int row = getcury(window), col = getcurx(window);
+  wattr_set(window, A_NORMAL, cyan_color, NULL);
+  whline(window, ' ', width);
+  waddnstr(window, text + position->offset, width);
+  mvwchgat(window, row, col + position->cursor - position->offset, 1, A_STANDOUT, cyan_color, NULL);
+  wstandend(window);
+  wmove(window, row, col + width);
+}
+
+// Leave the final cell unused so a one-row window never wraps while drawing.
+static void draw_bounded_shortcut(WINDOW *window, const char *key, const char *description) {
+  char label[64];
+  snprintf(label, sizeof(label), "%s: ", key);
+  int available = getmaxx(window) - getcurx(window) - 1;
+  if (available <= 0)
+    return;
+  waddnstr(window, label, available);
+  available = getmaxx(window) - getcurx(window) - 1;
+  if (available <= 0)
+    return;
+  wattr_set(window, A_NORMAL, cyan_color, NULL);
+  snprintf(label, sizeof(label), "%-*s", option_selection_width, description);
+  waddnstr(window, label, available);
+  wstandend(window);
+}
+
+// Filter, Sort and Kill are meaningless without a process list on screen
+static bool process_list_shown(const nvtop_interface_option *options) {
+  return !options->hide_processes_list && process_field_displayed_count(options->process_fields_displayed) > 0;
+}
+
 static void draw_process_shortcuts(struct nvtop_interface *interface) {
-  if (interface->process.option_window.state == interface->process.option_window.previous_state)
+  struct option_window *option_window = &interface->process.option_window;
+  bool list_shown = process_list_shown(&interface->options);
+  bool filter_shown = list_shown && interface->process.filter[0];
+  if (option_window->state == option_window->previous_state && option_window->state != nvtop_option_state_filter &&
+      list_shown == option_window->previous_list_shown && filter_shown == option_window->previous_filter_shown)
     return;
   WINDOW *win = interface->shortcut_window;
   enum nvtop_option_window_state current_state = interface->process.option_window.state;
   wmove(win, 0, 0);
   switch (current_state) {
   case nvtop_option_state_hidden:
-    for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
-      if (interface->options.hide_processes_list &&
-          (strcmp(option_selection_hidden_num[i], "6") == 0 || strcmp(option_selection_hidden_num[i], "9") == 0))
-        continue;
-
-      if (process_field_displayed_count(interface->options.process_fields_displayed) > 0 || (i != 1 && i != 2)) {
-        wprintw(win, "F%s", option_selection_hidden_num[i]);
-        wattr_set(win, A_STANDOUT, cyan_color, NULL);
-        wprintw(win, "%-*s", option_selection_width, option_selection_hidden[i]);
+    // A query kept while the process list is hidden applies again once it is shown.
+    if (filter_shown) {
+      // Put the active query first, so it remains visible on narrow terminals.
+      int available = getmaxx(win) - 1;
+      waddnstr(win, "Filter: ", available);
+      int query_cols = available / 2 - getcurx(win) - 2;
+      if (query_cols < 1)
+        query_cols = available - getcurx(win);
+      if (query_cols > 0) {
+        size_t length = strlen(interface->process.filter);
+        wattr_set(win, A_NORMAL, cyan_color, NULL);
+        waddnstr(win, interface->process.filter, query_cols);
+        if (length > (size_t)query_cols && query_cols >= 3) {
+          int end_col = getcurx(win);
+          mvwhline(win, 0, end_col - 3, '.', 3);
+          wmove(win, 0, end_col);
+        }
         wstandend(win);
       }
+      available = getmaxx(win) - getcurx(win) - 1;
+      if (available > 0)
+        waddnstr(win, "  ", available);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
+      const char *num = option_selection_hidden_num[i];
+      bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
+      if (needs_process_list && !list_shown)
+        continue;
+
+      char key[8];
+      snprintf(key, sizeof(key), "F%s", num);
+      draw_bounded_shortcut(win, key, option_selection_hidden[i]);
     }
     break;
+  case nvtop_option_state_filter: {
+    int available = getmaxx(win) - 1;
+    waddnstr(win, "Filter: ", available);
+    available -= getcurx(win);
+    const char *hint = "  Enter: Apply  ESC: Clear";
+    if (available < (int)strlen(hint) + 8)
+      hint = available >= 21 ? "  Enter: Apply" : "";
+    int field_width = available - strlen(hint);
+    interface_draw_text_entry(win, interface->process.filter, &interface->process.filter_position, field_width);
+    waddnstr(win, hint, getmaxx(win) - getcurx(win) - 1);
+    break;
+  }
   case nvtop_option_state_kill:
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_kill); ++i) {
-      wprintw(win, "%s", option_selection_kill[i][0]);
-      wattr_set(win, A_STANDOUT, cyan_color, NULL);
-      wprintw(win, "%-*s", option_selection_width, option_selection_kill[i][1]);
-      wstandend(win);
+      draw_bounded_shortcut(win, option_selection_kill[i][0], option_selection_kill[i][1]);
     }
     break;
   case nvtop_option_state_sort_by:
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_sort); ++i) {
-      wprintw(win, "%s", option_selection_sort[i][0]);
-      wattr_set(win, A_STANDOUT, cyan_color, NULL);
-      wprintw(win, "%-*s", option_selection_width, option_selection_sort[i][1]);
-      wstandend(win);
+      draw_bounded_shortcut(win, option_selection_sort[i][0], option_selection_sort[i][1]);
     }
     break;
   default:
     break;
   }
   wclrtoeol(win);
-  unsigned int cur_col, tmp;
-  (void)tmp;
-  getyx(win, tmp, cur_col);
-  mvwchgat(win, 0, cur_col, -1, A_STANDOUT, cyan_color, NULL);
+  draw_shortcut_bar_hostname(win);
   wnoutrefresh(win);
-  interface->process.option_window.previous_state = current_state;
+  option_window->previous_state = current_state;
+  option_window->previous_list_shown = list_shown;
+  option_window->previous_filter_shown = filter_shown;
 }
 
 static void draw_shortcuts(struct nvtop_interface *interface) {
@@ -2435,6 +2548,22 @@ void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface
   }
 }
 
+// "GPU0 45%" and "GPU0 12.3GiB" for the usage and the device memory, the latest value appended to the label otherwise
+static void legend_with_latest_value(char legend[PLOT_MAX_LEGEND_SIZE], enum plot_information info, const char *unit,
+                                     unsigned dev_id, const struct gpu_info *device, bool system_memory,
+                                     unsigned latest) {
+  if (info == plot_gpu_rate) {
+    snprintf(legend, PLOT_MAX_LEGEND_SIZE, "%s%u %u%%", unit, dev_id, latest);
+  } else if (info == plot_gpu_mem_rate && !system_memory && device &&
+             GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, used_memory)) {
+    snprintf(legend, PLOT_MAX_LEGEND_SIZE, "%s%u %.1fGiB", unit, dev_id,
+             device->dynamic_info.used_memory / (1024. * 1024. * 1024.));
+  } else {
+    size_t len = strlen(legend);
+    snprintf(legend + len, PLOT_MAX_LEGEND_SIZE - len, " %u", latest);
+  }
+}
+
 static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, const struct nvtop_interface *interface,
                                                     struct plot_window *plot_win, unsigned size_data_buff,
                                                     double data[size_data_buff],
@@ -2457,7 +2586,8 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
     unsigned dev_id = plot_win->devices_ids[i];
     plot_info_to_draw to_draw = interface->options.gpu_specific_opts[dev_id].to_draw;
     struct gpu_info *device = get_device_by_id(devices, dev_id);
-    const char *unit = device ? DEVICE_UNIT_NAME(device) : "GPU";
+    // The chart title identifies the device when its header is hidden.
+    const char *unit = interface->options.hide_device_headers ? "" : device ? DEVICE_UNIT_NAME(device) : "GPU";
     const char *memory_label = interface->devices_win[dev_id].memory_plot_system_memory ? "ram" : "mem";
     unsigned data_ring_index = 0;
     for (enum plot_information info = plot_gpu_rate; info < plot_information_count; ++info) {
@@ -2505,16 +2635,21 @@ static unsigned populate_plot_data_from_ring_buffer(struct list_head *devices, c
           snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u HMX%%", unit, dev_id);
           break;
         case plot_pcie_rx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe RX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe RX%%", unit, dev_id);
           break;
         case plot_pcie_tx_rate:
-          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "GPU%u PCIe TX%%", dev_id);
+          snprintf(plot_legend[in_processing], PLOT_MAX_LEGEND_SIZE, "%s%u PCIe TX%%", unit, dev_id);
           break;
         case plot_information_count:
           break;
         }
         // Copy the data
         unsigned data_in_ring = interface_ring_buffer_data_stored(&interface->saved_data_ring, dev_id, data_ring_index);
+        if (interface->options.plot_legend_values && data_in_ring > 0)
+          legend_with_latest_value(plot_legend[in_processing], info, unit, dev_id, device,
+                                   interface->devices_win[dev_id].memory_plot_system_memory,
+                                   interface_ring_buffer_get(&interface->saved_data_ring, dev_id, data_ring_index,
+                                                             data_in_ring - 1));
         if (interface->options.plot_left_to_right) {
           for (unsigned j = 0; j < data_in_ring && j < max_data_to_copy; ++j) {
             data_split[j][in_processing] =
@@ -2586,6 +2721,11 @@ bool is_escape_for_quit(struct nvtop_interface *interface) {
     return false;
 }
 
+bool interface_escape_clears_filter(const struct nvtop_interface *interface) {
+  return interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible &&
+         interface->process.filter[0] && process_list_shown(&interface->options);
+}
+
 static void option_do_kill(struct nvtop_interface *interface) {
   if (interface->process.option_window.selected_row == 0)
     return;
@@ -2603,7 +2743,7 @@ static void option_change_sort(struct nvtop_interface *interface) {
   for (enum process_field i = process_pid; i < process_field_count; ++i) {
     if (process_is_field_displayed(i, interface->options.process_fields_displayed)) {
       if (index == interface->process.option_window.selected_row - 1) {
-        interface->options.sort_processes_by = i;
+        interface_set_process_sort(&interface->options, i);
         return;
       }
       index++;
@@ -2611,12 +2751,58 @@ static void option_change_sort(struct nvtop_interface *interface) {
   }
 }
 
+// While the filter is being typed every key edits the query, only the process list selection keeps moving
+static void handle_process_filter_keypress(int keyId, struct nvtop_interface *interface) {
+  struct process_window *process = &interface->process;
+  switch (keyId) {
+  case 27: // ESC
+    process->filter[0] = '\0';
+    process->filter_position = (struct text_entry_position){0};
+    process->option_window.state = nvtop_option_state_hidden;
+    break;
+  case '\n':
+  case KEY_ENTER:
+    process->option_window.state = nvtop_option_state_hidden;
+    break;
+  case KEY_UP:
+    if (process->selected_row != 0)
+      process->selected_row--;
+    break;
+  case KEY_DOWN:
+    process->selected_row++;
+    break;
+  default:
+    interface_edit_text(process->filter, sizeof(process->filter), &process->filter_position, keyId);
+    break;
+  }
+}
+
+bool interface_is_typing_filter(const struct nvtop_interface *interface) {
+  return !interface->setup_win.visible && interface->process.option_window.state == nvtop_option_state_filter;
+}
+
+bool interface_is_typing_text(const struct nvtop_interface *interface) {
+  return interface_is_typing_filter(interface) ||
+         (interface->setup_win.visible && interface->setup_win.editing_text);
+}
+
 void interface_key(int keyId, struct nvtop_interface *interface) {
   if (interface->setup_win.visible) {
     handle_setup_win_keypress(keyId, interface);
     return;
   }
+  if (interface->process.option_window.state == nvtop_option_state_filter) {
+    handle_process_filter_keypress(keyId, interface);
+    return;
+  }
   switch (keyId) {
+  case KEY_F(4):
+  case '/':
+    if (process_list_shown(&interface->options) && interface->process.option_window.state == nvtop_option_state_hidden) {
+      interface->process.option_window.state = nvtop_option_state_filter;
+      interface->process.filter_position.cursor = strlen(interface->process.filter);
+    }
+    break;
   case KEY_F(2):
     if (interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible) {
       show_setup_window(interface);
@@ -2704,6 +2890,10 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     }
     break;
   case 27:
+    if (interface->process.option_window.state == nvtop_option_state_hidden) {
+      interface->process.filter[0] = '\0';
+      interface->process.filter_position = (struct text_entry_position){0};
+    }
     interface->process.option_window.state = nvtop_option_state_hidden;
     break;
   case KEY_F(5):
@@ -2797,9 +2987,15 @@ void interface_check_monitored_gpu_change(struct nvtop_interface **interface, un
     nvtop_probe_nvlink_list(monitoredGpus);
     nvtop_probe_ecc_list(monitoredGpus);
     nvtop_probe_mem_temp_list(monitoredGpus);
+    // The applied process filter is not an option: carry it into the new interface.
+    char filter[sizeof((*interface)->process.filter)];
+    memcpy(filter, (*interface)->process.filter, sizeof(filter));
+    struct text_entry_position filter_position = (*interface)->process.filter_position;
     clean_ncurses(*interface);
     *interface =
         initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
+    memcpy((*interface)->process.filter, filter, sizeof(filter));
+    (*interface)->process.filter_position = filter_position;
     timeout(interface_update_interval(*interface));
   }
 }
@@ -3001,7 +3197,8 @@ static void print_json_string(const char *string) {
   putchar('"');
 }
 
-void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option) {
+void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
+                    const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
 
   printf("[\n");
@@ -3368,8 +3565,14 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
       printf("\n");
     } else {
       printf(",\n%s\"processes\" : [\n", indent_level_four);
+      bool first_process = true;
       for (unsigned i = 0; i < device->processes_count; ++i) {
         struct gpu_process *proc = &device->processes[i];
+        if (!process_matches_options(proc, process_filter_options))
+          continue;
+        if (!first_process)
+          printf(",\n");
+        first_process = false;
         printf("%s{\n", indent_level_six);
 
         // PID
@@ -3459,10 +3662,9 @@ void print_snapshot(struct list_head *devices, bool use_fahrenheit_option, bool 
         }
 
         printf("%s}", indent_level_six);
-        if (i != device->processes_count - 1)
-          printf(",");
-        printf("\n");
       }
+      if (!first_process)
+        printf("\n");
       // (Notice: no comma at the end as it's the last field here)
       printf("%s]\n", indent_level_four);
     }

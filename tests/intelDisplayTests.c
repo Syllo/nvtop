@@ -24,7 +24,7 @@ static char *snapshot(struct list_head *devices) {
     fclose(out);
     return NULL;
   }
-  print_snapshot(devices, false, true);
+  print_snapshot(devices, false, true, NULL);
   fflush(stdout);
   dup2(saved_stdout, STDOUT_FILENO);
   close(saved_stdout);

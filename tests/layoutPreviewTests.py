@@ -194,6 +194,58 @@ class LayoutPreviewTests(unittest.TestCase):
         finally:
             self.assertEqual(session.close(), 0)
 
+    def test_process_filter_in_preview(self):
+        session = PreviewSession(["--gpus", "4"])
+        try:
+            session.wait_for(b"SIMULATED")
+            session.send(b"\x1bOS")  # F4 in xterm.
+            session.wait_for(b"Enter: Apply")
+            query = b"--GPU 2"
+            # Apply before checking the complete query: ncurses transmits
+            # individual edits as terminal updates, not complete strings.
+            session.send(query + b"\n")
+            session.wait_for(query)
+            session.resize(53, 180)
+            session.wait_for(query)
+            self.assertIn(b"10004", session.output)
+            self.assertIn(b"10005", session.output)
+            for pid in (10000, 10001, 10002, 10003, 10006, 10007):
+                self.assertNotIn(str(pid).encode(), session.output)
+
+            # Reopen the retained query and resize while editing it.
+            session.send(b"/")
+            session.wait_for(b"Enter: Apply")
+            session.resize(52, 180)
+            session.wait_for(b"Enter: Apply")
+            self.assertIn(query, session.output)
+            self.assertIn(b"10004", session.output)
+            self.assertNotIn(b"10000", session.output)
+
+            # The preview's quit, dump and layout shortcuts must be query text.
+            session.send(b"\x7f" * len(query) + b"qdt\n")
+            session.wait_for(b"qdt")
+            self.assertIsNone(session.process.poll())
+            session.resize(53, 180)
+            session.wait_for(b"qdt")
+            self.assertNotIn(b"10004", session.output)
+
+            session.send(b"\x1bOS")
+            session.wait_for(b"Enter: Apply")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            self.assertIsNone(session.process.poll())
+            session.resize(52, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertIn(b"10000", session.output)
+            self.assertIn(b"10004", session.output)
+            report = session.dump_report()
+            self.assertEqual(report["layout"], "grouped")
+        finally:
+            # A failed assertion can leave the filter consuming q.
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
+            self.assertEqual(session.close(), 0)
+
     def test_original_layout_at_start(self):
         session = PreviewSession(["--gpus", "4", "--legacy-layout"])
         try:
@@ -201,6 +253,60 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"t")
             session.wait_for(b"layout: grouped")
         finally:
+            self.assertEqual(session.close(), 0)
+
+    def test_hidden_users_editor_in_setup(self):
+        session = PreviewSession(["--gpus", "4"])
+
+        def open_editor():
+            session.send(b"\x1bOQ")
+            session.wait_for(b"General Options")
+            session.send(b"jjjl")
+            session.wait_for(b"Process List Options")
+            session.send(b"jjjjj\n")
+            session.wait_for(b"Ctrl+U: Clear")
+
+        try:
+            session.wait_for(b"SIMULATED")
+            open_editor()
+            # All preview shortcuts and menu navigation letters are user text.
+            session.send(b" qdt , hjkl , demo \x1b")
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            session.resize(53, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertNotIn(b"10000", session.output)
+            self.assertNotIn(b"10004", session.output)
+
+            open_editor()
+            session.send(b"\x15demo,,qdt\x1b")
+            session.wait_for(b"Invalid list.")
+            session.resize(52, 136)
+            session.wait_for(b"Invalid list.")
+            self.assertIsNone(session.process.poll())
+            session.send(b"\x15demo\x1b")  # Correct the list and apply with Escape.
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")  # Close setup.
+            session.wait_for(b"SIMULATED")
+            session.resize(53, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertNotIn(b"10000", session.output)
+
+            open_editor()
+            session.send(b"\x15\x1b")
+            session.wait_for(b"Edit")
+            session.send(b"\x1b")
+            session.wait_for(b"SIMULATED")
+            session.resize(52, 180)
+            session.wait_for(b"SIMULATED")
+            self.assertIn(b"10000", session.output)
+            self.assertIn(b"10004", session.output)
+            report = session.dump_report()
+            self.assertEqual(report["layout"], "grouped")
+        finally:
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
             self.assertEqual(session.close(), 0)
 
     def test_terminal_color_replies_before_and_after_resize(self):
@@ -301,10 +407,12 @@ class LayoutPreviewTests(unittest.TestCase):
             bounds, inner = plot["bounds"], plot["inner"]
             self.assert_rectangle_inside(bounds, terminal)
             self.assert_rectangle_inside(inner, bounds)
-            self.assertEqual(inner["x"], bounds["x"] + 4)
-            self.assertEqual(inner["y"], bounds["y"] + 1)
-            self.assertEqual(inner["width"], bounds["width"] - 5)
-            self.assertEqual(inner["height"], bounds["height"] - 2)
+            tick_cols = 3
+            top = 1
+            self.assertEqual(inner["x"], bounds["x"] + tick_cols + 1)
+            self.assertEqual(inner["y"], bounds["y"] + top)
+            self.assertEqual(inner["width"], bounds["width"] - tick_cols - 2)
+            self.assertEqual(inner["height"], bounds["height"] - top - 1)
             self.assertTrue(plot["device_ids"])
             for device_id in plot["device_ids"]:
                 self.assertIn(device_id, monitored_ids)
@@ -544,7 +652,11 @@ class LayoutPreviewTests(unittest.TestCase):
                     try:
                         session.wait_for(b"SIMULATED")
                         if mask & 1:
-                            self.assertNotIn(b"Demo GPU", session.output)
+                            self.assertNotIn(b"Device 0", session.output)
+                            if not mask & 2:
+                                self.assertIn(b"0: Demo GPU 0", session.output)
+                            else:
+                                self.assertNotIn(b"Demo GPU", session.output)
                         for rows, cols in ((35, 90), (52, 180)):
                             session.resize(rows, cols)
                             session.wait_for(b"SIMULATED")
@@ -626,6 +738,37 @@ class LayoutPreviewTests(unittest.TestCase):
         finally:
             self.assertEqual(session.close(), 0)
 
+    def test_legend_values_after_resize(self):
+        for hidden_headers in (False, True):
+            with self.subTest(hidden_headers=hidden_headers):
+                arguments = ["--gpus", "4", "--metrics", "2", "--no-processes"]
+                if hidden_headers:
+                    arguments.append("--no-headers")
+                session = PreviewSession(arguments)
+                try:
+                    session.wait_for(b"SIMULATED")
+                    session.send(b"\x1bOQ")
+                    session.wait_for(b"General Options")
+                    # Chart: enable legend values.
+                    session.send(b"jjljj\n\x1b")
+                    session.wait_for(b"SIMULATED")
+                    self.assertIn(b"GiB", session.output)
+                    if hidden_headers:
+                        self.assertIn(b"0: Demo GPU 0", session.output)
+                    rows, cols = (8, 100) if hidden_headers else (30, 136)
+                    session.resize(rows, cols)
+                    session.wait_for(b"SIMULATED")
+                    report = session.dump_report()
+                    self.assert_report_geometry(report, rows, cols)
+                    self.assertNotIn("compact_plots", report)
+                    self.assertTrue(report["legend_values"])
+                    self.assertEqual(len(report["plots"]), 4)
+                    if hidden_headers:
+                        self.assertEqual([p["inner"]["height"] for p in report["plots"]], [5] * 4)
+                        self.assertEqual([p["inner"]["width"] for p in report["plots"]], [20] * 4)
+                finally:
+                    self.assertEqual(session.close(), 0)
+
     def test_metric_changes_while_plots_are_hidden(self):
         session = PreviewSession(["--gpus", "4", "--metrics", "2", "--no-plot"])
         try:
@@ -633,7 +776,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"\x1bOQ")
             session.wait_for(b"General Options")
             # Disable GPU 0 utilization in Chart, then show plots in General.
-            session.send(b"jjl" + b"j" * 7 + b"l\n\x1b")
+            session.send(b"jjl" + b"j" * 8 + b"l\n\x1b")
             session.wait_for(b"SIMULATED")
             session.send(b"\x1bOQ")
             session.wait_for(b"Hide plots")
@@ -654,7 +797,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"\x1bOQ")
             session.wait_for(b"General Options")
             # Select Chart, then GPU 0, and turn off its GPU utilization metric.
-            session.send(b"jjl" + b"j" * 7 + b"l\n\x1b")
+            session.send(b"jjl" + b"j" * 8 + b"l\n\x1b")
             session.wait_for(b"SIMULATED")
             report = session.dump_report()
             self.assert_report_geometry(report, 52, 180, grouped=True)

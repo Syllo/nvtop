@@ -95,6 +95,7 @@ static const char *setup_header_option_descriptions[setup_header_options_count] 
 enum setup_chart_options {
   setup_chart_reverse,
   setup_chart_graph_style,
+  setup_chart_legend_values,
   // One color row per plot line position, shown even when unused by the
   // current layout so every line color can be configured.
   setup_chart_color_start,
@@ -104,6 +105,7 @@ enum setup_chart_options {
 
 static const char *setup_chart_reverse_description = "Reverse plot direction";
 static const char *setup_chart_graph_style_description = "Finer plot lines (falls back without Unicode)";
+static const char *setup_chart_legend_values_description = "Show the latest value in the legend";
 static const char *setup_chart_all_gpu_description  = "Displayed all GPUs";
 static const char *setup_chart_gpu_description      = "Displayed GPU";
 static const char *setup_chart_system_memory_description = "Show system RAM instead of device memory";
@@ -129,6 +131,10 @@ enum setup_proc_list_options {
   setup_proc_list_hide_process_list,
   setup_proc_list_hide_nvtop_process,
   setup_proc_list_dynamic_memory_units,
+  setup_proc_list_show_graphical,
+  setup_proc_list_show_compute,
+  setup_proc_list_hide_users,
+  setup_proc_list_filter_user,
   setup_proc_list_sort_ascending,
   setup_proc_list_sort_by,
   setup_proc_list_display,
@@ -139,6 +145,10 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Don't display the process list",
     "Hide nvtop in the process list",
     "Dynamic memory units",
+    "Show graphical processes",
+    "Show compute processes",
+    "Hide users",
+    "Show only user",
     "Sort Ascending",
     "Sort by",
     "Field Displayed"};
@@ -207,7 +217,8 @@ static char option_state_char(enum option_state state) {
 }
 
 void alloc_setup_window(struct window_position *position, struct setup_window *setup_win) {
-  setup_win->visible = false;
+  if (!setup_win->editing_text)
+    setup_win->visible = false;
   setup_win->clean_space = newwin(position->sizeY, position->sizeX, position->posY, position->posX);
 
   sizeof_setup_windows[setup_window_type_single] = position->sizeX - sizeof_setup_windows[setup_window_type_setup] - 1;
@@ -243,6 +254,7 @@ void free_setup_window(struct setup_window *setup_win) {
 }
 
 void show_setup_window(struct nvtop_interface *interface) {
+  interface->setup_win.editing_text = false;
   interface->setup_win.visible = true;
   touchwin(interface->setup_win.clean_space);
   wnoutrefresh(interface->setup_win.clean_space);
@@ -252,7 +264,10 @@ void show_setup_window(struct nvtop_interface *interface) {
   interface->setup_win.options_selected[1] = 0;
 }
 
-void hide_setup_window(struct nvtop_interface *interface) { interface->setup_win.visible = false; }
+void hide_setup_window(struct nvtop_interface *interface) {
+  interface->setup_win.editing_text = false;
+  interface->setup_win.visible = false;
+}
 
 static void draw_setup_window_setup(struct nvtop_interface *interface) {
   werase(interface->setup_win.setup);
@@ -533,6 +548,15 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
     mvwchgat(option_list_win, setup_chart_graph_style + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
+  // Latest value in the legend
+  option_state = interface->options.plot_legend_values;
+  mvwprintw(option_list_win, setup_chart_legend_values + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_chart_legend_values_description);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+    mvwchgat(option_list_win, setup_chart_legend_values + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+
   // Colors apply to line positions within each plot. Different GPUs and
   // merged plots can associate the same color slot with different metrics.
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s) {
@@ -654,6 +678,57 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
   }
 }
 
+static bool proc_list_is_text_option(unsigned option) {
+  return option == setup_proc_list_hide_users || option == setup_proc_list_filter_user;
+}
+
+static const char *proc_list_text_option_value(const struct nvtop_interface *interface, unsigned option) {
+  return option == setup_proc_list_hide_users ? interface->options.hide_user_names
+                                              : interface->options.filter_user_name;
+}
+
+static const char *proc_list_text_option_hint(unsigned option, bool invalid) {
+  if (option == setup_proc_list_hide_users)
+    return invalid ? "Invalid list: use nonempty names separated by commas."
+                   : "Comma separated names (root,alice); leave empty to hide no users.";
+  return invalid ? "Invalid name: use a single name without whitespace."
+                 : "A single user name; leave empty to show all users.";
+}
+
+static void draw_text_option(WINDOW *window, struct nvtop_interface *interface, unsigned option) {
+  struct setup_window *setup = &interface->setup_win;
+  bool selected = setup->indentation_level == 1 && setup->options_selected[0] == option;
+  bool editing = setup->editing_text && setup->text_option == option;
+  unsigned row = option + 1;
+  if (selected)
+    wattr_set(window, A_STANDOUT, cyan_color, NULL);
+  mvwaddch(window, row, 1, ACS_HLINE);
+  waddch(window, '>');
+  wstandend(window);
+  wprintw(window, " %s: ", setup_proc_list_option_description[option]);
+  int first_col = getcurx(window);
+  int available = getmaxx(window) - first_col - 1;
+  const char *value = editing ? setup->text_edit : proc_list_text_option_value(interface, option);
+  size_t length = strlen(value);
+  if (available > 0) {
+    if (editing) {
+      interface_draw_text_entry(window, value, &setup->text_position, available);
+    } else {
+      waddnstr(window, length ? value : (option == setup_proc_list_hide_users ? "(none)" : "(all)"), available);
+      if (length > (size_t)available && available >= 3)
+        mvwhline(window, row, first_col + available - 3, '.', 3);
+    }
+  }
+  if (selected && getmaxy(window) > setup_proc_list_options_count + 2) {
+    bool invalid = editing && setup->text_invalid;
+    if (invalid)
+      wattr_set(window, A_NORMAL, red_color, NULL);
+    mvwaddnstr(window, setup_proc_list_options_count + 2, 0, proc_list_text_option_hint(option, invalid),
+               getmaxx(window) - 1);
+    wstandend(window);
+  }
+}
+
 static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
   WINDOW *option_list_win;
   if (interface->setup_win.options_selected[0] >= setup_proc_list_options_count)
@@ -716,6 +791,22 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
     mvwchgat(option_list_win, setup_proc_list_dynamic_memory_units + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
+  option_state = interface->options.show_graphical_processes;
+  mvwprintw(option_list_win, setup_proc_list_show_graphical + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_proc_list_option_description[setup_proc_list_show_graphical]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
+    mvwchgat(option_list_win, setup_proc_list_show_graphical + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+  option_state = interface->options.show_compute_processes;
+  mvwprintw(option_list_win, setup_proc_list_show_compute + 1, 0, "[%c] %s", option_state_char(option_state),
+            setup_proc_list_option_description[setup_proc_list_show_compute]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_show_compute) {
+    mvwchgat(option_list_win, setup_proc_list_show_compute + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+  }
+  draw_text_option(option_list_win, interface, setup_proc_list_hide_users);
+  draw_text_option(option_list_win, interface, setup_proc_list_filter_user);
   option_state = !interface->options.sort_descending_order;
   mvwprintw(option_list_win, setup_proc_list_sort_ascending + 1, 0, "[%c] %s", option_state_char(option_state),
             setup_proc_list_option_description[setup_proc_list_sort_ascending]);
@@ -752,12 +843,17 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       unsigned index = 0;
       for (enum process_field field = process_pid; field < process_field_count; ++field) {
         if (process_is_field_displayed(field, interface->options.process_fields_displayed)) {
-          option_state = interface->options.sort_processes_by == field;
-          mvwprintw(value_list_win, index + 1, 0, "[%c] %s", option_state_char(option_state),
-                    setup_proc_list_value_descriptions[field]);
+          unsigned priority = interface_process_sort_priority(&interface->options, field);
+          int marker_width = interface->options.process_sort_count > 9 ? 4 : 3;
+          if (priority && interface->options.process_sort_count > 1)
+            mvwprintw(value_list_win, index + 1, 0, "[%*u] %s", marker_width - 2, priority,
+                      setup_proc_list_value_descriptions[field]);
+          else
+            mvwprintw(value_list_win, index + 1, 0, "[%*c] %s", marker_width - 2, priority ? '*' : ' ',
+                      setup_proc_list_value_descriptions[field]);
           wclrtoeol(value_list_win);
           if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == index) {
-            mvwchgat(value_list_win, index + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+            mvwchgat(value_list_win, index + 1, 0, marker_width, A_STANDOUT, cyan_color, NULL);
             wmove(value_list_win, field + 2, 0);
           }
           index++;
@@ -768,6 +864,8 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
         wcolor_set(value_list_win, magenta_color, NULL);
         mvwprintw(value_list_win, 1, 0, "Nothing to sort: none of the process fields are displayed");
         wstandend(value_list_win);
+      } else if (getmaxy(value_list_win) > (int)index + 2) {
+        mvwaddnstr(value_list_win, index + 2, 0, "Enter: add/remove; numbers show priority.", getmaxx(value_list_win) - 1);
       }
     }
     // Process field displayed
@@ -850,21 +948,56 @@ static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrow keys", "+/
 static const char *setup_window_shortcut_description[] = {"Toggle", "Exit", "Navigate Menu",
                                                           "Increment/Decrement Values", "Save Config"};
 
+// The field under the cursor in the Sort by list, which shows the displayed fields.
+static bool selected_sort_by_field(const struct nvtop_interface *interface, enum process_field *selected) {
+  const struct setup_window *setup = &interface->setup_win;
+  if (setup->selected_section != setup_process_list_selected || setup->indentation_level != 2 ||
+      setup->options_selected[0] != setup_proc_list_sort_by)
+    return false;
+  unsigned index = 0;
+  for (enum process_field field = process_pid; field < process_field_count; ++field) {
+    if (!process_is_field_displayed(field, interface->options.process_fields_displayed))
+      continue;
+    if (index++ == setup->options_selected[1]) {
+      *selected = field;
+      return true;
+    }
+  }
+  return false;
+}
+
 void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
   WINDOW *window = interface->shortcut_window;
 
   wmove(window, 0, 0);
+  if (interface->setup_win.editing_text) {
+    if (interface->setup_win.text_invalid) {
+      wattr_set(window, A_NORMAL, red_color, NULL);
+      waddnstr(window, interface->setup_win.text_option == setup_proc_list_hide_users ? "Invalid list. " : "Invalid name. ",
+               getmaxx(window) - 1);
+      wstandend(window);
+    }
+    int available = getmaxx(window) - getcurx(window) - 1;
+    if (available > 0)
+      waddnstr(window, "ESC/Enter: Apply  Ctrl+U: Clear", available);
+    wclrtoeol(window);
+    wnoutrefresh(window);
+    return;
+  }
   for (size_t i = 0; i < ARRAY_SIZE(setup_window_shortcuts); ++i) {
-    wprintw(window, "%s", setup_window_shortcuts[i]);
-    wattr_set(window, A_STANDOUT, cyan_color, NULL);
-    wprintw(window, "%s ", setup_window_shortcut_description[i]);
+    wprintw(window, "%s: ", setup_window_shortcuts[i]);
+    wattr_set(window, A_NORMAL, cyan_color, NULL);
+    bool edit_users = i == 0 && interface->setup_win.selected_section == setup_process_list_selected &&
+                      interface->setup_win.indentation_level == 1 &&
+                      proc_list_is_text_option(interface->setup_win.options_selected[0]);
+    enum process_field sort_field;
+    bool sort_priority = i == 3 && selected_sort_by_field(interface, &sort_field);
+    wprintw(window, "%s ",
+            edit_users ? "Edit" : sort_priority ? "Raise/Lower Priority" : setup_window_shortcut_description[i]);
     wstandend(window);
   }
   wclrtoeol(window);
-  unsigned int cur_col, tmp;
-  (void)tmp;
-  getyx(window, tmp, cur_col);
-  mvwchgat(window, 0, cur_col, -1, A_STANDOUT, cyan_color, NULL);
+  draw_shortcut_bar_hostname(window);
   wnoutrefresh(window);
 }
 
@@ -891,8 +1024,51 @@ void draw_setup_window(unsigned devices_count, struct list_head *devices, struct
   }
 }
 
+static void handle_text_option_input(int key, struct nvtop_interface *interface) {
+  struct setup_window *setup = &interface->setup_win;
+  switch (key) {
+  case '\n':
+  case KEY_ENTER:
+  case 27:
+    setup->text_invalid = setup->text_option == setup_proc_list_hide_users
+                              ? !interface_set_hidden_users(&interface->options, setup->text_edit)
+                              : !interface_set_filter_user(&interface->options, setup->text_edit);
+    if (setup->text_invalid)
+      break;
+    // Filters set in setup are saved, replacing any command line override.
+    if (setup->text_option == setup_proc_list_hide_users)
+      memcpy(interface->options.saved_process_filters.hide_user_names, interface->options.hide_user_names,
+             sizeof(interface->options.saved_process_filters.hide_user_names));
+    else
+      memcpy(interface->options.saved_process_filters.filter_user_name, interface->options.filter_user_name,
+             sizeof(interface->options.saved_process_filters.filter_user_name));
+    setup->editing_text = false;
+    break;
+  default:
+    // Stop at the capacity of the edited setting, as there is no other way to
+    // tell the user why a longer name would be rejected.
+    if (interface_edit_text(setup->text_edit,
+                            setup->text_option == setup_proc_list_hide_users
+                                ? sizeof(interface->options.hide_user_names)
+                                : sizeof(interface->options.filter_user_name),
+                            &setup->text_position, key))
+      setup->text_invalid = false;
+    break;
+  }
+}
+
 void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
   if (interface->setup_win.visible) {
+    if (interface->setup_win.editing_text) {
+      handle_text_option_input(keyId, interface);
+      return;
+    }
+    // In Sort by, + raises the priority of the key under the cursor and - lowers it.
+    enum process_field sort_field;
+    if ((keyId == '+' || keyId == '-') && selected_sort_by_field(interface, &sort_field)) {
+      interface_move_process_sort(&interface->options, sort_field, keyId == '+');
+      return;
+    }
     switch (keyId) {
 
     case 'l':
@@ -1097,6 +1273,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
                                                 ? nvtop_plot_style_line
                                                 : nvtop_plot_style_braille;
           }
+          if (interface->setup_win.options_selected[0] == setup_chart_legend_values) {
+            interface->options.plot_legend_values = !interface->options.plot_legend_values;
+          }
           // Color rows
           unsigned sel = interface->setup_win.options_selected[0];
           if (sel >= setup_chart_color_start && sel < setup_chart_all_gpu) {
@@ -1159,20 +1338,28 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.hide_processes_list = !interface->options.hide_processes_list;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
             interface->options.dynamic_memory_units = !interface->options.dynamic_memory_units;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
+            interface->options.show_graphical_processes = !interface->options.show_graphical_processes;
+            interface->options.saved_process_filters.show_graphical_processes =
+                interface->options.show_graphical_processes;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_compute) {
+            interface->options.show_compute_processes = !interface->options.show_compute_processes;
+            interface->options.saved_process_filters.show_compute_processes = interface->options.show_compute_processes;
+          } else if (proc_list_is_text_option(interface->setup_win.options_selected[0])) {
+            struct setup_window *setup = &interface->setup_win;
+            setup->text_option = setup->options_selected[0];
+            snprintf(setup->text_edit, sizeof(setup->text_edit), "%s",
+                     proc_list_text_option_value(interface, setup->text_option));
+            setup->text_invalid = false;
+            setup->text_position = (struct text_entry_position){.cursor = strlen(setup->text_edit)};
+            setup->editing_text = true;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by) {
             handle_setup_win_keypress(KEY_RIGHT, interface);
           }
         } else if (interface->setup_win.indentation_level == 2) {
-          if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by) {
-            unsigned index = 0;
-            for (enum process_field field = process_pid; field < process_field_count; ++field) {
-              if (process_is_field_displayed(field, interface->options.process_fields_displayed)) {
-                if (index == interface->setup_win.options_selected[1])
-                  interface->options.sort_processes_by = field;
-                index++;
-              }
-            }
-          }
+          enum process_field field;
+          if (selected_sort_by_field(interface, &field))
+            interface_toggle_process_sort(&interface->options, field);
           if (interface->setup_win.options_selected[0] == setup_proc_list_display) {
             if (process_is_field_displayed(interface->setup_win.options_selected[1],
                                            interface->options.process_fields_displayed)) {
@@ -1182,11 +1369,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
               interface->options.process_fields_displayed = process_add_field_to_display(
                   interface->setup_win.options_selected[1], interface->options.process_fields_displayed);
             }
-            if (!process_is_field_displayed(interface->options.sort_processes_by,
-                                            interface->options.process_fields_displayed)) {
-              interface->options.sort_processes_by =
-                  process_default_sort_by_from(interface->options.process_fields_displayed);
-            }
+            interface_normalize_process_sort(&interface->options, interface->options.process_fields_displayed);
           }
         }
       }

@@ -24,10 +24,12 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <string>
 #include <unistd.h>
 #include <vector>
 
 extern "C" {
+#include "ini.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_layout_selection.h"
@@ -274,9 +276,10 @@ struct GroupedLayout {
       EXPECT_GE(plots[i].sizeY, 7u);
       EXPECT_GT(metrics_per_plot[i], 0u);
       EXPECT_LE(metrics_per_plot[i], MAX_LINES_PER_PLOT);
-      EXPECT_GE(plots[i].sizeX, 5 + 10 * metrics_per_plot[i]);
+      unsigned frame_cols = 5;
+      EXPECT_GE(plots[i].sizeX, frame_cols + 10 * metrics_per_plot[i]);
       ASSERT_GT(metrics_per_plot[i], 0u);
-      EXPECT_EQ((plots[i].sizeX - 5) % metrics_per_plot[i], 0u);
+      EXPECT_EQ((plots[i].sizeX - frame_cols) % metrics_per_plot[i], 0u);
       EXPECT_TRUE(check_window_below(process, plots[i]));
     }
     if (hide_processes || !process_field_displayed_count(process_fields))
@@ -299,6 +302,24 @@ struct GroupedLayout {
 };
 
 } // namespace
+
+TEST(InterfaceGroupedLayout, EachChartKeepsTicksInSmallTerminals) {
+  for (bool grouped : {false, true}) {
+    GroupedLayout layout(4, 7, 100, 0, 68);
+    layout.hide_processes = true;
+    layout.process_fields = 0;
+    layout.compute(grouped);
+    layout.check(false);
+    ASSERT_EQ(layout.plots.size(), 4u);
+    for (unsigned i = 0; i < layout.plots.size(); ++i) {
+      EXPECT_EQ(layout.plots[i].posY, 0u);
+      EXPECT_EQ(layout.plots[i].sizeY, 7u);
+      EXPECT_EQ(layout.plots[i].sizeX, 25u);
+      if (i)
+        EXPECT_EQ(layout.plots[i].posX, layout.plots[i - 1].posX + layout.plots[i - 1].sizeX);
+    }
+  }
+}
 
 TEST(InterfaceGroupedLayout, StacksEachHeaderAboveItsPlot) {
   GroupedLayout layout(3, 52, 180);
@@ -850,7 +871,7 @@ TEST(InterfaceGroupedLayout, MixedMetricCountsKeepChartsAndHeaders) {
     original.compute(false);
     grouped.check(false);
     EXPECT_GE(grouped.plots.size(), original.plots.size());
-    // The compact fallback keeps the compact charts and header slots. Any
+    // The compact fallback keeps the charts and header slots. Any
     // other layout is made of bands, single ones included.
     bool compact_fallback = grouped.plots.size() == original.plots.size();
     for (unsigned i = 0; i < grouped.plots.size() && compact_fallback; ++i)
@@ -1139,20 +1160,24 @@ TEST(InterfaceOptions, PanelVisibilityConfigPreservesMetrics) {
   EXPECT_FALSE(options.hide_processes_list);
   options.process_fields_displayed = process_default_displayed_field();
 
-  for (unsigned mask = 0; mask < 8; ++mask) {
+  EXPECT_FALSE(options.plot_legend_values);
+  for (unsigned mask = 0; mask < 16; ++mask) {
     options.hide_device_headers = mask & 1;
     options.hide_plots = mask & 2;
     options.hide_processes_list = mask & 4;
+    options.plot_legend_values = mask & 8;
     options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
     ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
     options.hide_device_headers = !options.hide_device_headers;
     options.hide_plots = !options.hide_plots;
     options.hide_processes_list = !options.hide_processes_list;
+    options.plot_legend_values = !options.plot_legend_values;
     options.gpu_specific_opts[0].to_draw = 0;
     ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
     EXPECT_EQ(options.hide_device_headers, bool(mask & 1));
     EXPECT_EQ(options.hide_plots, bool(mask & 2));
     EXPECT_EQ(options.hide_processes_list, bool(mask & 4));
+    EXPECT_EQ(options.plot_legend_values, bool(mask & 8));
     EXPECT_EQ(plot_remove_draw_info(plot_information_count, options.gpu_specific_opts[0].to_draw),
               plot_default_draw_info());
   }
@@ -1225,7 +1250,7 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.dynamic_memory_units = true;
 
@@ -1233,6 +1258,331 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   options.dynamic_memory_units = false;
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_TRUE(options.dynamic_memory_units);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, ProcessSortSelection) {
+  nvtop_interface_option options = {};
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  interface_toggle_process_sort(&options, process_type);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_memory), 1u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 2u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 3u);
+  interface_toggle_process_sort(&options, process_memory);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 1u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 2u);
+  interface_toggle_process_sort(&options, process_type);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  EXPECT_EQ(options.process_sort_count, 1u); // The last key cannot be toggled off.
+  EXPECT_EQ(options.process_sort_fields[0], process_gpu_id);
+  interface_toggle_process_sort(&options, process_enc_rate); // Hidden fields cannot be selected.
+  EXPECT_EQ(options.process_sort_count, 1u);
+
+  options.process_fields_displayed = (1 << process_field_count) - 1;
+  interface_set_process_sort(&options, process_pid);
+  for (int field = process_user; field < process_field_count; ++field)
+    interface_toggle_process_sort(&options, static_cast<enum process_field>(field));
+  EXPECT_EQ(options.process_sort_count, static_cast<unsigned>(process_field_count));
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 11u);
+  options.process_fields_displayed = process_remove_field_to_display(process_gpu_id, options.process_fields_displayed);
+  interface_normalize_process_sort(&options, options.process_fields_displayed);
+  EXPECT_EQ(options.process_sort_count, 10u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 0u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 3u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 10u);
+  interface_normalize_process_sort(&options, 0);
+  EXPECT_EQ(options.process_sort_count, 0u);
+  interface_normalize_process_sort(&options, process_add_field_to_display(process_user, 0));
+  EXPECT_EQ(options.process_sort_count, 1u);
+  EXPECT_EQ(options.process_sort_fields[0], process_user);
+}
+
+TEST(InterfaceOptions, ProcessSortMove) {
+  nvtop_interface_option options = {};
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  interface_toggle_process_sort(&options, process_cpu_usage);
+  auto keys = [&] {
+    return std::vector<enum process_field>(options.process_sort_fields,
+                                           options.process_sort_fields + options.process_sort_count);
+  };
+  using V = std::vector<enum process_field>;
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  EXPECT_EQ(keys(), (V{process_memory, process_cpu_usage, process_gpu_id}));
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_memory, process_gpu_id}));
+  // The first key cannot go higher, nor the last lower, nor an unselected one move.
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  interface_move_process_sort(&options, process_gpu_id, false);
+  interface_move_process_sort(&options, process_pid, true);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_memory, process_gpu_id}));
+  interface_move_process_sort(&options, process_memory, false);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_gpu_id, process_memory}));
+}
+
+TEST(InterfaceOptions, ProcessSortConfig) {
+  char config_path[] = "/tmp/interface-process-sort-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  for (const char *value : {"memory", "gpuId, memory , pId"}) {
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = %s\n", value);
+    fclose(config);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    unsigned expected_count = value[0] == 'm' ? 1 : 3;
+    EXPECT_EQ(options.process_sort_count, expected_count);
+    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+    if (expected_count == 3) {
+      EXPECT_EQ(options.process_sort_fields[1], process_memory);
+      EXPECT_EQ(options.process_sort_fields[2], process_pid);
+    }
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    interface_set_process_sort(&options, process_user);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, expected_count);
+    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+  }
+  for (const char *value : {"gpuId,,memory", "gpuId,", ",memory", "gpuId,gpuId", "gpuId,unknown", "none,memory", ""}) {
+    SCOPED_TRACE(value);
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = %s\n", value);
+    fclose(config);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, 3u);
+    EXPECT_EQ(options.process_sort_fields[0], process_gpu_id);
+    EXPECT_EQ(options.process_sort_fields[1], process_memory);
+    EXPECT_EQ(options.process_sort_fields[2], process_pid);
+  }
+  const struct {
+    const char *shown;
+    enum process_field expected;
+  } visibility[] = {{"memory", process_memory}, {"user", process_user}, {"none", process_field_count}};
+  for (const auto &entry : visibility) {
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = gpuId,memory,pId\nDisplayField = %s\n", entry.shown);
+    fclose(config);
+    options.process_fields_displayed = 0;
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, entry.expected == process_field_count ? 0u : 1u);
+    if (options.process_sort_count)
+      EXPECT_EQ(options.process_sort_fields[0], entry.expected);
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    options.process_fields_displayed = 0;
+    interface_set_process_sort(&options, process_pid);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, entry.expected == process_field_count ? 0u : 1u);
+  }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, HiddenUsersConfig) {
+  char config_path[] = "/tmp/interface-hidden-users-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  const struct {
+    const char *input;
+    const char *expected;
+  } lists[] = {{"root,demo", "root,demo"},
+               {" root ,\t demo \t", "root,demo"},
+               {"demo", "demo"},
+               {"", ""},
+               {" \t ", ""}};
+  for (const auto &entry : lists) {
+    SCOPED_TRACE(entry.input);
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nHideUsers = %s\n", entry.input);
+    fclose(config);
+    snprintf(options.hide_user_names, sizeof(options.hide_user_names), "old");
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_STREQ(options.hide_user_names, entry.expected);
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    snprintf(options.hide_user_names, sizeof(options.hide_user_names), "old");
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_STREQ(options.hide_user_names, entry.expected);
+  }
+
+  // The full 255-character setting must survive the INI parser's line buffer.
+  std::string longest(sizeof(options.hide_user_names) - 1, 'a');
+  ASSERT_TRUE(interface_set_hidden_users(&options, longest.c_str()));
+  interface_keep_process_filters_for_saving(&options); // As setup does.
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  options.hide_user_names[0] = '\0';
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_STREQ(options.hide_user_names, longest.c_str());
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, ConfigLineEndingsAndBooleans) {
+  char config_path[] = "/tmp/interface-config-lines-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  // Unrecognized boolean values leave LegendValues unchanged, like other booleans.
+  for (bool current : {false, true}) {
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ChartOption]\nLegendValues = yes\n");
+    fclose(config);
+    options.plot_legend_values = current;
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.plot_legend_values, current);
+  }
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+static int count_ini_value_length(void *user, const char *, const char *, const char *value) {
+  *static_cast<size_t *>(user) = strlen(value);
+  return 1;
+}
+
+TEST(InterfaceOptions, IniLineFillingBuffer) {
+  // A line filling the parser's buffer is complete when the input ends or only
+  // its newline follows; any other continuation makes it overlong.
+  const std::string prefix = "a=";
+  const std::string line = prefix + std::string(INI_MAX_LINE - 1 - prefix.size(), 'v');
+  for (const char *ending : {"", "\n", "\r\n"}) {
+    SCOPED_TRACE(strlen(ending));
+    size_t length = 0;
+    EXPECT_EQ(ini_parse_string((line + ending).c_str(), count_ini_value_length, &length), 0);
+    EXPECT_EQ(length, line.size() - prefix.size());
+  }
+  for (const char *ending : {"v", "vv\n", "\rv"}) {
+    SCOPED_TRACE(ending);
+    size_t length = 0;
+    EXPECT_EQ(ini_parse_string((line + ending + "\nb=1\n").c_str(), count_ini_value_length, &length), 1);
+    EXPECT_EQ(length, 1u); // Only b was handled.
+  }
+}
+
+TEST(InterfaceOptions, IniLineFillingBufferFollowedByNul) {
+  // fgets keeps NUL bytes, so the lookahead after a full buffer can look empty.
+  char path[] = "/tmp/interface-ini-nul-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_NE(fd, -1);
+  FILE *file = fdopen(fd, "w");
+  ASSERT_NE(file, nullptr);
+  const std::string line = "a=" + std::string(INI_MAX_LINE - 3, 'v');
+  fwrite(line.data(), 1, line.size(), file);
+  fwrite("\0v\nb=1\n", 1, 7, file);
+  fclose(file);
+  size_t length = 0;
+  EXPECT_EQ(ini_parse(path, count_ini_value_length, &length), 1);
+  EXPECT_EQ(length, 1u); // Only b was handled.
+  EXPECT_EQ(std::remove(path), 0);
+}
+
+TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
+  char config_path[] = "/tmp/interface-cli-filters-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  // Graphics only, the opposite of the -t compute override below.
+  fprintf(config, "[ProcessListOption]\nShowGraphicalProcesses = true\nShowComputeProcesses = false\n"
+                  "FilterUser = bob\nHideUsers = root\n");
+  fclose(config);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  ASSERT_TRUE(options.show_graphical_processes);
+  ASSERT_FALSE(options.show_compute_processes);
+  // Override the filters as -t compute, --user alice and -U demo do.
+  options.show_graphical_processes = false;
+  options.show_compute_processes = true;
+  ASSERT_TRUE(interface_set_filter_user(&options, "alice"));
+  ASSERT_TRUE(interface_set_hidden_users(&options, "demo"));
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  // The overrides stay in effect for this run.
+  EXPECT_FALSE(options.show_graphical_processes);
+  EXPECT_TRUE(options.show_compute_processes);
+  EXPECT_STREQ(options.filter_user_name, "alice");
+  EXPECT_STREQ(options.hide_user_names, "demo");
+
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_TRUE(options.show_graphical_processes);
+  EXPECT_FALSE(options.show_compute_processes);
+  EXPECT_STREQ(options.filter_user_name, "bob");
+  EXPECT_STREQ(options.hide_user_names, "root");
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, FilterUser) {
+  nvtop_interface_option options = {};
+  EXPECT_TRUE(interface_set_filter_user(&options, "  alice\t"));
+  EXPECT_STREQ(options.filter_user_name, "alice");
+  std::string longest(sizeof(options.filter_user_name) - 1, 'a');
+  EXPECT_TRUE(interface_set_filter_user(&options, longest.c_str()));
+  EXPECT_STREQ(options.filter_user_name, longest.c_str());
+  for (const std::string &input :
+       {std::string("bob demo"), std::string("bob\x01"), std::string(sizeof(options.filter_user_name), 'a')}) {
+    SCOPED_TRACE(input);
+    EXPECT_FALSE(interface_set_filter_user(&options, input.c_str()));
+    EXPECT_STREQ(options.filter_user_name, longest.c_str());
+  }
+  EXPECT_TRUE(interface_set_filter_user(&options, " "));
+  EXPECT_STREQ(options.filter_user_name, "");
+}
+
+TEST(InterfaceOptions, InvalidHiddenUsersConfigKeepsCurrent) {
+  char config_path[] = "/tmp/interface-invalid-hidden-users-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  const std::vector<std::string> invalid_lists = {
+      "root,,demo", ",demo", "demo,", "demo, ", "root demo", "root, \t,demo", "root\tdemo", "root\x01",
+      std::string(sizeof(options.hide_user_names), 'a'),
+      std::string(sizeof(options.hide_user_names) - 1, 'a') + ",demo",
+      // The parser must reject the whole physical line, not accept its prefix.
+      "root" + std::string(600, ' ') + "demo"};
+  for (const char *current : {"", "demo"}) {
+    for (const auto &input : invalid_lists) {
+      SCOPED_TRACE(input);
+      snprintf(options.hide_user_names, sizeof(options.hide_user_names), "%s", current);
+      EXPECT_FALSE(interface_set_hidden_users(&options, input.c_str()));
+      EXPECT_STREQ(options.hide_user_names, current);
+      FILE *config = fopen(config_path, "w");
+      ASSERT_NE(config, nullptr);
+      fprintf(config, "[ProcessListOption]\nHideUsers = %s\nShowComputeProcesses = false\n", input.c_str());
+      fclose(config);
+      options.show_compute_processes = true;
+      ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+      EXPECT_STREQ(options.hide_user_names, current);
+      EXPECT_FALSE(options.show_compute_processes);
+    }
+  }
 
   EXPECT_EQ(std::remove(config_path), 0);
 }
@@ -1270,7 +1620,7 @@ TEST(InterfaceOptions, GraphStyleConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.plot_style = nvtop_plot_style_line;
 
@@ -1290,7 +1640,7 @@ TEST(InterfaceOptions, MeterStyleConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.meter_style = nvtop_meter_style_legacy;
 
@@ -1310,7 +1660,7 @@ TEST(InterfaceOptions, MeterLevelsAndEffectiveLoadConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.meter_levels = {.yellow = false, .red = true, .yellow_from = 35, .red_from = 100};
   options.meter_effective_load = false;

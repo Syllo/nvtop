@@ -134,7 +134,8 @@ INI_API int ini_parse_string_length(const char *string, size_t length, ini_handl
 /* Maximum line length for any line in INI file (stack or heap). Note that
    this must be 3 more than the longest line (due to '\r', '\n', and '\0'). */
 #ifndef INI_MAX_LINE
-#define INI_MAX_LINE 200
+/* Room for nvtop's 255-character hidden-user list plus its option name. */
+#define INI_MAX_LINE 512
 #endif
 
 /* Maximum size in bytes, including the NUL terminator, of a "[section]" name.
