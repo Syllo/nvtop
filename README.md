@@ -6,8 +6,8 @@ and running processes for multiple devices.
 
 NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno,
 Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent, Iluvatar CoreX,
-T-Head PPU, and Intel Gaudi devices. Available metrics depend on your hardware,
-driver, and operating system.
+T-Head PPU, Intel Gaudi, and ARM Mali devices. Available metrics depend on your
+hardware, driver, and operating system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
 
@@ -494,6 +494,16 @@ information.
 - The power limit covers the main 54 V supply only; `hl-smi` also adds the
   auxiliary 12 V supply.
 
+### ARM Mali
+
+ARM Mali GPUs of the Midgard and newer architectures are supported through the
+DRM client usage stats interface implementation of the
+[Panfrost](https://docs.kernel.org/7.3/gpu/panfrost.html) and
+[Panthor](https://docs.kernel.org/7.3/gpu/panthor.html) drivers. NVTOP can show
+utilization, memory, clocks, and process information for these devices. Support
+has been tested on `panfrost` running on a Pine H64 Model B SBC, based on the
+Allwinner H6 platform with a multi-core ARM Mali-T720 GPU.
+
 ## Building from Source
 
 You need CMake 3.18 or newer, a C/C++ compiler, Git, and ncurses development
@@ -534,6 +544,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | T-Head PPU | HGML (runtime) | `PPU_SUPPORT` |
 | Intel Gaudi | HLML (runtime) | `GAUDI_SUPPORT` |
 | Intel NPU, AMD NPU | none | `INTEL_NPU_SUPPORT`, `AMD_NPU_SUPPORT` |
+| ARM Mali (Panfrost, Panthor) | libdrm | `PANFROST_SUPPORT`, `PANTHOR_SUPPORT` |
 
 Support for each vendor is enabled by default where available and can be turned
 off with `-D<OPTION>=OFF`. Then build:
