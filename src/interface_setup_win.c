@@ -843,12 +843,17 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       unsigned index = 0;
       for (enum process_field field = process_pid; field < process_field_count; ++field) {
         if (process_is_field_displayed(field, interface->options.process_fields_displayed)) {
-          option_state = interface->options.sort_processes_by == field;
-          mvwprintw(value_list_win, index + 1, 0, "[%c] %s", option_state_char(option_state),
-                    setup_proc_list_value_descriptions[field]);
+          unsigned priority = interface_process_sort_priority(&interface->options, field);
+          int marker_width = interface->options.process_sort_count > 9 ? 4 : 3;
+          if (priority && interface->options.process_sort_count > 1)
+            mvwprintw(value_list_win, index + 1, 0, "[%*u] %s", marker_width - 2, priority,
+                      setup_proc_list_value_descriptions[field]);
+          else
+            mvwprintw(value_list_win, index + 1, 0, "[%*c] %s", marker_width - 2, priority ? '*' : ' ',
+                      setup_proc_list_value_descriptions[field]);
           wclrtoeol(value_list_win);
           if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == index) {
-            mvwchgat(value_list_win, index + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+            mvwchgat(value_list_win, index + 1, 0, marker_width, A_STANDOUT, cyan_color, NULL);
             wmove(value_list_win, field + 2, 0);
           }
           index++;
@@ -859,6 +864,8 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
         wcolor_set(value_list_win, magenta_color, NULL);
         mvwprintw(value_list_win, 1, 0, "Nothing to sort: none of the process fields are displayed");
         wstandend(value_list_win);
+      } else if (getmaxy(value_list_win) > (int)index + 2) {
+        mvwaddnstr(value_list_win, index + 2, 0, "Enter: add/remove; numbers show priority.", getmaxx(value_list_win) - 1);
       }
     }
     // Process field displayed
@@ -941,6 +948,24 @@ static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrow keys", "+/
 static const char *setup_window_shortcut_description[] = {"Toggle", "Exit", "Navigate Menu",
                                                           "Increment/Decrement Values", "Save Config"};
 
+// The field under the cursor in the Sort by list, which shows the displayed fields.
+static bool selected_sort_by_field(const struct nvtop_interface *interface, enum process_field *selected) {
+  const struct setup_window *setup = &interface->setup_win;
+  if (setup->selected_section != setup_process_list_selected || setup->indentation_level != 2 ||
+      setup->options_selected[0] != setup_proc_list_sort_by)
+    return false;
+  unsigned index = 0;
+  for (enum process_field field = process_pid; field < process_field_count; ++field) {
+    if (!process_is_field_displayed(field, interface->options.process_fields_displayed))
+      continue;
+    if (index++ == setup->options_selected[1]) {
+      *selected = field;
+      return true;
+    }
+  }
+  return false;
+}
+
 void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
   WINDOW *window = interface->shortcut_window;
 
@@ -965,7 +990,10 @@ void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
     bool edit_users = i == 0 && interface->setup_win.selected_section == setup_process_list_selected &&
                       interface->setup_win.indentation_level == 1 &&
                       proc_list_is_text_option(interface->setup_win.options_selected[0]);
-    wprintw(window, "%s ", edit_users ? "Edit" : setup_window_shortcut_description[i]);
+    enum process_field sort_field;
+    bool sort_priority = i == 3 && selected_sort_by_field(interface, &sort_field);
+    wprintw(window, "%s ",
+            edit_users ? "Edit" : sort_priority ? "Raise/Lower Priority" : setup_window_shortcut_description[i]);
     wstandend(window);
   }
   wclrtoeol(window);
@@ -1033,6 +1061,12 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
   if (interface->setup_win.visible) {
     if (interface->setup_win.editing_text) {
       handle_text_option_input(keyId, interface);
+      return;
+    }
+    // In Sort by, + raises the priority of the key under the cursor and - lowers it.
+    enum process_field sort_field;
+    if ((keyId == '+' || keyId == '-') && selected_sort_by_field(interface, &sort_field)) {
+      interface_move_process_sort(&interface->options, sort_field, keyId == '+');
       return;
     }
     switch (keyId) {
@@ -1323,16 +1357,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             handle_setup_win_keypress(KEY_RIGHT, interface);
           }
         } else if (interface->setup_win.indentation_level == 2) {
-          if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by) {
-            unsigned index = 0;
-            for (enum process_field field = process_pid; field < process_field_count; ++field) {
-              if (process_is_field_displayed(field, interface->options.process_fields_displayed)) {
-                if (index == interface->setup_win.options_selected[1])
-                  interface->options.sort_processes_by = field;
-                index++;
-              }
-            }
-          }
+          enum process_field field;
+          if (selected_sort_by_field(interface, &field))
+            interface_toggle_process_sort(&interface->options, field);
           if (interface->setup_win.options_selected[0] == setup_proc_list_display) {
             if (process_is_field_displayed(interface->setup_win.options_selected[1],
                                            interface->options.process_fields_displayed)) {
@@ -1342,11 +1369,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
               interface->options.process_fields_displayed = process_add_field_to_display(
                   interface->setup_win.options_selected[1], interface->options.process_fields_displayed);
             }
-            if (!process_is_field_displayed(interface->options.sort_processes_by,
-                                            interface->options.process_fields_displayed)) {
-              interface->options.sort_processes_by =
-                  process_default_sort_by_from(interface->options.process_fields_displayed);
-            }
+            interface_normalize_process_sort(&interface->options, interface->options.process_fields_displayed);
           }
         }
       }

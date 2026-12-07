@@ -1250,7 +1250,7 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.dynamic_memory_units = true;
 
@@ -1262,6 +1262,131 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
+TEST(InterfaceOptions, ProcessSortSelection) {
+  nvtop_interface_option options = {};
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  interface_toggle_process_sort(&options, process_type);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_memory), 1u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 2u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 3u);
+  interface_toggle_process_sort(&options, process_memory);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 1u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 2u);
+  interface_toggle_process_sort(&options, process_type);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  EXPECT_EQ(options.process_sort_count, 1u); // The last key cannot be toggled off.
+  EXPECT_EQ(options.process_sort_fields[0], process_gpu_id);
+  interface_toggle_process_sort(&options, process_enc_rate); // Hidden fields cannot be selected.
+  EXPECT_EQ(options.process_sort_count, 1u);
+
+  options.process_fields_displayed = (1 << process_field_count) - 1;
+  interface_set_process_sort(&options, process_pid);
+  for (int field = process_user; field < process_field_count; ++field)
+    interface_toggle_process_sort(&options, static_cast<enum process_field>(field));
+  EXPECT_EQ(options.process_sort_count, static_cast<unsigned>(process_field_count));
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 11u);
+  options.process_fields_displayed = process_remove_field_to_display(process_gpu_id, options.process_fields_displayed);
+  interface_normalize_process_sort(&options, options.process_fields_displayed);
+  EXPECT_EQ(options.process_sort_count, 10u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 0u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_type), 3u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 10u);
+  interface_normalize_process_sort(&options, 0);
+  EXPECT_EQ(options.process_sort_count, 0u);
+  interface_normalize_process_sort(&options, process_add_field_to_display(process_user, 0));
+  EXPECT_EQ(options.process_sort_count, 1u);
+  EXPECT_EQ(options.process_sort_fields[0], process_user);
+}
+
+TEST(InterfaceOptions, ProcessSortMove) {
+  nvtop_interface_option options = {};
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  interface_toggle_process_sort(&options, process_gpu_id);
+  interface_toggle_process_sort(&options, process_cpu_usage);
+  auto keys = [&] {
+    return std::vector<enum process_field>(options.process_sort_fields,
+                                           options.process_sort_fields + options.process_sort_count);
+  };
+  using V = std::vector<enum process_field>;
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  EXPECT_EQ(keys(), (V{process_memory, process_cpu_usage, process_gpu_id}));
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_memory, process_gpu_id}));
+  // The first key cannot go higher, nor the last lower, nor an unselected one move.
+  interface_move_process_sort(&options, process_cpu_usage, true);
+  interface_move_process_sort(&options, process_gpu_id, false);
+  interface_move_process_sort(&options, process_pid, true);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_memory, process_gpu_id}));
+  interface_move_process_sort(&options, process_memory, false);
+  EXPECT_EQ(keys(), (V{process_cpu_usage, process_gpu_id, process_memory}));
+}
+
+TEST(InterfaceOptions, ProcessSortConfig) {
+  char config_path[] = "/tmp/interface-process-sort-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&options, process_memory);
+  for (const char *value : {"memory", "gpuId, memory , pId"}) {
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = %s\n", value);
+    fclose(config);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    unsigned expected_count = value[0] == 'm' ? 1 : 3;
+    EXPECT_EQ(options.process_sort_count, expected_count);
+    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+    if (expected_count == 3) {
+      EXPECT_EQ(options.process_sort_fields[1], process_memory);
+      EXPECT_EQ(options.process_sort_fields[2], process_pid);
+    }
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    interface_set_process_sort(&options, process_user);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, expected_count);
+    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+  }
+  for (const char *value : {"gpuId,,memory", "gpuId,", ",memory", "gpuId,gpuId", "gpuId,unknown", "none,memory", ""}) {
+    SCOPED_TRACE(value);
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = %s\n", value);
+    fclose(config);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, 3u);
+    EXPECT_EQ(options.process_sort_fields[0], process_gpu_id);
+    EXPECT_EQ(options.process_sort_fields[1], process_memory);
+    EXPECT_EQ(options.process_sort_fields[2], process_pid);
+  }
+  const struct {
+    const char *shown;
+    enum process_field expected;
+  } visibility[] = {{"memory", process_memory}, {"user", process_user}, {"none", process_field_count}};
+  for (const auto &entry : visibility) {
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fprintf(config, "[ProcessListOption]\nSortBy = gpuId,memory,pId\nDisplayField = %s\n", entry.shown);
+    fclose(config);
+    options.process_fields_displayed = 0;
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, entry.expected == process_field_count ? 0u : 1u);
+    if (options.process_sort_count)
+      EXPECT_EQ(options.process_sort_fields[0], entry.expected);
+    ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+    options.process_fields_displayed = 0;
+    interface_set_process_sort(&options, process_pid);
+    ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+    EXPECT_EQ(options.process_sort_count, entry.expected == process_field_count ? 0u : 1u);
+  }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, HiddenUsersConfig) {
   char config_path[] = "/tmp/interface-hidden-users-XXXXXX";
   int fd = mkstemp(config_path);
@@ -1270,7 +1395,7 @@ TEST(InterfaceOptions, HiddenUsersConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   const struct {
     const char *input;
@@ -1362,7 +1487,7 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   ASSERT_TRUE(options.show_graphical_processes);
@@ -1412,7 +1537,7 @@ TEST(InterfaceOptions, InvalidHiddenUsersConfigKeepsCurrent) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   const std::vector<std::string> invalid_lists = {
       "root,,demo", ",demo", "demo,", "demo, ", "root demo", "root, \t,demo", "root\tdemo", "root\x01",
@@ -1473,7 +1598,7 @@ TEST(InterfaceOptions, GraphStyleConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.plot_style = nvtop_plot_style_line;
 
@@ -1493,7 +1618,7 @@ TEST(InterfaceOptions, MeterStyleConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.meter_style = nvtop_meter_style_legacy;
 
@@ -1513,7 +1638,7 @@ TEST(InterfaceOptions, MeterLevelsAndEffectiveLoadConfig) {
 
   nvtop_interface_option options = {};
   options.config_file_location = config_path;
-  options.sort_processes_by = process_memory;
+  interface_set_process_sort(&options, process_memory);
   options.process_fields_displayed = process_default_displayed_field();
   options.meter_levels = {.yellow = false, .red = true, .yellow_from = 35, .red_from = 100};
   options.meter_effective_load = false;

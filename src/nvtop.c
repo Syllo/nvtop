@@ -406,6 +406,7 @@ int main(int argc, char **argv) {
     allDevicesOptions.process_fields_displayed =
         process_remove_field_to_display(process_field_count, allDevicesOptions.process_fields_displayed);
   }
+  interface_normalize_process_sort(&allDevicesOptions, allDevicesOptions.process_fields_displayed);
   if (no_color_option)
     allDevicesOptions.use_color = false;
   if (hide_plot_option)

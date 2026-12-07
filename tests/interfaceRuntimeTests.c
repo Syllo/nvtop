@@ -542,7 +542,7 @@ static bool check_live_filter_editor(void) {
   options.hide_plots = true;
   options.sort_descending_order = false;
   options.process_fields_displayed = process_default_displayed_field();
-  options.sort_processes_by = process_pid;
+  interface_set_process_sort(&options, process_pid);
   interface = initialize_curses(1, 1, 0, options);
   const int all[] = {1000, 1001, 1002, 1003};
   const int graphics[] = {1000, 1002, 1003};
@@ -626,6 +626,177 @@ cleanup:
   return failure == NULL;
 }
 
+static bool check_process_order(struct nvtop_interface *interface, struct list_head *devices, const int *expected,
+                                unsigned count) {
+  static char message[160];
+  draw_gpu_info_ncurses(2, devices, interface);
+  for (unsigned i = 0; i < count; ++i) {
+    char line[32] = {0};
+    int pid = -1;
+    mvwinnstr(interface->process.process_win, i + 1, 0, line, sizeof(line) - 1);
+    if (sscanf(line, "%d", &pid) != 1 || pid != expected[i]) {
+      snprintf(message, sizeof(message), "Sort row %u: got PID %d, expected %d (primary=%u, descending=%u)", i, pid,
+               expected[i], interface->options.process_sort_fields[0], interface->options.sort_descending_order);
+      failure = message;
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool check_process_sorting(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpus[2] = {0};
+  struct gpu_process processes[8] = {0};
+  LIST_HEAD(devices);
+  const int pids[] = {410, 110, 310, 210, 800, 500, 700, 600};
+  const unsigned values[] = {20, 10, 20, 0, 0, 40, 40, 0};
+  const unsigned cpu[] = {30, 10, 10, 0, 0, 5, 40, 0};
+  for (unsigned i = 0; i < 2; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    gpus[i].processes = &processes[i * 4];
+    gpus[i].processes_count = 4;
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  for (unsigned i = 0; i < 8; ++i) {
+    struct gpu_process *process = &processes[i];
+    process->pid = pids[i];
+    process->type = gpu_process_compute;
+    if (i == 3 || i == 7)
+      continue; // Missing values must remain after valid zero values.
+    SET_GPUINFO_PROCESS(process, gpu_memory_usage, (uint64_t)values[i] * 1024 * 1024);
+    SET_GPUINFO_PROCESS(process, cpu_memory_res, (uint64_t)values[i] * 1024 * 1024);
+    SET_GPUINFO_PROCESS(process, cpu_usage, cpu[i]);
+    SET_GPUINFO_PROCESS(process, gpu_usage, values[i]);
+    SET_GPUINFO_PROCESS(process, encode_usage, values[i]);
+    SET_GPUINFO_PROCESS(process, decode_usage, values[i]);
+    SET_GPUINFO_PROCESS(process, user_name, values[i] >= 20 ? "beta" : "alpha");
+    SET_GPUINFO_PROCESS(process, cmdline, values[i] >= 20 ? "beta" : "alpha");
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 2, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = (1 << process_field_count) - 1;
+  interface = initialize_curses(2, 2, 0, options);
+  const int numeric_desc[] = {500, 700, 310, 410, 110, 800, 210, 600};
+  const int numeric_asc[] = {800, 110, 310, 410, 500, 700, 210, 600};
+  const enum process_field numeric_fields[] = {process_memory, process_cpu_mem_usage, process_gpu_rate, process_enc_rate,
+                                             process_dec_rate};
+  for (unsigned i = 0; i < ARRAY_SIZE(numeric_fields); ++i) {
+    interface_set_process_sort(&interface->options, numeric_fields[i]);
+    for (unsigned descending = 0; descending < 2; ++descending) {
+      interface->options.sort_descending_order = descending;
+      if (!check_process_order(interface, &devices, descending ? numeric_desc : numeric_asc, 8))
+        goto cleanup;
+    }
+  }
+  const int cpu_desc[] = {700, 410, 110, 310, 500, 800, 210, 600};
+  const int cpu_asc[] = {800, 500, 110, 310, 410, 700, 210, 600};
+  const int names_desc[] = {310, 410, 500, 700, 110, 800, 210, 600};
+  const int names_asc[] = {110, 800, 310, 410, 500, 700, 210, 600};
+  const int pid_asc[] = {110, 210, 310, 410, 500, 600, 700, 800};
+  const int pid_desc[] = {800, 700, 600, 500, 410, 310, 210, 110};
+  const int gpu_desc[] = {500, 600, 700, 800, 110, 210, 310, 410};
+  const struct {
+    enum process_field field;
+    const int *ascending, *descending;
+  } fields[] = {{process_cpu_usage, cpu_asc, cpu_desc}, {process_user, names_asc, names_desc},
+                {process_command, names_asc, names_desc}, {process_pid, pid_asc, pid_desc},
+                {process_gpu_id, pid_asc, gpu_desc}, {process_type, pid_asc, pid_asc}};
+  for (unsigned i = 0; i < ARRAY_SIZE(fields); ++i) {
+    interface_set_process_sort(&interface->options, fields[i].field);
+    for (unsigned descending = 0; descending < 2; ++descending) {
+      interface->options.sort_descending_order = descending;
+      if (!check_process_order(interface, &devices, descending ? fields[i].descending : fields[i].ascending, 8))
+        goto cleanup;
+    }
+  }
+
+  interface_set_process_sort(&interface->options, process_gpu_id);
+  interface_toggle_process_sort(&interface->options, process_memory);
+  const int grouped_desc[] = {500, 700, 800, 600, 310, 410, 110, 210};
+  const int grouped_asc[] = {110, 310, 410, 210, 800, 500, 700, 600};
+  for (unsigned descending = 0; descending < 2; ++descending) {
+    interface->options.sort_descending_order = descending;
+    if (!check_process_order(interface, &devices, descending ? grouped_desc : grouped_asc, 8))
+      goto cleanup;
+  }
+  interface_toggle_process_sort(&interface->options, process_cpu_usage);
+  const int triple_desc[] = {700, 500, 800, 600, 410, 310, 110, 210};
+  for (unsigned descending = 0; descending < 2; ++descending) {
+    interface->options.sort_descending_order = descending;
+    if (!check_process_order(interface, &devices, descending ? triple_desc : grouped_asc, 8))
+      goto cleanup;
+  }
+
+  // Use real setup navigation to append, remove, and renumber the keys.
+  interface->options.process_fields_displayed = process_default_displayed_field();
+  interface_set_process_sort(&interface->options, process_memory);
+  interface_key(KEY_F(2), interface);
+  for (unsigned i = 0; i < 3; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 8; ++i) // Sort by
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  interface_key(KEY_DOWN, interface);
+  interface_key(KEY_DOWN, interface); // Device Id
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  char label[64] = {0};
+  mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[2] Device Id"));
+  for (unsigned i = 0; i < 3; ++i)
+    interface_key(KEY_DOWN, interface); // GPU memory usage
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[*] Device Id"));
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[2] GPU memory usage"));
+
+  // + raises the key under the cursor, - lowers it, and the ends stay put.
+  interface_key('+', interface);
+  interface_key('+', interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[1] GPU memory usage"));
+  mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[2] Device Id"));
+  char bar[256] = {0};
+  mvwinnstr(interface->shortcut_window, 0, 0, bar, sizeof(bar) - 1);
+  CHECK(strstr(bar, "+/-: Raise/Lower Priority"));
+  interface_key('-', interface);
+  interface_key('-', interface);
+  CHECK(interface->options.process_sort_fields[0] == process_gpu_id);
+  CHECK(interface->options.process_sort_fields[1] == process_memory);
+
+  // Two-digit priority markers must fit and keep the label aligned.
+  interface->options.process_fields_displayed = (1 << process_field_count) - 1;
+  interface_set_process_sort(&interface->options, process_pid);
+  for (enum process_field field = process_user; field < process_field_count; ++field)
+    interface_toggle_process_sort(&interface->options, field);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  mvwinnstr(interface->setup_win.split[1], 11, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[11] Command"));
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  interface_key(KEY_F(6), interface);
+  for (unsigned i = 0; i < 3; ++i)
+    interface_key(KEY_DOWN, interface); // F6's Device Id replaces all keys.
+  interface_key('\n', interface);
+  CHECK(interface->options.process_sort_count == 1);
+  CHECK(interface->options.process_sort_fields[0] == process_gpu_id);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
   unsigned cases = 0;
@@ -661,6 +832,10 @@ int main(void) {
   }
   if (!check_live_filter_editor()) {
     fprintf(stderr, "Live filter editor check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_process_sorting()) {
+    fprintf(stderr, "Process sorting check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   printf("%u runtime layout checks passed\n", cases);

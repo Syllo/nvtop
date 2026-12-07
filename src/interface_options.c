@@ -126,7 +126,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->temperature_in_fahrenheit = false;
   options->show_hotspot_temperature = true;
   options->config_file_location = NULL;
-  options->sort_processes_by = process_memory;
+  interface_set_process_sort(options, process_memory);
   options->sort_descending_order = true;
   options->update_interval = 1000;
   options->process_fields_displayed = 0;
@@ -237,6 +237,61 @@ void interface_keep_process_filters_for_saving(nvtop_interface_option *options) 
          sizeof(options->saved_process_filters.hide_user_names));
 }
 
+void interface_set_process_sort(nvtop_interface_option *options, enum process_field field) {
+  memset(options->process_sort_fields, 0, sizeof(options->process_sort_fields));
+  options->process_sort_count = field >= process_pid && field < process_field_count ? 1 : 0;
+  if (options->process_sort_count)
+    options->process_sort_fields[0] = field;
+}
+
+unsigned interface_process_sort_priority(const nvtop_interface_option *options, enum process_field field) {
+  for (unsigned i = 0; i < options->process_sort_count; ++i)
+    if (options->process_sort_fields[i] == field)
+      return i + 1;
+  return 0;
+}
+
+void interface_toggle_process_sort(nvtop_interface_option *options, enum process_field field) {
+  if (field < process_pid || field >= process_field_count ||
+      !process_is_field_displayed(field, options->process_fields_displayed))
+    return;
+  unsigned priority = interface_process_sort_priority(options, field);
+  if (priority) {
+    if (options->process_sort_count == 1)
+      return;
+    memmove(&options->process_sort_fields[priority - 1], &options->process_sort_fields[priority],
+            (options->process_sort_count - priority) * sizeof(*options->process_sort_fields));
+    options->process_sort_count--;
+  } else if (options->process_sort_count < process_field_count) {
+    options->process_sort_fields[options->process_sort_count++] = field;
+  }
+}
+
+void interface_move_process_sort(nvtop_interface_option *options, enum process_field field, bool higher) {
+  unsigned priority = interface_process_sort_priority(options, field);
+  if (!priority || (higher && priority == 1) || (!higher && priority == options->process_sort_count))
+    return;
+  unsigned other = higher ? priority - 2 : priority;
+  options->process_sort_fields[priority - 1] = options->process_sort_fields[other];
+  options->process_sort_fields[other] = field;
+}
+
+void interface_normalize_process_sort(nvtop_interface_option *options, process_field_displayed displayed_fields) {
+  unsigned kept = 0;
+  process_field_displayed seen = 0;
+  for (unsigned i = 0; i < options->process_sort_count && i < process_field_count; ++i) {
+    enum process_field field = options->process_sort_fields[i];
+    if (field < process_pid || field >= process_field_count || !process_is_field_displayed(field, displayed_fields) ||
+        process_is_field_displayed(field, seen))
+      continue;
+    options->process_sort_fields[kept++] = field;
+    seen = process_add_field_to_display(field, seen);
+  }
+  options->process_sort_count = kept;
+  if (!kept)
+    interface_set_process_sort(options, process_default_sort_by_from(displayed_fields));
+}
+
 struct nvtop_option_ini_data {
   unsigned num_devices;
   unsigned selectedGpu;
@@ -309,6 +364,38 @@ static const char *device_draw_vals[plot_information_count + 1] = {
     "gpuRate",       "gpuMemRate", "encodeRate",   "decodeRate",      "temperature",
     "powerDrawRate", "fanSpeed",   "gpuClockRate", "gpuMemClockRate", "effectiveLoadRate",
     "pcieRxRate",    "pcieTxRate", "hvxUtilRate",  "hmxUtilRate",     "none"};
+
+static void parse_process_sort(const char *value, nvtop_interface_option *options) {
+  if (strcmp(value, process_sortby_vals[process_field_count]) == 0) {
+    options->process_sort_count = 0;
+    return;
+  }
+  enum process_field fields[process_field_count];
+  unsigned count = 0;
+  process_field_displayed seen = 0;
+  for (;;) {
+    value += strspn(value, " \t");
+    const char *end = value + strcspn(value, ",");
+    const char *name_end = end;
+    while (name_end > value && isspace((unsigned char)name_end[-1]))
+      name_end--;
+    enum process_field field;
+    for (field = process_pid; field < process_field_count; ++field)
+      if (strlen(process_sortby_vals[field]) == (size_t)(name_end - value) &&
+          strncmp(value, process_sortby_vals[field], name_end - value) == 0)
+        break;
+    // Apply the entire list only when every name is valid and unique.
+    if (field == process_field_count || process_is_field_displayed(field, seen) || count == process_field_count)
+      return;
+    fields[count++] = field;
+    seen = process_add_field_to_display(field, seen);
+    if (!*end)
+      break;
+    value = end + 1;
+  }
+  memcpy(options->process_sort_fields, fields, count * sizeof(*fields));
+  options->process_sort_count = count;
+}
 
 // Values other than "true" and "false" leave the option unchanged
 static void parse_boolean_value(const char *value, bool *option) {
@@ -441,11 +528,7 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       interface_set_hidden_users(ini_data->options, value);
     }
     if (strcmp(name, process_value_sortby) == 0) {
-      for (enum process_field i = process_pid; i < process_field_count; ++i) {
-        if (strcmp(value, process_sortby_vals[i]) == 0) {
-          ini_data->options->sort_processes_by = i;
-        }
-      }
+      parse_process_sort(value, ini_data->options);
     }
     if (strcmp(name, process_value_display_field) == 0) {
       for (enum process_field i = process_pid; i < process_field_count + 1; ++i) {
@@ -564,9 +647,11 @@ bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interfa
   struct nvtop_option_ini_data ini_data = {num_devices, num_devices, options};
   int retval = ini_parse_file(option_file, nvtop_option_ini_handler, &ini_data);
   fclose(option_file);
-  if (!process_is_field_displayed(options->sort_processes_by, options->process_fields_displayed)) {
-    options->sort_processes_by = process_default_sort_by_from(options->process_fields_displayed);
-  }
+  process_field_displayed displayed_fields =
+      process_is_field_displayed(process_field_count, options->process_fields_displayed)
+          ? options->process_fields_displayed
+          : process_default_displayed_field();
+  interface_normalize_process_sort(options, displayed_fields);
   interface_keep_process_filters_for_saving(options);
   return retval >= 0;
 }
@@ -662,7 +747,12 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_users, options->saved_process_filters.hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
           options->sort_descending_order ? process_sort_descending : process_sort_ascending);
-  fprintf(config_file, "%s = %s\n", process_value_sortby, process_sortby_vals[options->sort_processes_by]);
+  fprintf(config_file, "%s = ", process_value_sortby);
+  for (unsigned i = 0; i < options->process_sort_count; ++i)
+    fprintf(config_file, "%s%s", i ? "," : "", process_sortby_vals[options->process_sort_fields[i]]);
+  if (!options->process_sort_count)
+    fputs(process_sortby_vals[process_field_count], config_file);
+  fputc('\n', config_file);
   bool display_any_field = false;
   for (enum process_field field = process_pid; field < process_field_count; ++field) {
     if (process_is_field_displayed(field, options->process_fields_displayed)) {

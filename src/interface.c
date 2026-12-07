@@ -1609,223 +1609,89 @@ static all_processes all_processes_array(struct list_head *devices, const struct
   return merged_devices_processes;
 }
 
-static int compare_pid_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return p1->process->pid >= p2->process->pid ? -1 : 1;
-}
-
-static int compare_pid_asc(const void *pp1, const void *pp2) { return compare_pid_desc(pp2, pp1); }
-
-static int compare_username_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, user_name) && GPUINFO_PROCESS_FIELD_VALID(p2->process, user_name))
-    return -strcmp(p1->process->user_name, p2->process->user_name);
-  else
-    return 0;
-}
-
-static int compare_username_asc(const void *pp1, const void *pp2) { return compare_username_desc(pp2, pp1); }
-
-static int compare_process_name_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cmdline) && GPUINFO_PROCESS_FIELD_VALID(p2->process, cmdline))
-    return -strcmp(p1->process->cmdline, p2->process->cmdline);
-  else
-    return 0;
-}
-
-static int compare_process_name_asc(const void *pp1, const void *pp2) { return compare_process_name_desc(pp2, pp1); }
-
-static int compare_mem_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_memory_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_memory_usage))
-    return p1->process->gpu_memory_usage >= p2->process->gpu_memory_usage ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_mem_usage_asc(const void *pp1, const void *pp2) { return compare_mem_usage_desc(pp2, pp1); }
-
-static int compare_cpu_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cpu_usage) && GPUINFO_PROCESS_FIELD_VALID(p2->process, cpu_usage))
-    return p1->process->cpu_usage >= p2->process->cpu_usage ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_cpu_usage_asc(const void *pp1, const void *pp2) { return compare_cpu_usage_desc(pp2, pp1); }
-
-static int compare_cpu_mem_usage_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, cpu_memory_res) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, cpu_memory_res))
-    return p1->process->cpu_memory_res >= p2->process->cpu_memory_res ? -1 : 1;
-  else
-    return 0;
-}
-
-static int compare_cpu_mem_usage_asc(const void *pp1, const void *pp2) { return compare_cpu_mem_usage_desc(pp2, pp1); }
-
-static int compare_gpu_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return p1->gpu_id >= p2->gpu_id ? -1 : 1;
-}
-
-static int compare_gpu_asc(const void *pp1, const void *pp2) { return -compare_gpu_desc(pp1, pp2); }
-
-static int compare_process_type_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  return (int)p2->process->type - (int)p1->process->type;
-}
-
-static int compare_process_type_asc(const void *pp1, const void *pp2) { return -compare_process_type_desc(pp1, pp2); }
-
-static int compare_process_gpu_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_usage) && GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_usage)) {
-    return p1->process->gpu_usage > p2->process->gpu_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, gpu_usage)) {
-      return p1->process->gpu_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, gpu_usage)) {
-      return p2->process->gpu_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-
-static int compare_process_gpu_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_gpu_rate_desc(pp1, pp2);
-}
-
-static int compare_process_enc_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, encode_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, encode_usage)) {
-    return p1->process->encode_usage >= p2->process->encode_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, encode_usage)) {
-      return p1->process->encode_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, encode_usage)) {
-      return p2->process->encode_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-
-static int compare_process_enc_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_enc_rate_desc(pp1, pp2);
-}
-
-static int compare_process_dec_rate_desc(const void *pp1, const void *pp2) {
-  const struct gpuid_and_process *p1 = (const struct gpuid_and_process *)pp1;
-  const struct gpuid_and_process *p2 = (const struct gpuid_and_process *)pp2;
-  if (GPUINFO_PROCESS_FIELD_VALID(p1->process, decode_usage) &&
-      GPUINFO_PROCESS_FIELD_VALID(p2->process, decode_usage)) {
-    return p1->process->decode_usage >= p2->process->decode_usage ? -1 : 1;
-  } else {
-    if (GPUINFO_PROCESS_FIELD_VALID(p1->process, decode_usage)) {
-      return p1->process->decode_usage > 0 ? -1 : 0;
-    } else if (GPUINFO_PROCESS_FIELD_VALID(p2->process, decode_usage)) {
-      return p2->process->decode_usage > 0 ? 1 : 0;
-    } else {
-      return 0;
-    }
-  }
-}
-static int compare_process_dec_rate_asc(const void *pp1, const void *pp2) {
-  return -compare_process_dec_rate_desc(pp1, pp2);
-}
-
-static void sort_process(all_processes all_procs, enum process_field criterion, bool asc_sort) {
-  if (all_procs.processes_count == 0 || !all_procs.processes)
-    return;
-  int (*sort_fun)(const void *, const void *);
-  switch (criterion) {
+static int compare_process_field(const struct gpuid_and_process *p1, const struct gpuid_and_process *p2,
+                                  enum process_field field, bool descending) {
+  const struct gpu_process *a = p1->process, *b = p2->process;
+  bool valid_a = true, valid_b = true;
+  int comparison = 0;
+#define COMPARE_PROCESS_VALUE(member)                                                                                 \
+  valid_a = GPUINFO_PROCESS_FIELD_VALID(a, member);                                                                      \
+  valid_b = GPUINFO_PROCESS_FIELD_VALID(b, member);                                                                      \
+  if (valid_a && valid_b)                                                                                               \
+    comparison = (a->member > b->member) - (a->member < b->member)
+  switch (field) {
   case process_pid:
-    if (asc_sort)
-      sort_fun = compare_pid_asc;
-    else
-      sort_fun = compare_pid_desc;
-    break;
-  case process_user:
-    if (asc_sort)
-      sort_fun = compare_username_asc;
-    else
-      sort_fun = compare_username_desc;
+    comparison = (a->pid > b->pid) - (a->pid < b->pid);
     break;
   case process_gpu_id:
-    if (asc_sort)
-      sort_fun = compare_gpu_asc;
-    else
-      sort_fun = compare_gpu_desc;
+    comparison = (p1->gpu_id > p2->gpu_id) - (p1->gpu_id < p2->gpu_id);
     break;
   case process_type:
-    if (asc_sort)
-      sort_fun = compare_process_type_asc;
-    else
-      sort_fun = compare_process_type_desc;
+    comparison = (a->type > b->type) - (a->type < b->type);
     break;
-  case process_memory:
-    if (asc_sort)
-      sort_fun = compare_mem_usage_asc;
-    else
-      sort_fun = compare_mem_usage_desc;
+  case process_user:
+    valid_a = GPUINFO_PROCESS_FIELD_VALID(a, user_name);
+    valid_b = GPUINFO_PROCESS_FIELD_VALID(b, user_name);
+    if (valid_a && valid_b)
+      comparison = strcmp(a->user_name, b->user_name);
     break;
   case process_command:
-    if (asc_sort)
-      sort_fun = compare_process_name_asc;
-    else
-      sort_fun = compare_process_name_desc;
+    valid_a = GPUINFO_PROCESS_FIELD_VALID(a, cmdline);
+    valid_b = GPUINFO_PROCESS_FIELD_VALID(b, cmdline);
+    if (valid_a && valid_b)
+      comparison = strcmp(a->cmdline, b->cmdline);
+    break;
+  case process_memory:
+    COMPARE_PROCESS_VALUE(gpu_memory_usage);
     break;
   case process_cpu_usage:
-    if (asc_sort)
-      sort_fun = compare_cpu_usage_asc;
-    else
-      sort_fun = compare_cpu_usage_desc;
+    COMPARE_PROCESS_VALUE(cpu_usage);
     break;
   case process_cpu_mem_usage:
-    if (asc_sort)
-      sort_fun = compare_cpu_mem_usage_asc;
-    else
-      sort_fun = compare_cpu_mem_usage_desc;
+    COMPARE_PROCESS_VALUE(cpu_memory_res);
     break;
   case process_gpu_rate:
-    if (asc_sort)
-      sort_fun = compare_process_gpu_rate_asc;
-    else
-      sort_fun = compare_process_gpu_rate_desc;
+    COMPARE_PROCESS_VALUE(gpu_usage);
     break;
   case process_enc_rate:
-    if (asc_sort)
-      sort_fun = compare_process_enc_rate_asc;
-    else
-      sort_fun = compare_process_enc_rate_desc;
+    COMPARE_PROCESS_VALUE(encode_usage);
     break;
   case process_dec_rate:
-    if (asc_sort)
-      sort_fun = compare_process_dec_rate_asc;
-    else
-      sort_fun = compare_process_dec_rate_desc;
+    COMPARE_PROCESS_VALUE(decode_usage);
     break;
   case process_field_count:
-    return;
+    return 0;
   }
-  qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), sort_fun);
+#undef COMPARE_PROCESS_VALUE
+  // Missing values sort last in either direction. Two missing values are tied.
+  if (valid_a != valid_b)
+    return valid_a ? -1 : 1;
+  comparison = (comparison > 0) - (comparison < 0);
+  return descending ? -comparison : comparison;
+}
+
+// qsort has no context argument; process sorting runs synchronously in the UI.
+static const nvtop_interface_option *process_sort_options;
+
+static int compare_processes(const void *pp1, const void *pp2) {
+  const struct gpuid_and_process *p1 = pp1, *p2 = pp2;
+  for (unsigned i = 0; i < process_sort_options->process_sort_count; ++i) {
+    int comparison = compare_process_field(p1, p2, process_sort_options->process_sort_fields[i],
+                                           process_sort_options->sort_descending_order);
+    if (comparison)
+      return comparison;
+  }
+  // Keep exact ties deterministic across refreshes, including a PID on two GPUs.
+  int comparison = compare_process_field(p1, p2, process_pid, false);
+  return comparison ? comparison : compare_process_field(p1, p2, process_gpu_id, false);
+}
+
+static void sort_process(all_processes all_procs, const nvtop_interface_option *options) {
+  if (!all_procs.processes_count || !all_procs.processes || !options->process_sort_count)
+    return;
+  process_sort_options = options;
+  qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), compare_processes);
+  process_sort_options = NULL;
 }
 
 // The filter query is typed in the shortcut bar, hence the process list keeps its full width
@@ -2165,7 +2031,7 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
 
   all_processes all_procs = all_processes_array(devices, interface);
   filter_processes(&all_procs, interface);
-  sort_process(all_procs, interface->options.sort_processes_by, !interface->options.sort_descending_order);
+  sort_process(all_procs, &interface->options);
 
   if (all_procs.processes_count > 0) {
     if (interface->process.selected_row >= all_procs.processes_count)
@@ -2186,7 +2052,9 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
   }
   sizeof_process_field[process_user] = largest_username;
 
-  print_processes_on_screen(all_procs, &interface->process, interface->options.sort_processes_by,
+  print_processes_on_screen(all_procs, &interface->process,
+                            interface->options.process_sort_count ? interface->options.process_sort_fields[0]
+                                                                 : process_field_count,
                             interface->options.process_fields_displayed, interface->options.dynamic_memory_units);
   free(all_procs.processes);
 }
@@ -2861,7 +2729,7 @@ static void option_change_sort(struct nvtop_interface *interface) {
   for (enum process_field i = process_pid; i < process_field_count; ++i) {
     if (process_is_field_displayed(i, interface->options.process_fields_displayed)) {
       if (index == interface->process.option_window.selected_row - 1) {
-        interface->options.sort_processes_by = i;
+        interface_set_process_sort(&interface->options, i);
         return;
       }
       index++;
