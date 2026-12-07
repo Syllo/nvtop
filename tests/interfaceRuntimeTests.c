@@ -615,6 +615,28 @@ static bool check_live_filter_editor(void) {
   CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
   CHECK(strstr(line, "F4: Filter"));
   CHECK(line[79] == ' ');
+
+  // The bar follows the process list visibility without a relayout.
+  CHECK(interface_escape_clears_filter(interface));
+  interface->options.hide_processes_list = true;
+  CHECK(!interface_escape_clears_filter(interface));
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(!strstr(line, "F4: Filter"));
+  interface->options.hide_processes_list = false;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
+  // Esc first clears the applied query, then quits as usual.
+  CHECK(is_escape_for_quit(interface));
+  interface_key(27, interface);
+  CHECK(!interface->process.filter[0]);
+  CHECK(!interface_escape_clears_filter(interface));
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
   interface_key('/', interface);
   interface_key(21, interface);
   CHECK(interface->process.filter_position.cursor == 0);

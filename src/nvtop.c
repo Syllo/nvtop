@@ -296,6 +296,15 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Error: The delay option takes a positive value "
                         "representing tenths of seconds\n");
         break;
+      case 't':
+        fprintf(stderr, "Error: --type requires one of graphics, compute or all\n");
+        break;
+      case OPT_USER:
+        fprintf(stderr, "Error: --user requires a user name\n");
+        break;
+      case 'U':
+        fprintf(stderr, "Error: --hide-user requires a comma separated list of user names\n");
+        break;
       default:
         fprintf(stderr, "Unhandled error in getopt missing argument\n");
         exit(EXIT_FAILURE);
@@ -538,7 +547,7 @@ int main(int argc, char **argv) {
     }
     switch (input_char) {
     case 27: // ESC alone
-      if (is_escape_for_quit(interface))
+      if (is_escape_for_quit(interface) && !interface_escape_clears_filter(interface))
         signal_exit = 1;
       else
         interface_key(27, interface);

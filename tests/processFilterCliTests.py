@@ -64,6 +64,18 @@ class ProcessFilterCliTests(unittest.TestCase):
                 self.assertNotIn("discovery attempted", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_missing_filter_values_name_the_option(self):
+        for argument, message in (("-t", "Error: --type requires"), ("--type", "Error: --type requires"),
+                                  ("--user", "Error: --user requires"), ("-U", "Error: --hide-user requires")):
+            with self.subTest(argument=argument):
+                result = subprocess.run(
+                    [NVTOP, argument], capture_output=True, text=True,
+                    env={**os.environ, "NVTOP_TEST_NO_GPUS": "1"}, timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Unhandled error", result.stderr)
+
     def test_maximum_length_and_normalization(self):
         self.assert_processes(self.snapshot("--hide-user", "x" * 255), list(range(8)))
         # Limit normalized output, not surrounding whitespace in the argument.

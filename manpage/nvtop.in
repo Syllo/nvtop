@@ -70,13 +70,13 @@ Use the legacy bracketed pipe utilization meters instead of the graphical meters
 Print the help and exit.
 .TP
 .BR \-s ", " \-\-snapshot
-Output the current GPU stats without ncurses, then exit (useful for scripting).
+Output the current GPU stats without ncurses, then exit (useful for scripting). Like the other snapshot settings, the process list ignores the configuration file: only the \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR filters of the command line apply.
 .TP
 .BR \-l ", " \-\-loop
 Keep outputting the current GPU stats without ncurses in a loop.
 .TP
 .BR \-t ", " \-\-type =\fItype\fR
-Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
+Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). When given more than once, the last one applies. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
 .TP
 .BR \-\-user =\fIusername\fR
 Show only the processes belonging to \fIusername\fR. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
@@ -134,13 +134,13 @@ See the \fBCONFIGURATION FILE\fR section.
 "Kill" process: Select a signal to send to the highlighted process.
 .TP
 .BR F4 ", " /
-Filter: Type a query to show only the processes whose command or user name contains it. The process list is filtered as you type. \fBEnter\fR keeps the filter and gives the keyboard back to the process list, \fBEsc\fR clears it.
+Filter: Type a query to show only the processes whose command or user name contains it. The process list is filtered as you type. \fBEnter\fR keeps the filter and gives the keyboard back to the process list, \fBEsc\fR clears it. With a kept filter shown, \fBEsc\fR clears it instead of quitting.
 .TP
 .BR F6
 Sort: Select the field for sorting. The current sort field is highlighted inside the header bar.
 .TP
 .BR F10 ", " q ", " Esc
-Quit.
+Quit. \fBEsc\fR first clears a kept process filter.
 
 .SH DYNAMIC METERS
 .TP

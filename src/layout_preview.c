@@ -568,7 +568,8 @@ int main(int argc, char **argv) {
       report = capture_preview_report(interface, extra_rows);
       break;
     }
-    if (key == 'q' || ((key == 27 || key == KEY_F(10)) && is_escape_for_quit(interface)))
+    if (key == 'q' || (key == KEY_F(10) && is_escape_for_quit(interface)) ||
+        (key == 27 && is_escape_for_quit(interface) && !interface_escape_clears_filter(interface)))
       break;
     if (key == KEY_RESIZE) {
       // Refreshing after the signal handler's rebuild can queue another resize.

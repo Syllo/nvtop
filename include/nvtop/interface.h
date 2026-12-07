@@ -49,6 +49,9 @@ void interface_key(int keyId, struct nvtop_interface *inter);
 
 bool is_escape_for_quit(struct nvtop_interface *inter);
 
+// Whether Esc clears an applied process filter shown on screen instead of quitting.
+bool interface_escape_clears_filter(const struct nvtop_interface *interface);
+
 bool interface_freeze_processes(struct nvtop_interface *interface);
 
 // True while the process filter query is being typed and swallows every keypress

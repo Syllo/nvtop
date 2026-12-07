@@ -484,7 +484,7 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       }
     }
     if (strcmp(name, chart_value_legend_values) == 0)
-      ini_data->options->plot_legend_values = strcmp(value, "true") == 0;
+      parse_boolean_value(value, &ini_data->options->plot_legend_values);
     for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s) {
       if (strcmp(name, chart_value_gpu_plot_color[s]) == 0) {
         for (unsigned i = 0; i < plot_color_names_count; ++i) {

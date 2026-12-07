@@ -2305,16 +2305,25 @@ static void draw_bounded_shortcut(WINDOW *window, const char *key, const char *d
   wstandend(window);
 }
 
+// Filter, Sort and Kill are meaningless without a process list on screen
+static bool process_list_shown(const nvtop_interface_option *options) {
+  return !options->hide_processes_list && process_field_displayed_count(options->process_fields_displayed) > 0;
+}
+
 static void draw_process_shortcuts(struct nvtop_interface *interface) {
-  if (interface->process.option_window.state == interface->process.option_window.previous_state &&
-      interface->process.option_window.state != nvtop_option_state_filter)
+  struct option_window *option_window = &interface->process.option_window;
+  bool list_shown = process_list_shown(&interface->options);
+  bool filter_shown = list_shown && interface->process.filter[0];
+  if (option_window->state == option_window->previous_state && option_window->state != nvtop_option_state_filter &&
+      list_shown == option_window->previous_list_shown && filter_shown == option_window->previous_filter_shown)
     return;
   WINDOW *win = interface->shortcut_window;
   enum nvtop_option_window_state current_state = interface->process.option_window.state;
   wmove(win, 0, 0);
   switch (current_state) {
   case nvtop_option_state_hidden:
-    if (interface->process.filter[0]) {
+    // A query kept while the process list is hidden applies again once it is shown.
+    if (filter_shown) {
       // Put the active query first, so it remains visible on narrow terminals.
       int available = getmaxx(win) - 1;
       waddnstr(win, "Filter: ", available);
@@ -2337,11 +2346,9 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
         waddnstr(win, "  ", available);
     }
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
-      // Filter, Sort and Kill are meaningless without a process list on screen
       const char *num = option_selection_hidden_num[i];
       bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
-      if (needs_process_list && (interface->options.hide_processes_list ||
-                                 process_field_displayed_count(interface->options.process_fields_displayed) == 0))
+      if (needs_process_list && !list_shown)
         continue;
 
       char key[8];
@@ -2377,7 +2384,9 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
   wclrtoeol(win);
   draw_shortcut_bar_hostname(win);
   wnoutrefresh(win);
-  interface->process.option_window.previous_state = current_state;
+  option_window->previous_state = current_state;
+  option_window->previous_list_shown = list_shown;
+  option_window->previous_filter_shown = filter_shown;
 }
 
 static void draw_shortcuts(struct nvtop_interface *interface) {
@@ -2712,6 +2721,11 @@ bool is_escape_for_quit(struct nvtop_interface *interface) {
     return false;
 }
 
+bool interface_escape_clears_filter(const struct nvtop_interface *interface) {
+  return interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible &&
+         interface->process.filter[0] && process_list_shown(&interface->options);
+}
+
 static void option_do_kill(struct nvtop_interface *interface) {
   if (interface->process.option_window.selected_row == 0)
     return;
@@ -2784,9 +2798,7 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
   switch (keyId) {
   case KEY_F(4):
   case '/':
-    if (!interface->options.hide_processes_list &&
-        process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
-        interface->process.option_window.state == nvtop_option_state_hidden) {
+    if (process_list_shown(&interface->options) && interface->process.option_window.state == nvtop_option_state_hidden) {
       interface->process.option_window.state = nvtop_option_state_filter;
       interface->process.filter_position.cursor = strlen(interface->process.filter);
     }
@@ -2878,6 +2890,10 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     }
     break;
   case 27:
+    if (interface->process.option_window.state == nvtop_option_state_hidden) {
+      interface->process.filter[0] = '\0';
+      interface->process.filter_position = (struct text_entry_position){0};
+    }
     interface->process.option_window.state = nvtop_option_state_hidden;
     break;
   case KEY_F(5):
@@ -2971,9 +2987,15 @@ void interface_check_monitored_gpu_change(struct nvtop_interface **interface, un
     nvtop_probe_nvlink_list(monitoredGpus);
     nvtop_probe_ecc_list(monitoredGpus);
     nvtop_probe_mem_temp_list(monitoredGpus);
+    // The applied process filter is not an option: carry it into the new interface.
+    char filter[sizeof((*interface)->process.filter)];
+    memcpy(filter, (*interface)->process.filter, sizeof(filter));
+    struct text_entry_position filter_position = (*interface)->process.filter_position;
     clean_ncurses(*interface);
     *interface =
         initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
+    memcpy((*interface)->process.filter, filter, sizeof(filter));
+    (*interface)->process.filter_position = filter_position;
     timeout(interface_update_interval(*interface));
   }
 }

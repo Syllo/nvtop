@@ -102,6 +102,10 @@ static const unsigned int option_window_size = 13;
 struct option_window {
   enum nvtop_option_window_state state;
   enum nvtop_option_window_state previous_state;
+  // What the shortcuts were last drawn for besides the state: they change with
+  // the process list visibility and the applied filter.
+  bool previous_list_shown;
+  bool previous_filter_shown;
   unsigned int selected_row;
   unsigned int offset;
   WINDOW *option_win;
