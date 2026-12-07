@@ -54,9 +54,8 @@ enum mali_version {
 struct mali_process_info_cache;
 
 struct panfrost_driver_data {
-  bool original_profiling_state;
-  bool profiler_enabled;
   char *sysfs_filename;
+  char original_profiling_state;
 };
 struct panthor_driver_data {
   char *sysfs_filename;

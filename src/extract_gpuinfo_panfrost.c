@@ -19,12 +19,15 @@
  *
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #ifdef __linux__
-// for minor() on linux (available through sys/types.h on BSD)
+// for major() and minor() on linux (available through sys/types.h on BSD)
 #include <sys/sysmacros.h>
 #endif
 #include <sys/types.h>
+#include <unistd.h>
 #include <xf86drm.h>
 
 #include "nvtop/device_discovery.h"
@@ -65,26 +68,35 @@ bool gpuinfo_panfrost_init(void) {
   return mali_init_drm_funcs(&drmFuncs, &mali_state);
 }
 
+static bool panfrost_write_profiling(int fd, char value) {
+  ssize_t size;
+  do {
+    size = pwrite(fd, &value, 1, 0);
+  } while (size < 0 && errno == EINTR);
+  if (size == 1)
+    return true;
+  if (size >= 0)
+    errno = EIO;
+  return false;
+}
+
 void gpuinfo_panfrost_shutdown(void) {
   for (unsigned i = 0; i < mali_state.mali_gpu_count; ++i) {
-    struct panfrost_driver_data *prof_info = &mali_state.gpu_infos[i].model.panfrost;
-    FILE *fprofiling;
+    struct panfrost_driver_data *profile = &mali_state.gpu_infos[i].model.panfrost;
+    if (!profile->sysfs_filename)
+      continue;
 
-    fprofiling = fopen(prof_info->sysfs_filename, "w");
-    if (fprofiling == NULL) {
-            fprintf(stderr, "Panfrost's profile parameter sysfs hook seems gone\n");
-            free(prof_info->sysfs_filename);
-            continue;
+    int fd = open(profile->sysfs_filename, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+      fprintf(stderr, "Panfrost: could not restore %s: %s\n", profile->sysfs_filename, strerror(errno));
+    } else {
+      if (!panfrost_write_profiling(fd, profile->original_profiling_state))
+        fprintf(stderr, "Panfrost: could not restore %s: %s\n", profile->sysfs_filename, strerror(errno));
+      close(fd);
     }
-
-    char buf = prof_info->original_profiling_state ? '1' : '0';
-    size_t size = fwrite(&buf, sizeof(char), 1, fprofiling);
-    if (!size)
-            fprintf(stderr, "restoring profiling state didn't work\n");
-    fclose(fprofiling);
-    free(prof_info->sysfs_filename);
+    free(profile->sysfs_filename);
+    profile->sysfs_filename = NULL;
   }
-
   mali_shutdown_common(&mali_state, &drmFuncs);
 }
 
@@ -136,117 +148,86 @@ static bool parse_drm_fdinfo_panfrost(struct gpu_info *info, FILE *fdinfo_file, 
   return true;
 }
 
-static char *get_sysfs_filename(struct gpu_info_mali *gpu_info) {
-  char sysfs_file[PATH_MAX + 1] = {0};
-  char *fullname, *of_name, *node;
-  const char *bus_name = NULL;
-  drmDevicePtr device;
-  struct stat filebuf;
-  unsigned int i;
-  int ret;
-
-  static struct {
-    const char *name;
-    int bus_type;
-  } bus_types[] = {
-    { "/pci", DRM_BUS_PCI },
-    { "/usb", DRM_BUS_USB },
-    { "/platform", DRM_BUS_PLATFORM },
-    { "/host1x", DRM_BUS_HOST1X },
-  };
-
-  fstat(gpu_info->fd, &filebuf);
-
-  ret = drmFuncs.drmGetDeviceFromDevId(filebuf.st_rdev, 0, &device);
-  if (ret) {
-    fprintf(stderr, "drmGetDeviceFromDevId failed with %d\n", ret);
-    goto sysfs_end;
+static bool panfrost_read_profiling(int fd, char *value) {
+  char buf[3];
+  ssize_t size;
+  do {
+    size = pread(fd, buf, sizeof(buf), 0);
+  } while (size < 0 && errno == EINTR);
+  if (size == 2 && (buf[0] == '0' || buf[0] == '1') && buf[1] == '\n') {
+    *value = buf[0];
+    return true;
   }
-
-  fullname = device->businfo.platform->fullname;
-
-  node = strrchr(fullname, '@');
-  of_name = strrchr(fullname, '/');
-  if (node == NULL || of_name == NULL)
-    goto sysfs_end;
-  *node = '\0'; node++;;
-  *of_name = '\0'; of_name++;
-
-  for (i = 0; i < (sizeof(bus_types) / sizeof(typeof(bus_types[0]))); i++) {
-    if (bus_types[i].bus_type == device->bustype) {
-      bus_name = bus_types[i].name;
-      break;
-    }
-  }
-
-  if (bus_name == NULL) {
-    fprintf(stderr, "Unknown bus type = %d\n", device->bustype);
-    goto sysfs_end;
-  }
-
-  snprintf(sysfs_file, PATH_MAX + 1, "/sys/devices%s%s/%s.%s/profiling", bus_name, fullname, node, of_name);
-
-sysfs_end:
-  free(device);
-  return (!sysfs_file[0]) ? NULL : strdup(sysfs_file);
+  if (size >= 0)
+    errno = EINVAL;
+  return false;
 }
 
-static bool panfrost_open_sysfs_profile(struct gpu_info_mali *gpu_info) {
-  struct panfrost_driver_data *prof_info = &gpu_info->model.panfrost;
-  FILE *fprofiling;
-  bool ret = true;
+static bool panfrost_enable_profiling(struct gpu_info_mali *gpu_info) {
+  // Profiling is optional: failures must not remove the GPU from discovery.
+  // A second nvtop started while this one runs finds profiling enabled and leaves it alone, so profiling stops for
+  // both when the first instance exits and restores the original state.
+  struct panfrost_driver_data *profile = &gpu_info->model.panfrost;
 
-  if (!gpu_info->fd || gpu_info->version != MALI_PANFROST)
-    return false;
-
-  prof_info->sysfs_filename = get_sysfs_filename(gpu_info);
-  if (prof_info->sysfs_filename == NULL)
-    return false;
-
-  fprofiling = fopen(prof_info->sysfs_filename, "r");
-  if (fprofiling == NULL) {
-    fprintf(stderr, "Profiling state not available in Panfrost\n");
-    goto file_error;
+  struct stat statbuf;
+  if (fstat(gpu_info->fd, &statbuf) < 0) {
+    perror("Panfrost: could not locate GPU profiling");
+    return true;
   }
 
-  char buf = 0;
-  size_t size = fread(&buf, sizeof(char), 1, fprofiling);
-  if (!size) {
-    fprintf(stderr, "Error reading profiling state\n");
-    goto format_error;
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/device/profiling", major(statbuf.st_rdev), minor(statbuf.st_rdev));
+  int fd = open(path, O_RDWR | O_CLOEXEC);
+  int write_errno = errno;
+  bool writable = fd >= 0;
+  if (!writable && (write_errno == EACCES || write_errno == EPERM || write_errno == EROFS))
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    // Kernels without the profiling attribute have nothing to configure.
+    if (errno != ENOENT)
+      fprintf(stderr, "Panfrost: could not read %s: %s\n", path, strerror(errno));
+    return true;
   }
 
-  prof_info->original_profiling_state = (buf == '1') ? true : false;
-
-  fclose(fprofiling);
-  fprofiling = fopen(prof_info->sysfs_filename, "w");
-  if (fprofiling == NULL) {
-    fprintf(stderr, "Profiling state not available in Panfrost\n");
-    goto file_error;
+  char value;
+  if (!panfrost_read_profiling(fd, &value)) {
+    int saved_errno = errno;
+    close(fd);
+    fprintf(stderr, "Panfrost: could not read %s: %s\n", path, strerror(saved_errno));
+    return true;
   }
-
-  buf = '1';
-  size = fwrite(&buf, sizeof(char), 1, fprofiling);
-  if (!size) {
-    fprintf(stderr, "Error writing profiling state\n");
+  if (value == '1') {
+    close(fd);
+    return true;
   }
+  if (!writable) {
+    close(fd);
+    fprintf(stderr, "Panfrost: could not enable profiling at %s: %s\n", path, strerror(write_errno));
+    return true;
+  }
+  char *filename = strdup(path);
+  if (!filename) {
+    fprintf(stderr, "Panfrost: could not save profiling state: %s\n", strerror(errno));
+    close(fd);
+    return true;
+  }
+  if (!panfrost_write_profiling(fd, '1')) {
+    fprintf(stderr, "Panfrost: could not enable profiling at %s: %s\n", path, strerror(errno));
+    free(filename);
+    close(fd);
+    return true;
+  }
+  close(fd);
 
-format_error:
-  fclose(fprofiling);
-  if (!size)
-    ret = false;
-file_error:
-  if (fprofiling == NULL)
-    ret = false;
-  if (ret)
-    free(prof_info->sysfs_filename);
-  return ret;
+  profile->original_profiling_state = value;
+  profile->sysfs_filename = filename;
+  return true;
 }
 
 static bool gpuinfo_panfrost_get_device_handles(struct list_head *devices, unsigned *count) {
         return mali_common_get_device_handles(&mali_state, &drmFuncs, &gpu_vendor_panfrost,
                                               parse_drm_fdinfo_panfrost, devices, count,
-                                              panfrost_open_sysfs_profile, MALI_PANFROST);
+                                              panfrost_enable_profiling, MALI_PANFROST);
 }
 
 static int gpuinfo_panfrost_query_param(int gpu, uint32_t param, uint64_t *value) {

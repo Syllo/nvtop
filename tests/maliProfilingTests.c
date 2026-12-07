@@ -22,7 +22,36 @@ static int test_close(int fd);
 #define pread test_pread
 #define pwrite test_pwrite
 #define close test_close
+#if defined(TEST_PANFROST)
+#include "../src/extract_gpuinfo_panfrost.c"
+#define DRIVER_NAME "panfrost"
+#define DRIVER_VERSION MALI_PANFROST
+#define DRIVER_DATA(gpu_info) ((gpu_info)->model.panfrost)
+#define driver_init gpuinfo_panfrost_init
+#define driver_get_device_handles gpuinfo_panfrost_get_device_handles
+#define driver_shutdown gpuinfo_panfrost_shutdown
+#define driver_vendor gpu_vendor_panfrost
+#define driver_parse_fdinfo parse_drm_fdinfo_panfrost
+// Profiling values: enabled, partially enabled (same as disabled on Panfrost), and invalid.
+#define ENABLED '1'
+#define PARTIAL "0\n"
+#define INVALID "2\n"
+#elif defined(TEST_PANTHOR)
 #include "../src/extract_gpuinfo_panthor.c"
+#define DRIVER_NAME "panthor"
+#define DRIVER_VERSION MALI_PANTHOR
+#define DRIVER_DATA(gpu_info) ((gpu_info)->model.panthor)
+#define driver_init gpuinfo_panthor_init
+#define driver_get_device_handles gpuinfo_panthor_get_device_handles
+#define driver_shutdown gpuinfo_panthor_shutdown
+#define driver_vendor gpu_vendor_panthor
+#define driver_parse_fdinfo parse_drm_fdinfo_panthor
+#define ENABLED '3'
+#define PARTIAL "2\n"
+#define INVALID "4\n"
+#else
+#error "Define TEST_PANFROST or TEST_PANTHOR"
+#endif
 #undef fstat
 #undef open
 #undef pread
@@ -37,7 +66,7 @@ static int test_close(int fd);
     }                                                                                                                  \
   } while (0)
 
-static char fixture_dir[] = "/tmp/nvtop-panthor-XXXXXX";
+static char fixture_dir[] = "/tmp/nvtop-mali-XXXXXX";
 static unsigned fixture_count;
 static struct fixture {
   char node_path[128];
@@ -120,7 +149,7 @@ static ssize_t test_pread(int fd, void *buf, size_t size, off_t offset) {
 static ssize_t test_pwrite(int fd, const void *buf, size_t size, off_t offset) {
   struct fixture *fixture = fixture_for_fd(fd);
   CHECK(size == 1 && offset == 0);
-  bool enabling = *(const char *)buf == '3';
+  bool enabling = *(const char *)buf == ENABLED;
   if (fixture->interrupt_write) {
     fixture->interrupt_write = false;
     errno = EINTR;
@@ -169,7 +198,7 @@ static drmVersionPtr fake_get_version(int fd) {
   }
   drmVersionPtr version = calloc(1, sizeof(*version));
   CHECK(version != NULL);
-  version->name = strdup("panthor");
+  version->name = strdup(DRIVER_NAME);
   CHECK(version->name != NULL);
   return version;
 }
@@ -220,7 +249,7 @@ static void setup(unsigned count) {
     fixture->device.available_nodes = 1 << DRM_NODE_RENDER;
     set_profile(i, "0\n");
   }
-  CHECK(gpuinfo_panthor_init());
+  CHECK(driver_init());
   drmFuncs.drmGetDevices2 = fake_get_devices;
   drmFuncs.drmFreeDevices = fake_free_devices;
   drmFuncs.drmGetVersion = fake_get_version;
@@ -230,12 +259,12 @@ static void setup(unsigned count) {
 
 static void discover(struct list_head *devices) {
   unsigned count = 0;
-  CHECK(gpuinfo_panthor_get_device_handles(devices, &count));
+  CHECK(driver_get_device_handles(devices, &count));
   CHECK(count == fixture_count);
   unsigned listed = 0;
   struct gpu_info *gpu_info;
   list_for_each_entry(gpu_info, devices, list) {
-    CHECK(container_of(gpu_info, struct gpu_info_mali, base)->version == MALI_PANTHOR);
+    CHECK(container_of(gpu_info, struct gpu_info_mali, base)->version == DRIVER_VERSION);
     ++listed;
   }
   CHECK(listed == count);
@@ -249,26 +278,51 @@ static void shutdown_devices(struct list_head *devices) {
   CHECK(mali_state.gpu_infos == NULL && mali_state.mali_gpu_count == 0);
   for (unsigned i = 0; i < fixture_count; ++i) {
     CHECK(fixtures[i].open_handles == 0);
-    CHECK(close(fixtures[i].gpu_fd) == 0);
+    if (fixtures[i].gpu_fd >= 0)
+      CHECK(close(fixtures[i].gpu_fd) == 0);
     fixtures[i].gpu_fd = -1;
   }
   // Cleanup must be harmless when called again.
-  gpuinfo_panthor_shutdown();
+  driver_shutdown();
 }
 
 static void test_states(void) {
-  for (char original = '0'; original <= '3'; ++original) {
+  for (char original = '0'; original <= ENABLED; ++original) {
     setup(1);
     char value[] = {original, '\n', '\0'};
     set_profile(0, value);
     LIST_HEAD(devices);
     discover(&devices);
-    check_profile(0, '3');
-    CHECK(fixtures[0].enable_writes == (original == '3' ? 0u : 1u));
+    check_profile(0, ENABLED);
+    CHECK(fixtures[0].enable_writes == (original == ENABLED ? 0u : 1u));
     shutdown_devices(&devices);
     check_profile(0, original);
-    CHECK(fixtures[0].restore_writes == (original == '3' ? 0u : 1u));
+    CHECK(fixtures[0].restore_writes == (original == ENABLED ? 0u : 1u));
   }
+}
+
+static unsigned model_calls;
+static bool reject_first_model(struct gpu_info_mali *gpu_info) {
+  (void)gpu_info;
+  return model_calls++ != 0;
+}
+
+// A GPU rejected by the driver's model setup must not stay published while the next GPU reuses its slot.
+static void test_rejected(void) {
+  setup(2);
+  LIST_HEAD(devices);
+  unsigned count = 0;
+  CHECK(mali_common_get_device_handles(&mali_state, &drmFuncs, &driver_vendor, driver_parse_fdinfo, &devices, &count,
+                                       reject_first_model, DRIVER_VERSION));
+  CHECK(model_calls == 2);
+  CHECK(count == 1 && mali_state.mali_gpu_count == 1);
+  struct list_head *node = &mali_state.gpu_infos[0].base.list;
+  CHECK(devices.next == node && devices.prev == node);
+  CHECK(node->next == &devices && node->prev == &devices);
+  // The common code closed the rejected GPU's node, and its descriptor may have been reused by the next one.
+  CHECK(mali_state.gpu_infos[0].fd == fixtures[1].gpu_fd);
+  fixtures[0].gpu_fd = -1;
+  shutdown_devices(&devices);
 }
 
 int main(int argc, char **argv) {
@@ -277,6 +331,8 @@ int main(int argc, char **argv) {
   const char *test_case = argv[1];
   if (!strcmp(test_case, "states")) {
     test_states();
+  } else if (!strcmp(test_case, "rejected")) {
+    test_rejected();
   } else {
     setup(!strcmp(test_case, "multiple") ? 2 : 1);
     struct fixture *fixture = &fixtures[0];
@@ -285,14 +341,14 @@ int main(int argc, char **argv) {
     if (!strcmp(test_case, "read_only")) {
       fixture->read_only = true;
     } else if (!strcmp(test_case, "read_only_enabled")) {
-      set_profile(0, "3\n");
+      set_profile(0, (char[]){ENABLED, '\n', '\0'});
       fixture->read_only = true;
       readable = false;
     } else if (!strcmp(test_case, "missing")) {
       CHECK(unlink(fixture->profile_path) == 0);
       readable = false;
     } else if (!strcmp(test_case, "malformed")) {
-      set_profile(0, "4\n");
+      set_profile(0, INVALID);
       readable = false;
     } else if (!strcmp(test_case, "read_failure")) {
       fixture->fail_read = true;
@@ -304,7 +360,7 @@ int main(int argc, char **argv) {
       fixture->interrupt_read = fixture->interrupt_write = true;
       enabled = true;
     } else if (!strcmp(test_case, "multiple")) {
-      set_profile(1, "2\n");
+      set_profile(1, PARTIAL);
       enabled = true;
     } else {
       CHECK(false);
@@ -312,21 +368,21 @@ int main(int argc, char **argv) {
     LIST_HEAD(devices);
     discover(&devices);
     if (readable)
-      check_profile(0, enabled ? '3' : '0');
-    CHECK((mali_state.gpu_infos[0].model.panthor.sysfs_filename != NULL) == enabled);
+      check_profile(0, enabled ? ENABLED : '0');
+    CHECK((DRIVER_DATA(&mali_state.gpu_infos[0]).sysfs_filename != NULL) == enabled);
     if (!strcmp(test_case, "restore_failure"))
       fixture->fail_restore = true;
     if (!strcmp(test_case, "reopen_failure"))
       fixture->read_only = true;
     shutdown_devices(&devices);
     if (readable)
-      check_profile(0, fixture->fail_restore || !strcmp(test_case, "reopen_failure") ? '3' : '0');
+      check_profile(0, fixture->fail_restore || !strcmp(test_case, "reopen_failure") ? ENABLED : '0');
     if (!strcmp(test_case, "read_only_enabled"))
-      check_profile(0, '3');
+      check_profile(0, ENABLED);
     if (!strcmp(test_case, "malformed"))
-      check_profile(0, '4');
+      check_profile(0, INVALID[0]);
     if (fixture_count == 2)
-      check_profile(1, '2');
+      check_profile(1, PARTIAL[0]);
     if (!enabled)
       CHECK(fixture->enable_writes == 0 && fixture->restore_writes == 0);
   }
