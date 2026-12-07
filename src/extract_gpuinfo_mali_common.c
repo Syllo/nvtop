@@ -267,22 +267,23 @@ bool mali_common_get_device_handles(struct mali_gpu_state *state,
 
     authenticate_drm(fd, funcs);
 
-    state->gpu_infos[state->mali_gpu_count].drmVersion = ver;
-    state->gpu_infos[state->mali_gpu_count].version = version;
-    state->gpu_infos[state->mali_gpu_count].fd = fd;
-    state->gpu_infos[state->mali_gpu_count].base.vendor = vendor;
+    struct gpu_info_mali *gpu_info = &state->gpu_infos[state->mali_gpu_count];
+    gpu_info->drmVersion = ver;
+    gpu_info->version = version;
+    gpu_info->fd = fd;
+    gpu_info->base.vendor = vendor;
 
-    list_add_tail(&state->gpu_infos[state->mali_gpu_count].base.list, devices);
-    // Register a fdinfo callback for this GPU
-    processinfo_register_fdinfo_callback(callback, &state->gpu_infos[state->mali_gpu_count].base, drm_node);
-
-    if (handle_model) {
-      if (!handle_model(&state->gpu_infos[state->mali_gpu_count])) {
-              funcs->drmFreeVersion(ver);
-              close(fd);
-              continue;
-      }
+    // Publish the GPU only once its setup succeeded: a rejected entry is reused by the next device.
+    if (handle_model && !handle_model(gpu_info)) {
+      funcs->drmFreeVersion(ver);
+      close(fd);
+      memset(gpu_info, 0, sizeof(*gpu_info));
+      continue;
     }
+
+    list_add_tail(&gpu_info->base.list, devices);
+    // Register a fdinfo callback for this GPU
+    processinfo_register_fdinfo_callback(callback, &gpu_info->base, drm_node);
 
     state->mali_gpu_count++;
   }
