@@ -230,7 +230,6 @@ bool mali_common_get_device_handles(struct mali_gpu_state *state,
     return false;
   }
 
-  state->gpu_infos->version = version;
   state->mali_gpu_count = 0;
 
   for (unsigned int i = 0; i < libdrm_count; i++) {
@@ -269,6 +268,7 @@ bool mali_common_get_device_handles(struct mali_gpu_state *state,
     authenticate_drm(fd, funcs);
 
     state->gpu_infos[state->mali_gpu_count].drmVersion = ver;
+    state->gpu_infos[state->mali_gpu_count].version = version;
     state->gpu_infos[state->mali_gpu_count].fd = fd;
     state->gpu_infos[state->mali_gpu_count].base.vendor = vendor;
 
