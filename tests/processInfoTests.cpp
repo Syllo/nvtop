@@ -35,6 +35,12 @@ extern "C" {
 
 static const char rewrite_command_line_option[] = "--rewrite-command-line";
 
+// AddressSanitizer fills only the first 4096 bytes of allocations by default,
+// while the command line buffer is larger in CommandLineRewrittenWithoutNulCharacter:
+// fill all of it, so that a missing end of string is reported as an overflow.
+// Unused without AddressSanitizer.
+extern "C" const char *__asan_default_options() { return "max_malloc_fill_size=1048576"; }
+
 namespace {
 
 // Runs a command which writes to its standard output once its command line is
