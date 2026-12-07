@@ -1,5 +1,30 @@
 find_package(GTest)
 
+if(BUILD_TESTING AND PANTHOR_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Libdrm REQUIRED)
+  add_executable(panthorTests
+    panthorTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_mali_common.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_panthor_utils.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(panthorTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
+  target_compile_definitions(panthorTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(panthorTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET panthorTests PROPERTY C_STANDARD 11)
+  target_link_libraries(panthorTests PRIVATE m ${CMAKE_DL_LIBS})
+  add_sanitizers(panthorTests)
+  foreach(test_case states read_only read_only_enabled missing malformed read_failure enable_failure
+                   restore_failure reopen_failure interrupted multiple)
+    add_test(NAME Panthor.${test_case} COMMAND panthorTests ${test_case})
+  endforeach()
+endif()
+
 if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Libdrm REQUIRED)
   add_executable(intelTests

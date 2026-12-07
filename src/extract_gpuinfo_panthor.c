@@ -18,6 +18,14 @@
  * along with nvtop.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <sys/sysmacros.h>
+#endif
+#include <sys/types.h>
+#include <unistd.h>
 #include <xf86drm.h>
 
 #include "nvtop/device_discovery.h"
@@ -58,7 +66,35 @@ bool gpuinfo_panthor_init(void) {
   return mali_init_drm_funcs(&drmFuncs, &mali_state);
 }
 
+static bool panthor_write_profiling(int fd, char value) {
+  ssize_t size;
+  do {
+    size = pwrite(fd, &value, 1, 0);
+  } while (size < 0 && errno == EINTR);
+  if (size == 1)
+    return true;
+  if (size >= 0)
+    errno = EIO;
+  return false;
+}
+
 void gpuinfo_panthor_shutdown(void) {
+  for (unsigned i = 0; i < mali_state.mali_gpu_count; ++i) {
+    struct panthor_driver_data *profile = &mali_state.gpu_infos[i].model.panthor;
+    if (!profile->sysfs_filename)
+      continue;
+
+    int fd = open(profile->sysfs_filename, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+      fprintf(stderr, "Panthor: could not restore %s: %s\n", profile->sysfs_filename, strerror(errno));
+    } else {
+      if (!panthor_write_profiling(fd, profile->original_profiling_state))
+        fprintf(stderr, "Panthor: could not restore %s: %s\n", profile->sysfs_filename, strerror(errno));
+      close(fd);
+    }
+    free(profile->sysfs_filename);
+    profile->sysfs_filename = NULL;
+  }
   mali_shutdown_common(&mali_state, &drmFuncs);
 }
 
@@ -106,10 +142,86 @@ static bool parse_drm_fdinfo_panthor(struct gpu_info *info, FILE *fdinfo_file, s
   return true;
 }
 
+static bool panthor_read_profiling(int fd, char *value) {
+  char buf[3];
+  ssize_t size;
+  do {
+    size = pread(fd, buf, sizeof(buf), 0);
+  } while (size < 0 && errno == EINTR);
+  if (size == 2 && buf[0] >= '0' && buf[0] <= '3' && buf[1] == '\n') {
+    *value = buf[0];
+    return true;
+  }
+  if (size >= 0)
+    errno = EINVAL;
+  return false;
+}
+
+static bool panthor_enable_profiling(struct gpu_info_mali *gpu_info) {
+  // Profiling is optional: failures must not remove the GPU from discovery.
+  // A second nvtop started while this one runs finds profiling enabled and leaves it alone, so profiling stops for
+  // both when the first instance exits and restores the original state.
+  struct panthor_driver_data *profile = &gpu_info->model.panthor;
+
+  struct stat statbuf;
+  if (fstat(gpu_info->fd, &statbuf) < 0) {
+    perror("Panthor: could not locate GPU profiling");
+    return true;
+  }
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/device/profiling", major(statbuf.st_rdev), minor(statbuf.st_rdev));
+  int fd = open(path, O_RDWR | O_CLOEXEC);
+  int write_errno = errno;
+  bool writable = fd >= 0;
+  if (!writable && (write_errno == EACCES || write_errno == EPERM || write_errno == EROFS))
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    // Kernels without the profiling attribute have nothing to configure.
+    if (errno != ENOENT)
+      fprintf(stderr, "Panthor: could not read %s: %s\n", path, strerror(errno));
+    return true;
+  }
+
+  char value;
+  if (!panthor_read_profiling(fd, &value)) {
+    int saved_errno = errno;
+    close(fd);
+    fprintf(stderr, "Panthor: could not read %s: %s\n", path, strerror(saved_errno));
+    return true;
+  }
+  if (value == '3') {
+    close(fd);
+    return true;
+  }
+  if (!writable) {
+    close(fd);
+    fprintf(stderr, "Panthor: could not enable profiling at %s: %s\n", path, strerror(write_errno));
+    return true;
+  }
+  char *filename = strdup(path);
+  if (!filename) {
+    fprintf(stderr, "Panthor: could not save profiling state: %s\n", strerror(errno));
+    close(fd);
+    return true;
+  }
+  if (!panthor_write_profiling(fd, '3')) {
+    fprintf(stderr, "Panthor: could not enable profiling at %s: %s\n", path, strerror(errno));
+    free(filename);
+    close(fd);
+    return true;
+  }
+  close(fd);
+
+  profile->original_profiling_state = value;
+  profile->sysfs_filename = filename;
+  return true;
+}
+
 static bool gpuinfo_panthor_get_device_handles(struct list_head *devices, unsigned *count) {
         return mali_common_get_device_handles(&mali_state, &drmFuncs, &gpu_vendor_panthor,
                                               parse_drm_fdinfo_panthor, devices, count,
-                                              NULL, MALI_PANTHOR);
+                                              panthor_enable_profiling, MALI_PANTHOR);
 }
 
 void gpuinfo_panthor_populate_static_info(struct gpu_info *_gpu_info) {

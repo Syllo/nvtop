@@ -498,11 +498,34 @@ information.
 
 ARM Mali GPUs of the Midgard and newer architectures are supported through the
 DRM client usage stats interface implementation of the
-[Panfrost](https://docs.kernel.org/7.3/gpu/panfrost.html) and
-[Panthor](https://docs.kernel.org/7.3/gpu/panthor.html) drivers. NVTOP can show
+[Panfrost](https://docs.kernel.org/gpu/panfrost.html) and
+[Panthor](https://docs.kernel.org/gpu/panthor.html) drivers. NVTOP can show
 utilization, memory, clocks, and process information for these devices. Support
 has been tested on `panfrost` running on a Pine H64 Model B SBC, based on the
 Allwinner H6 platform with a multi-core ARM Mali-T720 GPU.
+
+Both drivers need GPU profiling enabled to report GPU and process utilization,
+and the kernel leaves it disabled by default for power-saving reasons. NVTOP
+enables it through the GPU's `profiling` sysfs file, which normally requires
+running NVTOP as root.
+
+With Panthor, NVTOP enables profiling when it has write permission to that file
+and restores the previous value on normal exit. If profiling is already fully
+enabled (`3`), NVTOP leaves it unchanged. Memory and process information can
+still be shown with profiling disabled.
+
+To enable profiling manually on the system with the GPU, run the command for its
+driver:
+
+```bash
+# Panfrost
+echo 1 | sudo tee /sys/bus/platform/drivers/panfrost/*.gpu/profiling
+# Panthor, such as the Mali-G610 in Rockchip RK3588 systems
+echo 3 | sudo tee /sys/bus/platform/drivers/panthor/*.gpu/profiling
+```
+
+For Panthor, the value `3` enables both cycle and timestamp sampling. Writing `0`
+to the same file disables profiling for either driver.
 
 ## Building from Source
 
