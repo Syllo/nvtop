@@ -506,12 +506,10 @@ Allwinner H6 platform with a multi-core ARM Mali-T720 GPU.
 
 Both drivers need GPU profiling enabled to report GPU and process utilization,
 and the kernel leaves it disabled by default for power-saving reasons. NVTOP
-enables it through the GPU's `profiling` sysfs file, which normally requires
-running NVTOP as root.
-
-With Panthor, NVTOP enables profiling when it has write permission to that file
-and restores the previous value on normal exit. If profiling is already fully
-enabled (`3`), NVTOP leaves it unchanged. Memory and process information can
+enables profiling when it has write permission to the GPU's `profiling` sysfs
+file, and restores the previous value on normal exit. This normally requires
+running NVTOP as root. If profiling is already fully enabled (`1` for Panfrost,
+`3` for Panthor), NVTOP leaves it unchanged. Memory and process information can
 still be shown with profiling disabled.
 
 To enable profiling manually on the system with the GPU, run the command for its

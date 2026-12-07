@@ -1,28 +1,37 @@
 find_package(GTest)
 
-if(BUILD_TESTING AND PANTHOR_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# Profiling setup and restoration tests, sharing one fixture source across Mali drivers.
+function(add_mali_profiling_tests driver driver_upper test_prefix)
   find_package(Libdrm REQUIRED)
-  add_executable(panthorTests
-    panthorTests.c
+  set(target ${driver}Tests)
+  add_executable(${target}
+    maliProfilingTests.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_mali_common.c
-    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_panthor_utils.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_${driver}_utils.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
     ${PROJECT_SOURCE_DIR}/src/time.c
   )
-  target_include_directories(panthorTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
-  target_compile_definitions(panthorTests PRIVATE _GNU_SOURCE)
+  target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
+  target_compile_definitions(${target} PRIVATE _GNU_SOURCE TEST_${driver_upper})
   if(HAS_REALLOCARRAY)
-    target_compile_definitions(panthorTests PRIVATE HAS_REALLOCARRAY)
+    target_compile_definitions(${target} PRIVATE HAS_REALLOCARRAY)
   endif()
-  set_property(TARGET panthorTests PROPERTY C_STANDARD 11)
-  target_link_libraries(panthorTests PRIVATE m ${CMAKE_DL_LIBS})
-  add_sanitizers(panthorTests)
+  set_property(TARGET ${target} PROPERTY C_STANDARD 11)
+  target_link_libraries(${target} PRIVATE m ${CMAKE_DL_LIBS})
+  add_sanitizers(${target})
   foreach(test_case states read_only read_only_enabled missing malformed read_failure enable_failure
                    restore_failure reopen_failure interrupted multiple)
-    add_test(NAME Panthor.${test_case} COMMAND panthorTests ${test_case})
+    add_test(NAME ${test_prefix}.${test_case} COMMAND ${target} ${test_case})
   endforeach()
+endfunction()
+
+if(BUILD_TESTING AND PANFROST_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_mali_profiling_tests(panfrost PANFROST Panfrost)
+endif()
+if(BUILD_TESTING AND PANTHOR_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_mali_profiling_tests(panthor PANTHOR Panthor)
 endif()
 
 if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
