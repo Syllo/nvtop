@@ -55,13 +55,15 @@ inline uint64_t nvtop_difftime_u64(nvtop_time t0, nvtop_time t1) {
 }
 
 inline nvtop_time nvtop_hmns_to_time(unsigned hour, unsigned minutes, unsigned long nanosec) {
-  nvtop_time t = {hour * 60 * 60 + 60 * minutes + nanosec / 1000000, nanosec % 1000000};
+  nvtop_time t;
+  t.tv_sec = hour * 60 * 60 + 60 * minutes + nanosec / 1000000000;
+  t.tv_nsec = nanosec % 1000000000;
   return t;
 }
 
 inline nvtop_time nvtop_substract_time(nvtop_time t0, nvtop_time t1) {
   nvtop_time t = t0.tv_nsec - t1.tv_nsec < 0
-                     ? (nvtop_time){t0.tv_sec - t1.tv_sec - 1, t0.tv_nsec - t1.tv_nsec + 1000000}
+                     ? (nvtop_time){t0.tv_sec - t1.tv_sec - 1, t0.tv_nsec - t1.tv_nsec + 1000000000}
                      : (nvtop_time){t0.tv_sec - t1.tv_sec, t0.tv_nsec - t1.tv_nsec};
   return t;
 }

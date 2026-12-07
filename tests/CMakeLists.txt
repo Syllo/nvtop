@@ -206,6 +206,22 @@ if (BUILD_TESTING AND GTest_FOUND)
   target_link_libraries(interfaceTests PRIVATE testLib GTest::gtest_main)
   gtest_discover_tests(interfaceTests)
 
+  # The command lines of processes, read from /proc. The tests run their own
+  # binary as one of these processes, so they have their own main.
+  if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(
+      processInfoTests
+      processInfoTests.cpp
+      ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+      ${PROJECT_SOURCE_DIR}/src/time.c
+    )
+    target_include_directories(processInfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_compile_definitions(processInfoTests PRIVATE _GNU_SOURCE)
+    target_link_libraries(processInfoTests PRIVATE GTest::gtest)
+    add_sanitizers(processInfoTests)
+    gtest_discover_tests(processInfoTests)
+  endif()
+
   if(APPLE)
     add_executable(
       appleTests
