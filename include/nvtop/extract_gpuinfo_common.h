@@ -301,6 +301,11 @@ enum gpu_processing_unit {
 struct gpu_vendor {
   struct list_head list;
 
+  // The core attempts backend discovery once at startup through init() and
+  // get_device_handles(). It does not retry initialization when a driver is
+  // unavailable or no devices are reported; discovering devices absent then
+  // requires an nvtop restart. Backends may recover access to devices already
+  // returned by get_device_handles() during subsequent refreshes.
   bool (*init)(void);
   void (*shutdown)(void);
 

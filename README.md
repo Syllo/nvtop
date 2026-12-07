@@ -4,10 +4,10 @@ NVTOP stands for Neat Videocard TOP, a GPU and accelerator task monitor with an
 interface similar to htop. It displays utilization, memory, temperature, power,
 and running processes for multiple devices.
 
-NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno,
-Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent, Iluvatar CoreX,
-T-Head PPU, Intel Gaudi, and ARM Mali devices. Available metrics depend on your
-hardware, driver, and operating system.
+NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno GPUs
+and AI accelerators, Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent,
+Iluvatar CoreX, T-Head PPU, Intel Gaudi, and ARM Mali devices. Available metrics
+depend on your hardware, driver, and operating system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
 
@@ -400,6 +400,37 @@ requires Linux 6.0 or newer.
 The GPU temperature is the hottest of the GPU thermal zones. It turns yellow and
 red as it nears the point where the kernel starts throttling the GPU.
 
+### Qualcomm AI accelerators
+
+Supported devices are Cloud AI 80, Cloud AI 100, AI200 and AI200 virtual
+functions, using the Linux `qaic` driver. Cloud AI 100 and AI200 have been
+tested. Support is enabled by default; use `-DQUALCOMM_CLOUD_AI_SUPPORT=OFF` to
+disable it. Building requires libsystemd or libudev.
+
+Cards are listed even before the driver is loaded. Memory, clocks, temperature
+and power need a running card and permission to open `/dev/accel/accelN`, for
+example through membership of its group. Processes using the card are listed;
+per-process utilization and memory are not available.
+
+Utilization (HVX and HMX bars and plots, and the NPU meter) requires the
+QMonitor SDK files, publicly obtainable from the
+QMonitor container image
+[`ghcr.io/qualcomm/cloud_ai_mgmt_qmonitor:1.23.2.0`](https://github.com/qualcomm/cloud-ai-containers/pkgs/container/cloud_ai_mgmt_qmonitor),
+and the QMonitor service running on the host; see the
+[Cloud AI SDK documentation](https://qualcomm.github.io/cloud-ai-sdk-pages/)
+and [repository](https://github.com/qualcomm/cloud-ai-sdk). Other Sysmon
+profiling sessions on the same card can interfere with these readings. JSON
+snapshots report `hvx` and `hmx`, with their mean in `gpu_util`; snapshots can
+take up to three seconds longer to collect them. Without QMonitor, everything
+except utilization is still shown.
+
+CMake finds an SDK installed in `/opt/qti-aic` automatically; use
+`-DQMonitor_ROOT=/path/to/sdk` for another location, or
+`-DQUALCOMM_CLOUD_AI_QMONITOR_SUPPORT=OFF` to build without QMonitor. CMake may
+download Protobuf headers matching the SDK into the build directory; use
+`-DQMonitor_DOWNLOAD_PROTOBUF=OFF` to prevent this, or
+`-DProtobuf_INCLUDE_DIR=/path/to/include` to provide them.
+
 ### Apple
 
 Apple support on macOS is experimental, including Apple Silicon and Intel Macs
@@ -566,6 +597,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | Intel Gaudi | HLML (runtime) | `GAUDI_SUPPORT` |
 | Intel NPU, AMD NPU | none | `INTEL_NPU_SUPPORT`, `AMD_NPU_SUPPORT` |
 | ARM Mali (Panfrost, Panthor) | libdrm | `PANFROST_SUPPORT`, `PANTHOR_SUPPORT` |
+| Qualcomm AI accelerators | libsystemd or libudev; optional QMonitor SDK module | `QUALCOMM_CLOUD_AI_SUPPORT` |
 
 Support for each vendor is enabled by default where available and can be turned
 off with `-D<OPTION>=OFF`. Then build:

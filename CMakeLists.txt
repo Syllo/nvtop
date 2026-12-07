@@ -179,8 +179,10 @@ endif()
 # AMD NPU support (amdxdna accel driver) is only available on Linux
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(AMD_NPU_SUPPORT_DEFAULT ON)
+  set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT ON)
 else()
   set(AMD_NPU_SUPPORT_DEFAULT OFF)
+  set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT OFF)
 endif()
 
 # Tenstorrent support is only available on Linux
@@ -204,6 +206,8 @@ option(TPU_SUPPORT "Build support for Google TPUs through GRPC" ${TPU_SUPPORT_DE
 option(ROCKCHIP_SUPPORT "Enable support for Rockchip NPU" ${ROCKCHIP_SUPPORT_DEFAULT})
 option(INTEL_NPU_SUPPORT "Build support for Intel NPUs through the intel_vpu driver" ${INTEL_NPU_SUPPORT_DEFAULT})
 option(AMD_NPU_SUPPORT "Build support for AMD NPUs through the amdxdna driver" ${AMD_NPU_SUPPORT_DEFAULT})
+option(QUALCOMM_CLOUD_AI_SUPPORT "Build support for Qualcomm Cloud AI accelerators through the qaic driver" ${QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT})
+option(QUALCOMM_CLOUD_AI_QMONITOR_SUPPORT "Use the Qualcomm QMonitor SDK for Qualcomm Cloud AI utilization when available" ON)
 option(METAX_SUPPORT "Build support for MetaX GPUs through libmxsml" ${METAX_SUPPORT_DEFAULT})
 option(ENFLAME_SUPPORT "Build support for Enflame GCUs through libefml" ${ENFLAME_SUPPORT_DEFAULT})
 option(TENSTORRENT_SUPPORT "Build support for Tenstorrent accelerators through tt-kmd" ${TENSTORRENT_SUPPORT_DEFAULT})
