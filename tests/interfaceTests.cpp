@@ -1652,6 +1652,34 @@ TEST(InterfaceOptions, MeterStyleConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
+TEST(InterfaceOptions, SriovDetailsConfig) {
+  char config_path[] = "interface-sriov-details-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.sriov_details = nvtop_sriov_details_compact;
+
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  options.sriov_details = nvtop_sriov_details_full;
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.sriov_details, nvtop_sriov_details_compact);
+
+  // An unknown value keeps the current one
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fprintf(config, "[HeaderOption]\nSriovDetails = garbage\n");
+  fclose(config);
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.sriov_details, nvtop_sriov_details_compact);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, ProcessTreeConfig) {
   char config_path[] = "interface-process-tree-XXXXXX";
   int fd = mkstemp(config_path);

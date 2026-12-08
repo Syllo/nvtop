@@ -87,6 +87,15 @@ struct device_window {
   // Generic grid of extra GPU information (clock domains and static specs); each
   // cell holds one "NAME value" field. Unused slots are NULL.
   WINDOW *extra_info[MAX_EXTRA_INFO_ITEMS];
+  // The SR-IOV functions of the device, below the rest of the header: one
+  // cell per function, sriov_cells_per_row per row. In the full mode, each
+  // cell has a utilization and a memory meter, windows within the block.
+  WINDOW *sriov_block;
+  unsigned sriov_cells_per_row, sriov_cell_cols;
+  unsigned sriov_cell_count;
+  struct sriov_cell_meters {
+    WINDOW *gpu, *mem;
+  } *sriov_cell_meters;
   bool enc_was_visible;
   bool dec_was_visible;
   // Kind of memory shown by the memory graph (system RAM fallback or GPU
@@ -186,6 +195,10 @@ struct nvtop_interface {
   WINDOW *shortcut_window;
   unsigned num_plots;
   unsigned extra_info_rows;            // Rows the current layout reserves for the extra GPU info bar
+  // The SR-IOV functions shown in the device headers by the current layout,
+  // the most it could fit up to the chosen option, and the rows they take
+  enum nvtop_sriov_details sriov_details_shown;
+  unsigned sriov_rows;
   unsigned char extra_info_option_sig; // Options the current extra info layout was built for
   bool relayout_pending;               // Lay the windows out again on the next draw (set when setup closes)
   struct plot_window *plots;

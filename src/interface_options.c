@@ -154,6 +154,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->plot_style = nvtop_plot_style_braille;
   options->meter_style = nvtop_meter_style_graphical;
   options->meter_effective_load = true;
+  options->sriov_details = nvtop_sriov_details_full;
   options->meter_levels = (struct nvtop_meter_levels){.yellow = true, .red = true, .yellow_from = 75, .red_from = 90};
   if (config_location) {
     options->config_file_location = malloc(strlen(config_location) + 1);
@@ -327,6 +328,8 @@ static const char header_value_meter_yellow[] = "MeterYellow";
 static const char header_value_meter_yellow_from[] = "MeterYellowFrom";
 static const char header_value_meter_red[] = "MeterRed";
 static const char header_value_meter_red_from[] = "MeterRedFrom";
+static const char header_value_sriov_details[] = "SriovDetails";
+static const char *header_sriov_details_names[nvtop_sriov_details_count] = {"full", "compact", "off"};
 
 static const char chart_section[] = "ChartOption";
 static const char chart_value_reverse[] = "ReverseChart";
@@ -460,6 +463,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, header_value_meter_effective_load) == 0) {
       parse_boolean_value(value, &ini_data->options->meter_effective_load);
+    }
+    if (strcmp(name, header_value_sriov_details) == 0) {
+      for (unsigned i = 0; i < nvtop_sriov_details_count; ++i) {
+        if (strcmp(value, header_sriov_details_names[i]) == 0)
+          ini_data->options->sriov_details = (enum nvtop_sriov_details)i;
+      }
     }
     if (strcmp(name, header_value_meter_yellow) == 0 || strcmp(name, header_value_meter_red) == 0) {
       bool *enabled = strcmp(name, header_value_meter_yellow) == 0 ? &ini_data->options->meter_levels.yellow
@@ -677,6 +686,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %u\n", header_value_meter_yellow_from, options->meter_levels.yellow_from);
   fprintf(config_file, "%s = %s\n", header_value_meter_red, boolean_string(options->meter_levels.red));
   fprintf(config_file, "%s = %u\n", header_value_meter_red_from, options->meter_levels.red_from);
+  fprintf(config_file, "%s = %s\n", header_value_sriov_details, header_sriov_details_names[options->sriov_details]);
 
   // Chart Options
   fprintf(config_file, "\n[%s]\n", chart_section);

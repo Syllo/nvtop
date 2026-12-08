@@ -341,7 +341,8 @@ static void write_preview_header(FILE *stream, const struct device_window *devic
                 {"mem_util_no_enc_and_dec", device->mem_util_no_enc_and_dec},
                 {"encode", device->encode_util},
                 {"decode", device->decode_util},
-                {"encdec", device->encdec_util}};
+                {"encdec", device->encdec_util},
+                {"sriov", device->sriov_block}};
   // These bounds come from the allocated windows, not a second layout calculation.
   // The utilization variants intentionally overlap; only one variant is drawn.
   struct preview_rectangle bounds = preview_window_rectangle(device->name_win);
@@ -351,8 +352,9 @@ static void write_preview_header(FILE *stream, const struct device_window *devic
     extend_preview_rectangle(&bounds, device->extra_info[i]);
   fputs("{\"bounds\":", stream);
   write_preview_rectangle(stream, bounds);
-  fprintf(stream, ",\"encoder_visible\":%s,\"decoder_visible\":%s,\"fields\":{",
-          device->enc_was_visible ? "true" : "false", device->dec_was_visible ? "true" : "false");
+  fprintf(stream, ",\"encoder_visible\":%s,\"decoder_visible\":%s,\"sriov_cells_per_row\":%u,\"fields\":{",
+          device->enc_was_visible ? "true" : "false", device->dec_was_visible ? "true" : "false",
+          device->sriov_block ? device->sriov_cells_per_row : 0);
   bool separator = false;
   for (unsigned i = 0; i < ARRAY_SIZE(fields); ++i) {
     if (!fields[i].window)
@@ -426,23 +428,23 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
   // The settings describe the layout on screen. Setup edits not applied yet,
   // as long as it is open, are listed apart under "pending".
   const nvtop_interface_option *options = &interface->applied_options;
-  fprintf(stream,
-          "{\"version\":1,\"terminal\":{\"rows\":%d,\"cols\":%d},\"coordinates\":\"zero-based cells from top-left\","
-          "\"layout\":\"%s\",\"total_gpus\":%u,\"monitored_gpus\":%u,\"simulation_extra_rows\":%u,"
-          "\"extra_header_rows\":%u,\"dynamic_info\":%s,\"static_info\":%s,\"plot_style\":\"%s\","
-          "\"meter_style\":\"%s\",\"plot_left_to_right\":%s,\"processes_hidden\":%s,\"process_fields_mask\":%d,"
-          "\"headers_hidden\":%s,\"plots_hidden\":%s,\"legend_values\":%s,"
-          "\"devices\":[",
-          getmaxy(stdscr), getmaxx(stdscr), options->group_headers_with_plots ? "grouped" : "original",
-          interface->total_dev_count, interface->monitored_dev_count, simulation_extra_rows, interface->extra_info_rows,
-          options->has_gpu_info_bar ? "true" : "false", options->has_all_info_bar ? "true" : "false",
-          options->plot_style == nvtop_plot_style_braille ? "braille" : "legacy",
-          // Headers draw the meters with the current style, setup open or not
-          interface->options.meter_style == nvtop_meter_style_graphical ? "graphical" : "legacy",
-          options->plot_left_to_right ? "true" : "false", options->hide_processes_list ? "true" : "false",
-          options->process_fields_displayed, options->hide_device_headers ? "true" : "false",
-          options->hide_plots ? "true" : "false",
-          options->plot_legend_values ? "true" : "false");
+  fprintf(
+      stream,
+      "{\"version\":1,\"terminal\":{\"rows\":%d,\"cols\":%d},\"coordinates\":\"zero-based cells from top-left\","
+      "\"layout\":\"%s\",\"total_gpus\":%u,\"monitored_gpus\":%u,\"simulation_extra_rows\":%u,"
+      "\"extra_header_rows\":%u,\"sriov_header_rows\":%u,\"dynamic_info\":%s,\"static_info\":%s,\"plot_style\":\"%s\","
+      "\"meter_style\":\"%s\",\"plot_left_to_right\":%s,\"processes_hidden\":%s,\"process_fields_mask\":%d,"
+      "\"headers_hidden\":%s,\"plots_hidden\":%s,\"legend_values\":%s,"
+      "\"devices\":[",
+      getmaxy(stdscr), getmaxx(stdscr), options->group_headers_with_plots ? "grouped" : "original",
+      interface->total_dev_count, interface->monitored_dev_count, simulation_extra_rows, interface->extra_info_rows,
+      interface->sriov_rows, options->has_gpu_info_bar ? "true" : "false", options->has_all_info_bar ? "true" : "false",
+      options->plot_style == nvtop_plot_style_braille ? "braille" : "legacy",
+      // Headers draw the meters with the current style, setup open or not
+      interface->options.meter_style == nvtop_meter_style_graphical ? "graphical" : "legacy",
+      options->plot_left_to_right ? "true" : "false", options->hide_processes_list ? "true" : "false",
+      options->process_fields_displayed, options->hide_device_headers ? "true" : "false",
+      options->hide_plots ? "true" : "false", options->plot_legend_values ? "true" : "false");
   for (unsigned i = 0; i < interface->total_dev_count; ++i) {
     const nvtop_interface_gpu_opts *gpu = &options->gpu_specific_opts[i];
     bool monitored = i < interface->monitored_dev_count;

@@ -282,6 +282,112 @@ static bool device_row_like_header(void) {
   return true;
 }
 
+// The rows each header gives to the functions, for the device with the most
+static bool header_rows(void) {
+  setup_devices();
+  struct nvtop_interface interface = test_interface(true);
+  nvtop_interface_gpu_opts opts[2] = {{.linkedGpu = &pf}, {.linkedGpu = &regular}};
+  interface.options.gpu_specific_opts = opts;
+  interface.monitored_dev_count = 2;
+  // 2 full cells or 5 compact ones fit in 100 columns: 3 functions
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_full, 100) == 2);
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_compact, 100) == 1);
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_off, 100) == 0);
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_full, 40) == UINT_MAX);
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_compact, 40) == 2);
+  // Without VFs, no rows at all
+  interface.monitored_dev_count = 1;
+  opts[0].linkedGpu = &regular;
+  CHECK(sriov_block_rows(&interface, nvtop_sriov_details_full, 100) == 0);
+  return true;
+}
+
+// The functions give way before the charts shrink below a comfortable height
+static bool header_room(void) {
+  struct window_position devices_without[1] = {{0, 0, 90, 3}}, devices_with[1] = {{0, 0, 90, 5}};
+  struct window_position plots_without[MAX_CHARTS] = {{0, 3, 90, 20}}, plots_with[MAX_CHARTS] = {{0, 5, 90, 18}};
+  struct interface_layout without = {.device_positions = devices_without,
+                                     .plot_positions = plots_without,
+                                     .num_plots = 1,
+                                     .process_position = {0, 23, 90, 10}};
+  struct interface_layout with = {.device_positions = devices_with,
+                                  .plot_positions = plots_with,
+                                  .num_plots = 1,
+                                  .process_position = {0, 23, 90, 10}};
+  CHECK(sriov_layout_keeps_room(&without, &with, 1, 33));
+  // A chart may shrink down to 11 rows, not below the height it has without them
+  plots_with[0].sizeY = 11;
+  CHECK(sriov_layout_keeps_room(&without, &with, 1, 33));
+  plots_with[0].sizeY = 10;
+  CHECK(!sriov_layout_keeps_room(&without, &with, 1, 33));
+  plots_without[0].sizeY = 9;
+  plots_with[0].sizeY = 8;
+  CHECK(!sriov_layout_keeps_room(&without, &with, 1, 33));
+  plots_with[0].sizeY = 9;
+  CHECK(sriov_layout_keeps_room(&without, &with, 1, 33));
+  // No chart is lost, the process list keeps a few rows, the headers stay on screen
+  with.num_plots = 0;
+  CHECK(!sriov_layout_keeps_room(&without, &with, 1, 33));
+  with.num_plots = 1;
+  with.process_position.sizeY = 5;
+  CHECK(!sriov_layout_keeps_room(&without, &with, 1, 33));
+  with.process_position.sizeY = 6;
+  CHECK(sriov_layout_keeps_room(&without, &with, 1, 33));
+  CHECK(!sriov_layout_keeps_room(&without, &with, 1, 4));
+  return true;
+}
+
+// The memory of a cell keeps to 6 characters, also where it rounds up
+static bool sriov_memory_width(void) {
+  static const struct {
+    uint64_t bytes;
+    const char *text;
+  } cases[] = {{(uint64_t)(9.997 * (1 << 30)), "10.0Gi"},
+               {(uint64_t)(99.97 * (1 << 30)), "100Gi"},
+               {(uint64_t)(9.99 * (1 << 30)), "9.99Gi"},
+               {(uint64_t)(999.7 * (1 << 20)), "1000Mi"},
+               {999, "999 B"}};
+  for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char text[16];
+    format_sriov_memory(text, sizeof(text), cases[i].bytes);
+    if (strcmp(text, cases[i].text)) {
+      fprintf(stderr, "%s instead of %s\n", text, cases[i].text);
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool draw_header_cells(void) {
+  FILE *out = tmpfile(), *in = tmpfile();
+  SCREEN *screen = out && in ? newterm("xterm", out, in) : NULL;
+  if (!screen)
+    return true;
+  setup_devices();
+  struct nvtop_meter_glyphs glyphs = {0};
+  struct nvtop_meter_levels levels = {0};
+  struct device_window dev = {0};
+  CHECK(alloc_sriov_block(0, 0, 100, nvtop_sriov_details_compact, 1, 3, &dev));
+  CHECK(dev.sriov_cells_per_row == 5 && dev.sriov_cell_count == 3 && !dev.sriov_cell_meters);
+  draw_sriov_block(&dev, &pf, nvtop_sriov_details_compact, true, glyphs, levels);
+  CHECK(row_text(dev.sriov_block, 0, "[PF     --     --] [VF1   23% 1.00Gi] [VF2    --     --]"));
+  free_sriov_block(&dev);
+  // Full cells share the header width, their meters between the label and the video
+  CHECK(alloc_sriov_block(0, 0, 100, nvtop_sriov_details_full, 2, 3, &dev));
+  CHECK(dev.sriov_cells_per_row == 2 && dev.sriov_cell_cols == 49 && dev.sriov_cell_meters);
+  draw_sriov_block(&dev, &pf, nvtop_sriov_details_full, true, glyphs, levels);
+  CHECK(
+      row_text(dev.sriov_block, 0,
+               "[PF   GPU[         --] MEM[         --] VID   --] [VF1  GPU[|||     23%] MEM[|||  1.00Gi] VID   4%]"));
+  CHECK(row_text(dev.sriov_block, 1, "[VF2  GPU[         --] MEM[         --] VID   --]"));
+  free_sriov_block(&dev);
+  endwin();
+  delscreen(screen);
+  fclose(out);
+  fclose(in);
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -292,7 +398,11 @@ int main(int argc, char **argv) {
                {"tree_glyphs", tree_glyphs},
                {"selection_over_vfs", selection_over_vfs},
                {"draw_rows", draw_rows},
-               {"device_row_like_header", device_row_like_header}};
+               {"device_row_like_header", device_row_like_header},
+               {"header_rows", header_rows},
+               {"header_room", header_room},
+               {"sriov_memory_width", sriov_memory_width},
+               {"draw_header_cells", draw_header_cells}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

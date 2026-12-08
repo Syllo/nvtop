@@ -76,6 +76,9 @@ enum setup_header_options {
   setup_header_options_count
 };
 
+static const char *setup_header_sriov_details_description =
+    "SR-IOV virtual functions in the headers (less when too small)";
+
 static const char *setup_header_system_memory_all_description =
     "Show system RAM instead of device memory (shared-memory devices)";
 
@@ -181,6 +184,26 @@ static unsigned shared_memory_device_count(const struct nvtop_interface *interfa
   for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
     count += interface->options.gpu_specific_opts[i].linkedGpu->static_info.memory_shared_with_host;
   return count;
+}
+
+// The rows after the options always shown, each only when it applies: the
+// SR-IOV virtual functions when a monitored device has some, then the system
+// RAM when a monitored device shares its memory with the host.
+static bool setup_header_offers_sriov(const struct nvtop_interface *interface) {
+  for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
+    if (interface->options.gpu_specific_opts[i].linkedGpu->sriov_function_count)
+      return true;
+  return false;
+}
+
+static unsigned setup_header_sriov_option(void) { return setup_header_options_count; }
+
+static unsigned setup_header_system_memory_option(const struct nvtop_interface *interface) {
+  return setup_header_options_count + setup_header_offers_sriov(interface);
+}
+
+static unsigned setup_header_last_option(const struct nvtop_interface *interface) {
+  return setup_header_system_memory_option(interface) + (shared_memory_device_count(interface) > 0) - 1;
 }
 
 // Whether the Chart section of the gpu-th monitored device offers to show the
@@ -366,7 +389,7 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
        !setup_header_is_meter_level(interface->setup_win.options_selected[0])))
     interface->setup_win.indentation_level = 1;
   bool has_shared_memory = shared_memory_device_count(interface) > 0;
-  unsigned last_option = has_shared_memory ? setup_header_options_count : setup_header_options_count - 1;
+  unsigned last_option = setup_header_last_option(interface);
   if (interface->setup_win.options_selected[0] > last_option)
     interface->setup_win.options_selected[0] = last_option;
 
@@ -473,15 +496,25 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     }
   }
 
+  // SR-IOV virtual functions in the headers, when a monitored device has some
+  if (setup_header_offers_sriov(interface)) {
+    static const char *sriov_details_names[nvtop_sriov_details_count] = {"full", "compact", "off"};
+    unsigned option = setup_header_sriov_option();
+    mvwprintw(options_win, option + 1, 0, "[%-7s] %s", sriov_details_names[interface->options.sriov_details],
+              setup_header_sriov_details_description);
+    if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+      mvwchgat(options_win, option + 1, 0, 9, A_STANDOUT, cyan_color, NULL);
+  }
+
   // System RAM instead of the device memory, for every device sharing it. The
   // row is only meaningful, and only shown, when a monitored device shares
   // its memory with the host.
   if (has_shared_memory) {
-    mvwprintw(options_win, setup_header_options_count + 1, 0, "[%c] %s",
-              option_state_char(shared_memory_all_state(interface)), setup_header_system_memory_all_description);
-    if (interface->setup_win.indentation_level == 1 &&
-        interface->setup_win.options_selected[0] == setup_header_options_count)
-      mvwchgat(options_win, setup_header_options_count + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    unsigned option = setup_header_system_memory_option(interface);
+    mvwprintw(options_win, option + 1, 0, "[%c] %s", option_state_char(shared_memory_all_state(interface)),
+              setup_header_system_memory_all_description);
+    if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+      mvwchgat(options_win, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
   wnoutrefresh(options_win);
 }
@@ -1124,8 +1157,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           wnoutrefresh(interface->setup_win.single);
         }
       } else if (setup_header_level_field_selected(interface)) {
-        unsigned last_option =
-            shared_memory_device_count(interface) > 0 ? setup_header_options_count : setup_header_options_count - 1;
+        unsigned last_option = setup_header_last_option(interface);
         if (interface->setup_win.options_selected[0] < last_option)
           setup_header_select_from_level_field(interface, interface->setup_win.options_selected[0] + 1);
       } else {
@@ -1239,6 +1271,10 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_all_info_bar) {
             interface->options.has_all_info_bar = !interface->options.has_all_info_bar;
           }
+          if (setup_header_offers_sriov(interface) &&
+              interface->setup_win.options_selected[0] == setup_header_sriov_option())
+            interface->options.sriov_details =
+                (enum nvtop_sriov_details)((interface->options.sriov_details + 1) % nvtop_sriov_details_count);
           if (interface->setup_win.options_selected[0] == setup_header_meter_style) {
             interface->options.meter_style = interface->options.meter_style == nvtop_meter_style_graphical
                                                  ? nvtop_meter_style_legacy
@@ -1247,7 +1283,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_meter_effective_load)
             interface->options.meter_effective_load = !interface->options.meter_effective_load;
           if (shared_memory_device_count(interface) > 0 &&
-              interface->setup_win.options_selected[0] == setup_header_options_count) {
+              interface->setup_win.options_selected[0] == setup_header_system_memory_option(interface)) {
             // Set it for every monitored device sharing its memory with the
             // host, unless all of them already have it.
             bool enable = shared_memory_all_state(interface) != option_on;

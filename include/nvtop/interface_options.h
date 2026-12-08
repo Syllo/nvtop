@@ -46,6 +46,16 @@ enum nvtop_process_tree {
   nvtop_process_tree_count,
 };
 
+// How much of its SR-IOV virtual functions a device header shows, from the
+// most to the least. The interface falls back to less when the terminal is too
+// small for the chosen one.
+enum nvtop_sriov_details {
+  nvtop_sriov_details_full = 0, // A cell with utilization and memory bars per function
+  nvtop_sriov_details_compact,  // A short cell with the utilization and memory values per function
+  nvtop_sriov_details_off,      // Only the header of the physical function
+  nvtop_sriov_details_count,
+};
+
 typedef struct nvtop_interface_option_struct {
   bool
       plot_left_to_right; // true to reverse the plot refresh direction defines inactivity (0 use rate) before hiding it
@@ -91,6 +101,7 @@ typedef struct nvtop_interface_option_struct {
   enum nvtop_meter_style meter_style;                   // How the utilization meters are rendered
   struct nvtop_meter_levels meter_levels;               // Where the graphical meters turn yellow, then red
   bool meter_effective_load;                            // Overlay the effective load on the utilization meter
+  enum nvtop_sriov_details sriov_details;               // SR-IOV virtual functions in the device headers
 } nvtop_interface_option;
 
 inline bool plot_isset_draw_info(enum plot_information check_info, plot_info_to_draw to_draw) {
