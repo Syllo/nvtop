@@ -83,8 +83,16 @@
 
 // The names of the GPU thermal zone and of the GPU power rail. The second of
 // each is the one NVIDIA documents for Orin (L4T R36, AGX Orin), and was not
-// tried on that hardware. A rail shared with the CPU, as on Xavier NX and Orin
-// NX, is not the power of the GPU.
+// tried on that hardware.
+//
+// The power rails are in order of preference. GPU is the rail of the GPU
+// alone (AGX Xavier). AGX Orin has no such rail: its GPU and the rest of the
+// SoC share one regulator, VDD_GPU_SOC (tegra234-p3701.dtsi), and their power
+// cannot be told apart. It is shown, as the power of the GPU and of the SoC,
+// only where there is no rail of the GPU alone, as a value is better than
+// none. A rail shared with the CPU cores, as VDD_CPU_GPU_CV on Xavier NX,
+// Orin NX and Orin Nano (tegra234-p3767.dtsi), is not used: it would show
+// the load of the CPU as the power of the GPU.
 static const char *const tegra_thermal_zones[] = {"GPU-therm", "gpu-thermal", NULL};
 static const char *const tegra_power_rails[] = {"GPU", "VDD_GPU_SOC", NULL};
 static const char *const tegra_fan_pwm_hwmons[] = {"pwmfan", NULL};
@@ -341,37 +349,40 @@ static bool tegra_find_devfreq(const struct gpu_info_tegra *gpu_info, char *devf
   return devfreq_path[0] != '\0';
 }
 
-// Whether the channel of a hwmon device is the rail of the GPU on an INA3221.
-static bool tegra_is_power_rail(const char *hwmon_path, unsigned channel) {
+// Whether the channel of a hwmon device is one of the rails asked for on an INA3221.
+static bool tegra_is_power_rail(const char *hwmon_path, unsigned channel, const char *const *rails) {
   static const char *const power_hwmons[] = {TEGRA_POWER_HWMON, NULL};
   char file[32];
   snprintf(file, sizeof(file), "in%u_label", channel);
-  return channel && tegra_file_is(hwmon_path, "name", power_hwmons) &&
-         tegra_file_is(hwmon_path, file, tegra_power_rails);
+  return channel && tegra_file_is(hwmon_path, "name", power_hwmons) && tegra_file_is(hwmon_path, file, rails);
 }
 
-// The rail of the GPU on the INA3221 power monitor, found by its label, which
-// comes from the device tree. The driver of Linux for Tegra only lets root
-// read the monitor: for another user no rail is found and no power is shown.
+// The rail of the GPU on the INA3221 power monitors, found by its label, which
+// comes from the device tree: the first of tegra_power_rails that a monitor
+// has. The driver of Linux for Tegra only lets root read the monitors: for
+// another user no rail is found and no power is shown.
 static void tegra_find_power_rail(struct gpu_info_tegra *gpu_info) {
   gpu_info->power_path[0] = '\0';
   gpu_info->power_channel = 0;
-  DIR *dir = opendir(tegra_hwmon_class_dir);
-  if (!dir)
-    return;
-  struct dirent *entry;
-  while (!gpu_info->power_channel && (entry = readdir(dir))) {
-    char path[TEGRA_PATH_MAX];
-    if (strncmp(entry->d_name, "hwmon", strlen("hwmon")) ||
-        !tegra_path(path, sizeof(path), "%s/%s", tegra_hwmon_class_dir, entry->d_name))
-      continue;
-    for (unsigned channel = 1; channel <= TEGRA_POWER_CHANNELS && !gpu_info->power_channel; ++channel) {
-      if (tegra_is_power_rail(path, channel) &&
-          tegra_path(gpu_info->power_path, sizeof(gpu_info->power_path), "%s", path))
-        gpu_info->power_channel = channel;
+  for (const char *const *rail = tegra_power_rails; *rail && !gpu_info->power_channel; ++rail) {
+    const char *const rails[] = {*rail, NULL};
+    DIR *dir = opendir(tegra_hwmon_class_dir);
+    if (!dir)
+      return;
+    struct dirent *entry;
+    while (!gpu_info->power_channel && (entry = readdir(dir))) {
+      char path[TEGRA_PATH_MAX];
+      if (strncmp(entry->d_name, "hwmon", strlen("hwmon")) ||
+          !tegra_path(path, sizeof(path), "%s/%s", tegra_hwmon_class_dir, entry->d_name))
+        continue;
+      for (unsigned channel = 1; channel <= TEGRA_POWER_CHANNELS && !gpu_info->power_channel; ++channel) {
+        if (tegra_is_power_rail(path, channel, rails) &&
+            tegra_path(gpu_info->power_path, sizeof(gpu_info->power_path), "%s", path))
+          gpu_info->power_channel = channel;
+      }
     }
+    closedir(dir);
   }
-  closedir(dir);
 }
 
 // The name of the temperature file of a trip point from the name of its type
@@ -431,7 +442,7 @@ static void tegra_check_sensors(struct gpu_info_tegra *gpu_info) {
   if (!tegra_file_is(gpu_info->fan_rpm_path, "name", tegra_fan_tach_hwmons))
     tegra_find_class_entry(tegra_hwmon_class_dir, "hwmon", "name", tegra_fan_tach_hwmons, gpu_info->fan_rpm_path,
                            sizeof(gpu_info->fan_rpm_path));
-  if (!tegra_is_power_rail(gpu_info->power_path, gpu_info->power_channel))
+  if (!tegra_is_power_rail(gpu_info->power_path, gpu_info->power_channel, tegra_power_rails))
     tegra_find_power_rail(gpu_info);
 }
 

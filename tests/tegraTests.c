@@ -1076,6 +1076,38 @@ static bool sensors_renumbered_test(const char *root) {
   return true;
 }
 
+/* A rail of the GPU alone is preferred to the one the GPU shares with the rest of the SoC, as on AGX Orin, which is
+ * only used without it. Monitors are read in the order of their directory: there is one with the shared rail before
+ * the one of the GPU, and one after. */
+static bool power_rail_test(const char *root) {
+  static const char *const shared[] = {"hwmon/hwmon0", "hwmon/hwmon9"};
+  char file[64];
+  for (unsigned i = 0; i < sizeof(shared) / sizeof(*shared); ++i) {
+    static const char *const files[][2] = {
+        {"name", "ina3221\n"}, {"in1_label", "VDD_GPU_SOC\n"}, {"in1_input", "19000\n"}, {"curr1_input", "100\n"}};
+    for (unsigned j = 0; j < sizeof(files) / sizeof(*files); ++j) {
+      snprintf(file, sizeof(file), "%s/%s", shared[i], files[j][0]);
+      CHECK(write_file(root, file, files[j][1]));
+    }
+  }
+  struct gpu_info *info = discover();
+  CHECK(info);
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  CHECK(DYNAMIC_IS(info, power_draw, 23960));
+  /* Without the rail of the GPU alone, as on AGX Orin: the one of the GPU and the SoC, 19000 mV x 100 mA. */
+  CHECK(write_file(root, POWER "in2_label", "CV\n"));
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  CHECK(DYNAMIC_IS(info, power_draw, 1900));
+  /* A rail shared with the CPU, as on Orin NX, is not the power of the GPU. */
+  for (unsigned i = 0; i < sizeof(shared) / sizeof(*shared); ++i) {
+    snprintf(file, sizeof(file), "%s/in1_label", shared[i]);
+    CHECK(write_file(root, file, "VDD_CPU_GPU_CV\n"));
+  }
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  CHECK(DYNAMIC_UNSET(info, power_draw));
+  return true;
+}
+
 /* Any chip of nvgpu is shown by its chip name; several GPUs make one device; a system without a GPU bound to the
  * driver, or without the driver, has none. */
 static bool device_other_test(const char *root) {
@@ -1132,6 +1164,7 @@ static bool device_unreadable(void) { return on_xavier(device_unreadable_test); 
 static bool trip_points(void) { return on_xavier(trip_points_test); }
 static bool sensors_renumbered(void) { return on_xavier(sensors_renumbered_test); }
 static bool device_other(void) { return on_xavier(device_other_test); }
+static bool power_rail(void) { return on_xavier(power_rail_test); }
 
 int main(int argc, char **argv) {
   const struct {
@@ -1154,6 +1187,7 @@ int main(int argc, char **argv) {
       {"trip_points", trip_points},
       {"sensors_renumbered", sensors_renumbered},
       {"device_other", device_other},
+      {"power_rail", power_rail},
   };
   /* The processes of the client lists of the tests */
   tegra_proc_dir = TEGRA_FIXTURE_DIR "/proc";

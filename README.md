@@ -457,8 +457,12 @@ are expected to work but have not been tested.
 
 Utilization is reported for the whole GPU: Tegra does not report per-process
 utilization, nor whether a process uses the GPU for graphics or compute. The
-fan is the module's fan, which cools the whole SoC, and power is only shown on
-modules where the GPU has its own power rail.
+fan is the module's fan, which cools the whole SoC.
+
+Power is the GPU's own where the module measures it separately, as on AGX
+Xavier. On AGX Orin, where the GPU shares its power rail with the rest of the
+SoC, it is the power of both. Modules where the GPU shares a rail with the CPU,
+such as Orin NX and Orin Nano, show no power.
 
 The GPU shares the system RAM. As root, NVTOP lists the processes holding GPU
 memory and `MEM` shows their total; this memory also includes the buffers of
