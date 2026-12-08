@@ -755,7 +755,7 @@ void gpuinfo_tegra_shutdown(void) {
 }
 
 // The backend has no error to tell: what cannot be read is not shown.
-const char *gpuinfo_tegra_last_error_string(void) { return "Err"; }
+const char *gpuinfo_tegra_last_error_string(void) { return "Tegra error"; }
 
 bool gpuinfo_tegra_get_device_handles(struct list_head *devices, unsigned *count) {
   *count = 0;
