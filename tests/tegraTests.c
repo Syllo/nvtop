@@ -891,8 +891,15 @@ static bool sampler_blocked_test(const char *root) {
   gpuinfo_tegra_refresh_dynamic_info(info);
   CHECK(tegra_gpu->sampler->started);
   /* The encoders are read before the decoders: once they were, the thread is in the pipe. */
-  for (unsigned i = 0; i < 5000 && !tegra_gpu->sampler->engines[TEGRA_ENCODER].sweeps; ++i)
+  struct tegra_sampler *sampler = tegra_gpu->sampler;
+  for (unsigned i = 0; i < 5000; ++i) {
+    pthread_mutex_lock(&sampler->lock);
+    bool swept = sampler->engines[TEGRA_ENCODER].sweeps > 0;
+    pthread_mutex_unlock(&sampler->lock);
+    if (swept)
+      break;
     wait_ms(1);
+  }
   wait_ms(20);
   uint64_t before = tegra_monotonic_ns();
   for (unsigned i = 0; i < 3; ++i)

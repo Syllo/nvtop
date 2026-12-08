@@ -601,24 +601,31 @@ static void tegra_sampler_stop(struct gpu_info_tegra *gpu_info) {
   struct tegra_sampler *sampler = gpu_info->sampler;
   if (!sampler)
     return;
+  // An abandoned thread frees its sampler as soon as its read returns, which
+  // can be right after the lock is released. Everything needed from the
+  // sampler is taken before: the replacement, built from the paths of the
+  // engines, which the thread never writes, and the thread handle.
+  struct tegra_sampler *replacement = tegra_sampler_new(sampler->engines);
   if (sampler->started) {
     uint64_t deadline_ns = tegra_monotonic_ns() + TEGRA_SAMPLER_STOP_NS;
     struct timespec deadline = {.tv_sec = deadline_ns / 1000000000, .tv_nsec = deadline_ns % 1000000000};
+    pthread_t thread = sampler->thread;
     pthread_mutex_lock(&sampler->lock);
     sampler->stop = true;
     pthread_cond_broadcast(&sampler->cond);
     while (!sampler->stopped && pthread_cond_timedwait(&sampler->cond, &sampler->lock, &deadline) == 0)
       ;
-    sampler->abandoned = !sampler->stopped;
+    bool abandoned = !sampler->stopped;
+    sampler->abandoned = abandoned;
     pthread_mutex_unlock(&sampler->lock);
-    if (sampler->abandoned) {
-      pthread_detach(sampler->thread);
-      gpu_info->sampler = tegra_sampler_new(sampler->engines);
+    gpu_info->sampler = replacement;
+    if (abandoned) {
+      pthread_detach(thread);
       return;
     }
-    pthread_join(sampler->thread, NULL);
+    pthread_join(thread, NULL);
   }
-  gpu_info->sampler = tegra_sampler_new(sampler->engines);
+  gpu_info->sampler = replacement;
   tegra_sampler_free(sampler);
 }
 
