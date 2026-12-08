@@ -140,8 +140,10 @@ struct gpu_info_tegra {
   char power_path[TEGRA_PATH_MAX];   // /sys/class/hwmon/hwmonN of the power monitor, empty when absent
   unsigned power_channel;            // Channel of the GPU rail on the power monitor, from 1
   char chip[32];                     // GPU chip name of nvgpu, e.g. gv11b
-  struct tegra_sampler *sampler;     // NULL when it could not be allocated
-  bool sampler_failed;               // The thread could not be started
+  // The video engines found, which each sampler copies
+  struct tegra_engines engines[TEGRA_ENGINE_KINDS];
+  struct tegra_sampler *sampler; // NULL when it could not be allocated
+  bool sampler_failed;           // The thread could not be started
   // The previous read of the cycle counters of the GPU
   bool counters_valid;
   unsigned long long busy_cycles, total_cycles;
@@ -578,6 +580,9 @@ static void *tegra_sampler_main(void *arg) {
 // Starts the sampler thread, with every signal blocked: the handlers of nvtop
 // are for its main thread, which a signal has to interrupt.
 static void tegra_sampler_start(struct gpu_info_tegra *gpu_info) {
+  // A sampler that could not be allocated before is tried again.
+  if (!gpu_info->sampler)
+    gpu_info->sampler = tegra_sampler_new(gpu_info->engines);
   struct tegra_sampler *sampler = gpu_info->sampler;
   if (!sampler || sampler->started || gpu_info->sampler_failed || tegra_sampler_interval_ns <= 0 ||
       !(sampler->engines[TEGRA_ENCODER].count + sampler->engines[TEGRA_DECODER].count))
@@ -596,16 +601,16 @@ static void tegra_sampler_start(struct gpu_info_tegra *gpu_info) {
 // Stops the sampler thread and forgets what it read. A thread that is inside
 // a read cannot be interrupted: it is waited for half a second, then left
 // alone with its sampler, which it frees when the read returns, and the device
-// gets a new one.
+// gets a new one, made from the engines the device keeps. Without memory for
+// it, the next refresh tries again.
 static void tegra_sampler_stop(struct gpu_info_tegra *gpu_info) {
   struct tegra_sampler *sampler = gpu_info->sampler;
   if (!sampler)
     return;
   // An abandoned thread frees its sampler as soon as its read returns, which
-  // can be right after the lock is released. Everything needed from the
-  // sampler is taken before: the replacement, built from the paths of the
-  // engines, which the thread never writes, and the thread handle.
-  struct tegra_sampler *replacement = tegra_sampler_new(sampler->engines);
+  // can be right after the lock is released: its thread handle is taken
+  // before.
+  struct tegra_sampler *replacement = tegra_sampler_new(gpu_info->engines);
   if (sampler->started) {
     uint64_t deadline_ns = tegra_monotonic_ns() + TEGRA_SAMPLER_STOP_NS;
     struct timespec deadline = {.tv_sec = deadline_ns / 1000000000, .tv_nsec = deadline_ns % 1000000000};
@@ -784,9 +789,8 @@ bool gpuinfo_tegra_get_device_handles(struct list_head *devices, unsigned *count
     const char *comma = strchr(compatible, ',');
     snprintf(gpu_info->chip, sizeof(gpu_info->chip), "%s", comma ? comma + 1 : compatible);
   }
-  struct tegra_engines engines[TEGRA_ENGINE_KINDS] = {0};
-  tegra_find_video_engines(engines);
-  gpu_info->sampler = tegra_sampler_new(engines);
+  tegra_find_video_engines(gpu_info->engines);
+  gpu_info->sampler = tegra_sampler_new(gpu_info->engines);
   list_add_tail(&gpu_info->base.list, devices);
   tegra_gpu = gpu_info;
 

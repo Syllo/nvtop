@@ -818,6 +818,17 @@ static bool video_engines_test(const char *root) {
   sweep_and_refresh(info);
   CHECK(DYNAMIC_IS(info, encoder_rate, 10) && DYNAMIC_UNSET(info, encoder_busiest_engine_rate));
   CHECK(DYNAMIC_UNSET(info, decoder_rate) && DYNAMIC_UNSET(info, decoder_busiest_engine_rate));
+
+  /* A device left without a sampler, as when there was no memory for a new one, refreshes without it and gets one
+   * again, with the engines it found. */
+  tegra_sampler_free(tegra_gpu->sampler);
+  tegra_gpu->sampler = NULL;
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  CHECK(DYNAMIC_UNSET(info, encoder_rate));
+  CHECK(tegra_gpu->sampler && tegra_gpu->sampler->engines[TEGRA_ENCODER].count == 1 &&
+        tegra_gpu->sampler->engines[TEGRA_DECODER].count == 0);
+  sweep_and_refresh(info);
+  CHECK(DYNAMIC_IS(info, encoder_rate, 10));
   return true;
 }
 
