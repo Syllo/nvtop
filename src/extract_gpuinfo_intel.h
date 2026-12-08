@@ -64,11 +64,20 @@ struct gpu_info_intel {
 
   struct nvtop_device *card_device;
   int card_fd;
-  // SR-IOV: whether the device is a VF or a PF that supports VFs, and the VFs
-  // enabled on the PF (of a VF, or the device itself) when nvtop started.
-  // nvtop does not follow a change of the VFs and exits instead.
+  // SR-IOV PF: whether the device supports VFs, and the VFs enabled when nvtop
+  // started. nvtop does not follow a change of the VFs and exits instead. A PF
+  // with VFs enabled lists them in base.sriov_functions.
   bool sriov_capable;
   unsigned sriov_numvfs;
+  // A PF with VFs enabled: the device of VF N at index N - 1 when xe drives it
+  // on the host, NULL otherwise (e.g. a VF passed to a VM through vfio-pci)
+  struct gpu_info_intel **sriov_host_vfs;
+  // A VF: its 1-based index and the PCI address of its PF. A VF that xe drives
+  // on the host is not a device of its own when its PF is one: sriov_pf then
+  // points to that PF, which refreshes the VF and lists its processes.
+  unsigned sriov_vf_index;
+  char sriov_pf_pdev[PDEV_LEN];
+  struct gpu_info_intel *sriov_pf;
 
   struct nvtop_device *driver_device;
   struct nvtop_device *hwmon_device;
@@ -110,22 +119,23 @@ struct gpu_info_intel {
   int perf_event_fd;
 
   // Per-function engine counters from the PF's xe PMU (SR-IOV). VF clients do
-  // not export drm-cycles in fdinfo, so GPU utilisation is read from the PF.
+  // not export drm-cycles in fdinfo, so the activity of every function, and of
+  // the whole GPU, is read from the PF.
   struct {
     enum { XE_FN_PMU_UNINIT, XE_FN_PMU_READY, XE_FN_PMU_UNAVAILABLE } state;
+    unsigned num_functions; // The PF (function 0) and its VFs
     unsigned num_engines;
     // Engines of each class on the device (only the render, compute and video
     // decode classes are counted, the ones nvtop shows)
     unsigned class_capacity[XE_FN_NUM_ENGINE_CLASSES];
-    // Engines of each class whose counters opened for every function: the load
+    // Per function, the engines of each class whose counter opened: the load
     // of a class is complete when this equals its capacity
-    unsigned class_complete[XE_FN_NUM_ENGINE_CLASSES];
+    unsigned (*class_complete)[XE_FN_NUM_ENGINE_CLASSES];
     struct {
       unsigned engine_class;
-      unsigned num_fd;
-      int *fd;              // active ticks of this device's function (or of every function for the PF)
-      uint64_t prev_active; // sum of the counters at the last refresh
-      uint32_t ref_clock;   // GT timestamp frequency, Hz
+      int *fd;               // Active ticks of each function, -1 when its counter could not be opened
+      uint64_t *prev_active; // Value of each counter at the last refresh
+      uint32_t ref_clock;    // GT timestamp frequency, Hz
     } engine[XE_FN_MAX_ENGINES];
     nvtop_time prev_time;
     double prev_interval; // seconds between the last two samples, 0 if unknown
@@ -136,16 +146,24 @@ struct gpu_info_intel {
 extern void gpuinfo_intel_i915_refresh_dynamic_info(struct gpu_info *_gpu_info);
 extern void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info);
 
-// Fills the SR-IOV identity (PF/VF, VF index, parent PF) of an xe device.
+// Fills the SR-IOV identity of an xe device: the VF index and PF address of a
+// VF, or the functions of a PF with VFs enabled.
 extern void gpuinfo_intel_xe_detect_sriov(struct gpu_info_intel *gpu_info);
 
-// Closes the per-function PMU counters of an SR-IOV device. They are opened
-// again, starting a new capture, on the next refresh.
+// Frees what gpuinfo_intel_xe_detect_sriov() allocated
+extern void gpuinfo_intel_xe_free_sriov(struct gpu_info_intel *gpu_info);
+
+// Closes the per-function PMU counters of a PF. They are opened again,
+// starting a new capture, on the next refresh.
 extern void gpuinfo_intel_xe_close_fn_pmu(struct gpu_info_intel *gpu_info);
 
-// Refreshes the utilization of an SR-IOV device from the PF's PMU, and exits if
-// its VFs changed. Called for every xe device, whatever its memory.
+// Refreshes the utilization of a PF and of each of its functions from its PMU,
+// and the memory of the VFs xe drives on the host, and exits if its VFs
+// changed. Called for every xe device, whatever its memory.
 extern void gpuinfo_intel_xe_refresh_sriov(struct gpu_info_intel *gpu_info);
+
+// Leaves the load of each function of a PF unknown, e.g. while it is not read
+extern void gpuinfo_intel_xe_invalidate_sriov_load(struct gpu_info_intel *gpu_info);
 
 // perf helpers shared by the i915 and xe code. The PMU of a device is named
 // after its PCI address (e.g. xe_0000_03_00.0). The event is opened disabled.

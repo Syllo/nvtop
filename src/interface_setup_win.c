@@ -921,17 +921,11 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
              gpu->static_info.device_name);
     wmove(interface->setup_win.single, devId + 1, 0);
     waddnstr(interface->setup_win.single, row, row_width);
-    // The SR-IOV details with the PCI addresses, which tell identical cards apart.
-    // The negative number of a PF that is not monitored matches the device
-    // headers and the PF column of the process list.
+    // The SR-IOV details with the PCI address, which tells identical cards apart
     int used = (int)strlen(row);
-    if ((gpu->sriov_vf || gpu->sriov_pf) && used < row_width) {
+    if (gpu->sriov_function_count && used < row_width) {
       char sriov[64];
-      int len = gpu->sriov_vf ? snprintf(sriov, sizeof(sriov), " VF%u of %s", gpu->sriov_vf_index, gpu->sriov_pf_pdev)
-                              : snprintf(sriov, sizeof(sriov), " PF %s", gpu->pdev);
-      int root = interface_sriov_root(interface, devId);
-      if (root < 0 && root != SRIOV_ROOT_NONE && len < (int)sizeof(sriov))
-        snprintf(sriov + len, sizeof(sriov) - len, " (%d)", root);
+      snprintf(sriov, sizeof(sriov), " PF+%uVF %s", gpu->sriov_function_count - 1, gpu->pdev);
       wcolor_set(interface->setup_win.single, magenta_color, NULL);
       waddnstr(interface->setup_win.single, sriov, row_width - used);
       wstandend(interface->setup_win.single);

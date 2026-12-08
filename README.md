@@ -325,11 +325,14 @@ With `xe`, discrete Arc A and B series GPUs show their memory temperature since
 Linux 6.15. On Arc B series, since Linux 7.0, the GPU and memory temperatures
 turn yellow and red as they near their limits.
 
-With `xe`, SR-IOV physical and virtual functions are listed as separate devices.
-Their utilization requires `CAP_PERFMON` and a recent kernel. Configure virtual
-functions before starting NVTOP; changing their number while monitoring causes
-NVTOP to exit. Monitoring keeps these devices from entering their deepest idle
-power state; deselect them in setup to allow that state.
+With `xe`, the SR-IOV virtual functions of a GPU are shown under its physical
+function, including those passed to a virtual machine. Their utilization
+requires `CAP_PERFMON` and Linux 6.16 or newer. Their memory and processes are
+only shown for virtual functions that the `xe` driver runs on the host.
+Configure virtual functions before starting NVTOP; changing their number while
+monitoring causes NVTOP to exit. Monitoring a GPU with virtual functions keeps
+it from entering its deepest idle power state; deselect it in setup to allow
+that state.
 
 ### Intel NPU
 

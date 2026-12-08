@@ -171,6 +171,12 @@ void gpuinfo_intel_shutdown(void) {
       close(current->perf_event_fd);
     }
     gpuinfo_intel_xe_close_fn_pmu(current);
+    gpuinfo_intel_xe_free_sriov(current);
+    // A VF folded into its PF is in no device list, which frees the processes
+    if (current->sriov_pf) {
+      free(current->base.processes);
+      current->base.processes = NULL;
+    }
     free(current->retained_processes);
     nvtop_device_unref(current->card_device);
     nvtop_device_unref(current->driver_device);
@@ -247,6 +253,30 @@ void gpuinfo_intel_add_process_shared_memory(struct gpu_process *process_info, u
   SET_GPUINFO_PROCESS(process_info, gpu_memory_shared, bytes);
 }
 
+// A VF that xe drives on the host is listed under its PF rather than as a
+// device of its own: it leaves the device list, and its PF refreshes it and
+// lists its processes. The callback of its fdinfo stays its own, as the
+// fdinfo sweep merges the clients of a process on a device into one entry.
+static void link_sriov_vfs(unsigned *count) {
+  for (unsigned i = 0; i < intel_gpu_count; ++i) {
+    struct gpu_info_intel *vf = &gpu_infos[i];
+    if (!vf->sriov_vf_index)
+      continue;
+    for (unsigned k = 0; k < intel_gpu_count; ++k) {
+      struct gpu_info_intel *pf = &gpu_infos[k];
+      if (pf->driver != DRIVER_XE || vf->sriov_vf_index >= pf->base.sriov_function_count ||
+          strcmp(pf->base.pdev, vf->sriov_pf_pdev))
+        continue;
+      list_del(&vf->base.list);
+      INIT_LIST_HEAD(&vf->base.list);
+      (*count)--;
+      vf->sriov_pf = pf;
+      pf->sriov_host_vfs[vf->sriov_vf_index - 1] = vf;
+      break;
+    }
+  }
+}
+
 bool gpuinfo_intel_get_device_handles(struct list_head *devices_list, unsigned *count) {
   *count = 0;
   nvtop_device_enumerator *enumerator;
@@ -281,6 +311,7 @@ bool gpuinfo_intel_get_device_handles(struct list_head *devices_list, unsigned *
   }
 
   nvtop_enumerator_unref(enumerator);
+  link_sriov_vfs(count);
   return true;
 }
 
@@ -417,6 +448,13 @@ void gpuinfo_intel_populate_static_info(struct gpu_info *_gpu_info) {
       }
     }
   }
+
+  // The VFs listed under this PF are no devices: the core does not fill them in.
+  // Their fdinfo parsing needs to know where their memory lives.
+  for (unsigned fn = 1; fn < gpu_info->base.sriov_function_count; ++fn) {
+    if (gpu_info->sriov_host_vfs[fn - 1])
+      gpuinfo_intel_populate_static_info(&gpu_info->sriov_host_vfs[fn - 1]->base);
+  }
 }
 
 // Reads the first line of a sysfs attribute, without its newline
@@ -552,6 +590,7 @@ static void refresh_sleeping_dynamic_info(struct gpu_info_intel *gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, 0);
   }
   gpu_info->base.gpu_util_rate_measured = gpu_info->base.runtime_state == gpu_runtime_state_suspended;
+  gpuinfo_intel_xe_invalidate_sriov_load(gpu_info);
   if (gpu_info->base.static_info.memory_shared_with_host)
     refresh_shared_memory(gpu_info);
   refresh_pcie_link(gpu_info);
@@ -797,6 +836,11 @@ void gpuinfo_intel_set_monitored(struct gpu_info *_gpu_info, bool monitored) {
   // go to sleep. They are opened again on its next refresh.
   if (!monitored && gpu_info->driver == DRIVER_XE)
     gpuinfo_intel_xe_close_fn_pmu(gpu_info);
+  // The processes of the VFs listed under the PF are scanned with it
+  for (unsigned fn = 1; fn < gpu_info->base.sriov_function_count; ++fn) {
+    if (gpu_info->sriov_host_vfs[fn - 1])
+      processinfo_enable_disable_callback_for(&gpu_info->sriov_host_vfs[fn - 1]->base, monitored);
+  }
 }
 
 // The GPU fields of a process that the fdinfo sweep fills in
@@ -855,6 +899,35 @@ static void restore_retained_processes(struct gpu_info_intel *gpu_info) {
   }
 }
 
+// Lists the processes of the VFs xe drives on the host with those of their PF,
+// tagged with their function. The fdinfo sweep filled them in on the VFs.
+static void append_sriov_vf_processes(struct gpu_info_intel *gpu_info) {
+  struct gpu_info *pf = &gpu_info->base;
+  for (unsigned fn = 1; fn < pf->sriov_function_count; ++fn) {
+    struct gpu_info_intel *vf = gpu_info->sriov_host_vfs[fn - 1];
+    if (!vf)
+      continue;
+    gpuinfo_intel_get_running_processes(&vf->base);
+    pf->processes_query_succeeded = pf->processes_query_succeeded && vf->base.processes_query_succeeded;
+    if (pf->processes_count + vf->base.processes_count > pf->processes_array_size) {
+      unsigned size = pf->processes_count + vf->base.processes_count;
+      struct gpu_process *processes = reallocarray(pf->processes, size, sizeof(*processes));
+      if (!processes) {
+        perror("Could not re-allocate memory: ");
+        exit(EXIT_FAILURE);
+      }
+      pf->processes = processes;
+      pf->processes_array_size = size;
+    }
+    for (unsigned i = 0; i < vf->base.processes_count; ++i) {
+      pf->processes[pf->processes_count] = vf->base.processes[i];
+      pf->processes[pf->processes_count++].sriov_function = fn;
+    }
+    // The sweep only resets the processes of the devices
+    vf->base.processes_count = 0;
+  }
+}
+
 void gpuinfo_intel_get_running_processes(struct gpu_info *_gpu_info) {
   // For Intel, we register a fdinfo callback that will fill the gpu_process datastructure of the gpu_info structure
   // for us. This avoids going through /proc multiple times per update for multiple GPUs.
@@ -876,4 +949,5 @@ void gpuinfo_intel_get_running_processes(struct gpu_info *_gpu_info) {
     // Suspend evicts VRAM, and the fdinfo baselines were discarded
     gpu_info->retained_processes_count = 0;
   }
+  append_sriov_vf_processes(gpu_info);
 }

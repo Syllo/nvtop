@@ -193,10 +193,6 @@ static unsigned int sizeof_process_field[process_field_count] = {
     [process_cpu_usage] = 6, [process_cpu_mem_usage] = 9, [process_command] = 0,
 };
 
-// When a monitored device is an SR-IOV VF, the DEV column also shows the SR-IOV
-// root device of each process ("DEV  PF"). Set by initialize_curses().
-static bool process_pf_column_shown = false;
-
 // NVLink window geometry on device line 2. The window is appended after power
 // (and ECC, when present); its width is derived from the PCIe field width.
 // Shared by alloc_device_window() and device_length() so the allocated window
@@ -663,32 +659,12 @@ static void initialize_colors(const unsigned char plot_color_idx[MAX_LINES_PER_P
     init_pair(gpu_plot_pairs[s], plot_terminal_colors[plot_color_idx[s]], background_color);
 }
 
-// Fills interface->sriov_root when there is an SR-IOV VF among the devices
-static void compute_sriov_roots(struct nvtop_interface *interface) {
-  unsigned total = interface->total_dev_count;
-  const nvtop_interface_gpu_opts *opts = interface->options.gpu_specific_opts;
-  bool has_vf = false;
-  for (unsigned i = 0; i < total && !has_vf; ++i)
-    has_vf = opts[i].linkedGpu->sriov_vf;
-  if (!has_vf)
-    return;
-  interface->sriov_root = malloc(total * sizeof(*interface->sriov_root));
-  if (!interface->sriov_root) {
-    perror("Cannot allocate memory: ");
-    exit(EXIT_FAILURE);
-  }
-  interface->has_monitored_sriov_vf =
-      interface_compute_sriov_roots(total, interface->monitored_dev_count, opts, interface->sriov_root);
-}
-
-// Short SR-IOV note printed after the name in a device header, e.g. " VF3 of 0"
+// Short SR-IOV note printed after the name in a device header, e.g. " PF·4VF"
 static int sriov_header_suffix(const struct nvtop_interface *interface, unsigned dev_id, char *buf, size_t len) {
   const struct gpu_info *gpu = interface->options.gpu_specific_opts[dev_id].linkedGpu;
   buf[0] = '\0';
-  if (gpu->sriov_vf)
-    return snprintf(buf, len, " VF%u of %d", gpu->sriov_vf_index, interface_sriov_root(interface, dev_id));
-  if (gpu->sriov_pf)
-    return snprintf(buf, len, " PF");
+  if (gpu->sriov_function_count)
+    return snprintf(buf, len, " PF+%uVF", gpu->sriov_function_count - 1);
   return 0;
 }
 
@@ -700,7 +676,6 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devic
   interface->applied_gpu_opts = calloc(total_devices, sizeof(*interface->applied_gpu_opts));
   interface->total_dev_count = total_devices;
   interface->monitored_dev_count = devices_count;
-  compute_sriov_roots(interface);
   // The SR-IOV note follows the name; only widen the field when a device has one
   unsigned largest_sriov_suffix = 0;
   for (unsigned i = 0; i < devices_count; ++i) {
@@ -709,9 +684,6 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devic
     largest_sriov_suffix = suffix_len > largest_sriov_suffix ? suffix_len : largest_sriov_suffix;
   }
   sizeof_device_field[device_name] = largest_device_name + 11 + largest_sriov_suffix;
-  // The PF column is printed alongside DEV: "DEV  PF"
-  process_pf_column_shown = interface->has_monitored_sriov_vf;
-  sizeof_process_field[process_gpu_id] = process_pf_column_shown ? 7 : 3;
   initscr();
   refresh();
   if (interface->options.use_color && has_colors() == TRUE) {
@@ -753,7 +725,6 @@ void clean_ncurses(struct nvtop_interface *interface) {
   free(interface->options.config_file_location);
   free(interface->devices_win);
   free(interface->applied_gpu_opts);
-  free(interface->sriov_root);
   interface_free_ring_buffer(&interface->saved_data_ring);
   free(interface);
 }
@@ -1588,7 +1559,6 @@ typedef struct {
   unsigned processes_count;
   struct gpuid_and_process {
     unsigned gpu_id;
-    int gpu_root; // SR-IOV root device number, shown in the PF column
     struct gpu_process *process;
   } *processes;
 } all_processes;
@@ -1616,7 +1586,6 @@ static all_processes all_processes_array(struct list_head *devices, const struct
   list_for_each_entry(device, devices, list) {
     for (unsigned int j = 0; j < device->processes_count; ++j) {
       merged_devices_processes.processes[offset].gpu_id = dev_id;
-      merged_devices_processes.processes[offset].gpu_root = interface_sriov_root(interface, dev_id);
       merged_devices_processes.processes[offset++].process = &device->processes[j];
     }
 
@@ -1803,7 +1772,6 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
                                       bool dynamic_memory_units) {
   WINDOW *win = process_option_window_is_open(process) ? process->process_with_option_win : process->process_win;
   struct gpuid_and_process *processes = all_procs.processes;
-  bool show_pf_column = process_pf_column_shown;
 
   unsigned int rows, cols;
   getmaxyx(win, rows, cols);
@@ -1835,12 +1803,8 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
     if (!process_is_field_displayed(i, fields_to_display))
       continue;
-    if (i == process_gpu_id && show_pf_column)
-      printed +=
-          snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%3s %3s ", columnName[i], "PF");
-    else
-      printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                          sizeof_process_field[i], columnName[i]);
+    printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                        sizeof_process_field[i], columnName[i]);
   }
 
   mvwprintw(win, 0, 0, "%.*s", cols, &process_print_buffer[process->offset_column]);
@@ -1884,10 +1848,7 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     if (process_is_field_displayed(process_gpu_id, fields_to_display)) {
-      if (show_pf_column)
-        snprintf(guid_str, sizeof(guid_str), "%3u %3d", processes[i].gpu_id, processes[i].gpu_root);
-      else
-        snprintf(guid_str, sizeof(guid_str), "%u", processes[i].gpu_id);
+      snprintf(guid_str, sizeof(guid_str), "%u", processes[i].gpu_id);
       printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                           sizeof_process_field[process_gpu_id], guid_str);
     }
@@ -3276,12 +3237,49 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
       fprintf(output, "%s\"pci\": \"%s\",\n", indent_level_four, device->pdev);
     else
       fprintf(output, "%s\"pci\": null,\n", indent_level_four);
-    // SR-IOV identity, only on SR-IOV devices so the output is unchanged otherwise
-    if (device->sriov_vf) {
-      fprintf(output, "%s\"sriov_pf_pci\": \"%s\",\n", indent_level_four, device->sriov_pf_pdev);
-      fprintf(output, "%s\"sriov_vf\": %u,\n", indent_level_four, device->sriov_vf_index);
-    } else if (device->sriov_pf) {
-      fprintf(output, "%s\"sriov_pf\": true,\n", indent_level_four);
+    // The SR-IOV functions of a PF with VFs, only on such devices so the output
+    // is unchanged otherwise. Function 0 is the PF's own work, function N is VF N.
+    if (device->sriov_function_count) {
+      fprintf(output, "%s\"sriov_functions\": [\n", indent_level_four);
+      for (unsigned fn = 0; fn < device->sriov_function_count; ++fn) {
+        const struct gpu_sriov_function *function = &device->sriov_functions[fn];
+        fprintf(output, "%s{\"function\": %u, \"kind\": \"%s\", \"pci\": ", indent_level_six, fn, fn ? "vf" : "pf");
+        if (function->pdev[0])
+          print_json_string(output, function->pdev);
+        else
+          fprintf(output, "null");
+        fprintf(output, ", \"driver\": ");
+        if (function->driver[0])
+          print_json_string(output, function->driver);
+        else
+          fprintf(output, "null");
+        if (function->gpu_util_valid)
+          fprintf(output, ", \"%s\": \"%u%%\"", gpu_util_field, function->gpu_util_rate);
+        else
+          fprintf(output, ", \"%s\": null", gpu_util_field);
+        if (device->static_info.encode_decode_shared) {
+          if (function->decoder_valid)
+            fprintf(output, ", \"encode_decode\": \"%u%%\"", function->decoder_rate);
+          else
+            fprintf(output, ", \"encode_decode\": null");
+        } else {
+          if (function->encoder_valid)
+            fprintf(output, ", \"encode\": \"%u%%\"", function->encoder_rate);
+          else
+            fprintf(output, ", \"encode\": null");
+          if (function->decoder_valid)
+            fprintf(output, ", \"decode\": \"%u%%\"", function->decoder_rate);
+          else
+            fprintf(output, ", \"decode\": null");
+        }
+        if (function->memory_valid)
+          fprintf(output, ", \"%s\": \"%llu\", \"%s\": \"%llu\"}", mem_total_field, function->total_memory,
+                  mem_used_field, function->used_memory);
+        else
+          fprintf(output, ", \"%s\": null, \"%s\": null}", mem_total_field, mem_used_field);
+        fprintf(output, fn + 1 < device->sriov_function_count ? ",\n" : "\n");
+      }
+      fprintf(output, "%s],\n", indent_level_four);
     }
 
     fprintf(output, "%s\"integrated_graphics\": %s,\n", indent_level_four,
@@ -3611,6 +3609,9 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 
         // PID
         fprintf(output, "%s\"pid\": \"%d\",\n", indent_level_eight, proc->pid);
+        // The SR-IOV function of the process, only on a PF with VFs
+        if (device->sriov_function_count)
+          fprintf(output, "%s\"sriov_function\": %u,\n", indent_level_eight, proc->sriov_function);
 
         if (GPUINFO_PROCESS_FIELD_VALID(proc, cmdline) && proc->cmdline) {
           fprintf(output, "%s\"cmdline\": ", indent_level_eight);
