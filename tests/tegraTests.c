@@ -733,6 +733,124 @@ static bool gpu_counters_test(const char *root) {
   return true;
 }
 
+static void wait_ms(long milliseconds);
+
+/* What the sampler thread does about the counters at one of its turns, after some time: the time until its next
+ * read of them is due. */
+static uint64_t thread_turn(const char *root, uint64_t after, unsigned long long busy, unsigned long long total) {
+  test_now += after;
+  if (!set_counters(root, busy, total))
+    return 0;
+  return tegra_sampler_counters_step(tegra_gpu->sampler);
+}
+
+/* Refreshes further apart than the counters can tell are measured by the reads of the sampler thread in between,
+ * which it makes when nobody read the counters for tegra_counters_period_ns. The test makes the turns of the thread
+ * itself. The counter runs at 207 million cycles a second, as on the Xavier, and goes round in about 10 s. */
+static bool counters_long_refresh_test(const char *root) {
+  struct gpu_info *info = discover();
+  CHECK(info);
+  CHECK(write_file(root, GPU "load", "900\n"));
+  CHECK(tegra_counters_period_ns == 1500 * M && tegra_counters_period_ns < TEGRA_COUNTERS_FIRST_INTERVAL_NS);
+  unsigned long long busy = 1000 * M, total = 2000 * M;
+
+  /* Refreshes 2.5 s apart, as with -d 25. Without the thread the first difference is too far apart to be used. */
+  CHECK(refresh_counters(root, info, 0, busy, total) == 90);
+  CHECK(refresh_counters(root, info, 2500 * M, busy += 51750000, total += 517500000) == 90);
+  CHECK(refresh_counters(root, info, 2500 * M, busy += 51750000, total += 517500000) == 90);
+  /* With it: a read 1.5 s after the refresh, which learns the rate, then the refresh 1 s later. */
+  CHECK(thread_turn(root, 1500 * M, busy += 31050000, total += 310500000) == tegra_counters_period_ns);
+  CHECK(refresh_counters(root, info, SECOND, busy += 20700000, total += 207 * M) == 10);
+  CHECK(thread_turn(root, 1500 * M, busy += 31050000, total += 310500000) == tegra_counters_period_ns);
+  CHECK(refresh_counters(root, info, SECOND, busy += 20700000, total += 207 * M) == 10);
+
+  /* The thread does not read the counters a refresh read less than tegra_counters_period_ns ago: it says when it
+   * will, and what it would have read is not counted. */
+  CHECK(thread_turn(root, 500 * M, busy, total) == SECOND);
+  CHECK(thread_turn(root, 900 * M, busy, total) == 100 * M);
+  CHECK(refresh_counters(root, info, 100 * M, busy += 31050000, total += 310500000) == 10);
+
+  /* A refresh 31.5 s after the last one, in which the counters went round three times: busy 10% for 15 s, then
+   * 50% for 16.5 s, 2018.25 of 6520.5 million cycles. */
+  unsigned long long first_total = total;
+  for (unsigned i = 0; i < 20; ++i) {
+    unsigned long long busy_step = i < 10 ? 31050000 : 155250000;
+    CHECK(thread_turn(root, 1500 * M, busy += busy_step, total += 310500000) == tegra_counters_period_ns);
+  }
+  CHECK(refresh_counters(root, info, 1500 * M, busy += 155250000, total += 310500000) == 31);
+  CHECK(total - first_total > 3 * TEGRA_COUNTER_MASK);
+
+  /* The counters were reset between two reads of the thread: that difference is left out, the next one is taken
+   * as it is, and the refresh has the others. */
+  CHECK(thread_turn(root, 1500 * M, busy += 31050000, total += 310500000) == tegra_counters_period_ns);
+  CHECK(thread_turn(root, 1500 * M, busy = 3 * M, total = 7 * M) == tegra_counters_period_ns);
+  CHECK(thread_turn(root, 1500 * M, busy += 31050000, total += 310500000) == tegra_counters_period_ns);
+  CHECK(refresh_counters(root, info, 1500 * M, busy += 31050000, total += 310500000) == 10);
+
+  /* A read the other reader made before the last one is not counted: here, one of the thread that took its time. */
+  CHECK(refresh_counters(root, info, SECOND, busy += 20700000, total += 207 * M) == 10);
+  struct tegra_counters before = tegra_gpu->sampler->counters;
+  tegra_counters_add(&tegra_gpu->sampler->counters, true, busy + 207 * M, total + 207 * M, test_now - 1);
+  CHECK(!memcmp(&before, &tegra_gpu->sampler->counters, sizeof(before)));
+
+  /* The thread and a refresh read at the same moment while the rate is not known (here after "0 0"), the thread taking
+   * the earlier time and reading last: the later time gets the earlier counters. Going back by 5 million cycles reads
+   * as going forward by almost 2^31, which is not used. The GPU is idle, so that the busy counter does not tell. */
+  struct tegra_counters *counters = &tegra_gpu->sampler->counters;
+  test_now += SECOND;
+  tegra_counters_add(counters, true, 0, 0, test_now);
+  test_now += SECOND;
+  tegra_counters_add(counters, true, busy, total + 10 * M, test_now);
+  tegra_counters_add(counters, true, busy, total + 5 * M, test_now + 1000);
+  CHECK(counters->busy_sum == 0 && counters->total_sum == 0 && counters->total_cycles_per_ns == 0.);
+  unsigned taken;
+  CHECK(!tegra_counters_take(counters, &taken));
+  total += 5 * M;
+  test_now += 1000;
+
+  /* The GPU was powered off while the thread was waiting: neither its read nor the next refresh compares "0 0". */
+  CHECK(write_file(root, GPU "load", "0\n"));
+  CHECK(thread_turn(root, 1500 * M, 0, 0) == tegra_counters_period_ns);
+  CHECK(refresh_counters(root, info, SECOND, 0, 0) == 0);
+  return true;
+}
+
+/* The thread reads the counters by itself when the refreshes leave them alone, also without any video engine to
+ * read. */
+static bool counters_thread_test(const char *root) {
+  struct gpu_info *info = discover();
+  CHECK(info);
+  tegra_clock_ns = tegra_monotonic_ns;
+  tegra_sampler_interval_ns = 1000000;
+  tegra_counters_period_ns = 2 * M;
+  CHECK(tegra_gpu->sampler->has_counters);
+  tegra_gpu->sampler->engines[TEGRA_ENCODER].count = tegra_gpu->sampler->engines[TEGRA_DECODER].count = 0;
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  struct tegra_sampler *sampler = tegra_gpu->sampler;
+  CHECK(sampler->started);
+  pthread_mutex_lock(&sampler->lock);
+  uint64_t refreshed = sampler->counters.last_read_ns;
+  pthread_mutex_unlock(&sampler->lock);
+  bool read = false;
+  for (unsigned i = 0; i < 5000 && !read; ++i) {
+    wait_ms(1);
+    pthread_mutex_lock(&sampler->lock);
+    read = sampler->counters.last_read_ns >= refreshed + tegra_counters_period_ns;
+    pthread_mutex_unlock(&sampler->lock);
+  }
+  CHECK(read);
+  /* A GPU without a counters file and without video engines has no thread. */
+  gpuinfo_tegra_set_monitored(info, false);
+  CHECK(remove_file(root, GPU "counters"));
+  gpuinfo_tegra_shutdown();
+  info = discover();
+  CHECK(info && !tegra_gpu->sampler->has_counters);
+  tegra_gpu->sampler->engines[TEGRA_ENCODER].count = tegra_gpu->sampler->engines[TEGRA_DECODER].count = 0;
+  gpuinfo_tegra_refresh_dynamic_info(info);
+  CHECK(!tegra_gpu->sampler->started && !tegra_gpu->sampler_failed);
+  return true;
+}
+
 static bool set_engine_loads(const char *root, const char *nvenc, const char *nvenc1, const char *nvdec,
                              const char *nvdec1) {
   return write_file(root, NVENC "load", nvenc) && write_file(root, NVENC1 "load", nvenc1) &&
@@ -1157,6 +1275,8 @@ static bool device_user(void) { return on_xavier(device_user_test); }
 static bool memory_clock(void) { return on_xavier(memory_clock_test); }
 static bool pid_namespace(void) { return on_xavier(pid_namespace_test); }
 static bool gpu_counters(void) { return on_xavier(gpu_counters_test); }
+static bool counters_long_refresh(void) { return on_xavier(counters_long_refresh_test); }
+static bool counters_thread(void) { return on_xavier(counters_thread_test); }
 static bool video_engines(void) { return on_xavier(video_engines_test); }
 static bool sampler_thread(void) { return on_xavier(sampler_thread_test); }
 static bool sampler_blocked(void) { return on_xavier(sampler_blocked_test); }
@@ -1180,6 +1300,8 @@ int main(int argc, char **argv) {
       {"memory_clock", memory_clock},
       {"pid_namespace", pid_namespace},
       {"gpu_counters", gpu_counters},
+      {"counters_long_refresh", counters_long_refresh},
+      {"counters_thread", counters_thread},
       {"video_engines", video_engines},
       {"sampler_thread", sampler_thread},
       {"sampler_blocked", sampler_blocked},

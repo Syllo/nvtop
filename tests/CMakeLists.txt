@@ -247,7 +247,7 @@ if(BUILD_TESTING AND TEGRA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(tegraTests PRIVATE m Threads::Threads ${CMAKE_DL_LIBS})
   add_sanitizers(tegraTests)
   foreach (test_case nvmap_clients nvmap_incomplete nvmap_stale_pid nvmap_client_line device_root device_user
-                    memory_clock pid_namespace gpu_counters video_engines sampler_thread sampler_blocked
+                    memory_clock pid_namespace gpu_counters counters_long_refresh counters_thread video_engines sampler_thread sampler_blocked
                     device_unreadable trip_points sensors_renumbered device_other power_rail)
     add_test(NAME Tegra.${test_case} COMMAND tegraTests ${test_case})
   endforeach()

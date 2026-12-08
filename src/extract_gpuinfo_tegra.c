@@ -115,6 +115,14 @@ static const char *tegra_proc_dir = "/proc";
 // Nominal time between two reads of the load files of the video engines, in
 // nanoseconds. Zero keeps the sampler thread from being started.
 static long tegra_sampler_interval_ns = 20000000;
+// Longest time the sampler thread leaves the cycle counters of the GPU unread,
+// so that a refresh interval longer than TEGRA_COUNTERS_FIRST_INTERVAL_NS, or
+// than the time the counters take to wrap, is still measured by differences
+// that can be trusted.
+// It has to stay below TEGRA_COUNTERS_FIRST_INTERVAL_NS. A read of the
+// counters keeps a powered GPU from being power gated for the railgate delay
+// of nvgpu (500 ms on gv11b), so the reads are kept well apart.
+static uint64_t tegra_counters_period_ns = UINT64_C(1500000000);
 
 // The instances of one kind of video engine. Xavier has two encoders (nvenc,
 // nvenc1) and two decoders (nvdec, nvdec1).
@@ -127,9 +135,22 @@ struct tegra_engines {
   unsigned sweeps;
 };
 
-// The thread that reads the load of the video engines, and what it shares
-// with the refresh. It is allocated apart from the device, as a thread that
-// does not come back from a read outlives it.
+// The reads of the cycle counters of the GPU, by the refresh and by the
+// sampler thread, and the differences they gave since the last refresh.
+struct tegra_counters {
+  bool read;                              // The counters were read at least once
+  uint64_t last_read_ns;                  // Time of the last read, whatever it gave
+  bool valid;                             // The last read can be compared with the next one
+  unsigned long long busy, total;         // The last valid read
+  uint64_t time_ns;                       // Time of the last valid read
+  double total_cycles_per_ns;             // Rate of the total counter at the last difference used, 0 when unknown
+  unsigned long long busy_sum, total_sum; // The differences used since the last refresh
+};
+
+// The thread that reads the load of the video engines and, now and then, the
+// cycle counters of the GPU, and what it shares with the refresh. It is
+// allocated apart from the device, as a thread that does not come back from a
+// read outlives it.
 struct tegra_sampler {
   pthread_mutex_t lock;
   pthread_cond_t cond; // The thread is asked to stop, or has stopped
@@ -137,6 +158,9 @@ struct tegra_sampler {
   bool started;
   bool stop, stopped, abandoned; // Under the lock
   struct tegra_engines engines[TEGRA_ENGINE_KINDS];
+  char device_path[TEGRA_PATH_MAX]; // Of the GPU, for its counters file
+  bool has_counters;                // The GPU had a counters file when the sampler was made
+  struct tegra_counters counters;   // Under the lock
 };
 
 struct gpu_info_tegra {
@@ -150,13 +174,9 @@ struct gpu_info_tegra {
   char chip[32];                     // GPU chip name of nvgpu, e.g. gv11b
   // The video engines found, which each sampler copies
   struct tegra_engines engines[TEGRA_ENGINE_KINDS];
-  struct tegra_sampler *sampler; // NULL when it could not be allocated
-  bool sampler_failed;           // The thread could not be started
-  // The previous read of the cycle counters of the GPU
-  bool counters_valid;
-  unsigned long long busy_cycles, total_cycles;
-  uint64_t counters_time_ns;
-  double total_cycles_per_ns; // Rate of the total counter at the last difference used, 0 when unknown
+  struct tegra_sampler *sampler;  // NULL when it could not be allocated
+  bool sampler_failed;            // The thread could not be started
+  struct tegra_counters counters; // The reads of the counters while there is no sampler
 };
 
 static bool gpuinfo_tegra_init(void);
@@ -479,9 +499,11 @@ static void tegra_find_video_engines(struct tegra_engines engines[TEGRA_ENGINE_K
   closedir(dir);
 }
 
-// A sampler for the video engines found, without its thread. NULL when out
-// of memory, or when its condition variable can't use the monotonic clock.
-static struct tegra_sampler *tegra_sampler_new(const struct tegra_engines engines[TEGRA_ENGINE_KINDS]) {
+// A sampler for the video engines found and the counters of the GPU, without
+// its thread. NULL when out of memory, or when its condition variable can't
+// use the monotonic clock.
+static struct tegra_sampler *tegra_sampler_new(const struct tegra_engines engines[TEGRA_ENGINE_KINDS],
+                                               const char *device_path) {
   struct tegra_sampler *sampler = calloc(1, sizeof(*sampler));
   pthread_condattr_t attributes;
   if (!sampler || pthread_condattr_init(&attributes)) {
@@ -504,6 +526,8 @@ static struct tegra_sampler *tegra_sampler_new(const struct tegra_engines engine
     for (unsigned i = 0; i < TEGRA_MAX_VIDEO_ENGINES; ++i)
       sampler->engines[kind].load_fd[i] = -1;
   }
+  snprintf(sampler->device_path, sizeof(sampler->device_path), "%s", device_path);
+  sampler->has_counters = tegra_device_has(device_path, "counters");
   return sampler;
 }
 
@@ -576,6 +600,112 @@ static void tegra_sampler_sweep(struct tegra_sampler *sampler) {
   }
 }
 
+// The two numbers of the counters file of the GPU: the cycles it was busy and
+// the cycles gone by, in this order (counters_show() of nvgpu prints the idle
+// counters 1 and 2 of the PMU, which gk20a_pmu_init_perfmon_counter() sets up
+// for it).
+static bool tegra_read_counters(const char *device_path, unsigned long long *busy, unsigned long long *total) {
+  char line[64];
+  if (!tegra_read_line(device_path, "counters", line, sizeof(line)))
+    return false;
+  char *space = strchr(line, ' ');
+  if (!space)
+    return false;
+  *space = '\0';
+  return tegra_parse_ull(line, busy) && tegra_parse_ull(space + 1, total) && *busy <= TEGRA_COUNTER_MASK &&
+         *total <= TEGRA_COUNTER_MASK;
+}
+
+// Adds a read of the counters, made at a time now, to those before it.
+//
+// The counters are 31 bits wide and start again from zero when full, when the
+// GPU is powered on again, and when anybody reads the counters_reset file; the
+// file reads "0 0" while the GPU is powered off. The difference of two reads,
+// modulo 2^31, is right only if the counters wrapped at most once and were
+// not reset in between. So:
+//   - when the rate of the total counter is known, a difference is used if
+//     the total counter grew by what that rate gives over the elapsed time,
+//     within 25%, and by less than half its range. The rate is the one of the
+//     last difference used;
+//   - while no rate is known, a difference is used as it is, if the reads are
+//     at most TEGRA_COUNTERS_FIRST_INTERVAL_NS apart and the total counter
+//     grew by less than half its range: this assumes that the counter did not
+//     wrap twice in that time, and that it was not reset in between, which
+//     can't be checked. No counter grows by half its range in that time, so
+//     this limit only rejects a difference that went backwards: both readers
+//     take the time before reading, so one can read after the other while
+//     having taken its time before;
+//   - a difference that is not used, or a read that fails or says "0 0",
+//     makes the rate unknown again.
+// The sampler thread reads the counters at least every
+// tegra_counters_period_ns, so that the reads stay that close whatever the
+// time between two refreshes. A read whose time is older than the last read,
+// because the other reader read in the meantime, is left out.
+static void tegra_counters_add(struct tegra_counters *counters, bool read, unsigned long long busy,
+                               unsigned long long total, uint64_t now) {
+  if (counters->read && now <= counters->last_read_ns)
+    return;
+  counters->read = true;
+  counters->last_read_ns = now;
+  bool was_valid = counters->valid, used = false;
+  counters->valid = read && (busy || total);
+  if (counters->valid && was_valid && now > counters->time_ns) {
+    uint64_t elapsed = now - counters->time_ns;
+    unsigned long long busy_delta = (busy - counters->busy) & TEGRA_COUNTER_MASK;
+    unsigned long long total_delta = (total - counters->total) & TEGRA_COUNTER_MASK;
+    double expected = counters->total_cycles_per_ns * (double)elapsed;
+    double difference = (double)total_delta - expected;
+    if (counters->total_cycles_per_ns > 0.)
+      used =
+          expected <= (double)(TEGRA_COUNTER_MASK / 2) && difference <= expected / 4. && -difference <= expected / 4.;
+    else
+      used = elapsed <= TEGRA_COUNTERS_FIRST_INTERVAL_NS && total_delta <= TEGRA_COUNTER_MASK / 2;
+    used = used && total_delta && busy_delta <= total_delta;
+    if (used) {
+      counters->busy_sum += busy_delta;
+      counters->total_sum += total_delta;
+      counters->total_cycles_per_ns = (double)total_delta / (double)elapsed;
+    }
+  }
+  if (!used)
+    counters->total_cycles_per_ns = 0.;
+  if (counters->valid) {
+    counters->busy = busy;
+    counters->total = total;
+    counters->time_ns = now;
+  }
+}
+
+// The share of busy cycles in the differences used since the last refresh, in
+// percent. The sums are then reset. False when no difference was used.
+static bool tegra_counters_take(struct tegra_counters *counters, unsigned *rate) {
+  unsigned long long busy = counters->busy_sum, total = counters->total_sum;
+  counters->busy_sum = counters->total_sum = 0;
+  if (!total)
+    return false;
+  *rate = (unsigned)((busy * 100 + total / 2) / total);
+  return true;
+}
+
+// Reads the counters from the sampler thread, if nobody read them for
+// tegra_counters_period_ns. Returns the time until the next read is due.
+static uint64_t tegra_sampler_counters_step(struct tegra_sampler *sampler) {
+  uint64_t now = tegra_clock_ns();
+  pthread_mutex_lock(&sampler->lock);
+  const struct tegra_counters *counters = &sampler->counters;
+  uint64_t since = counters->read && now > counters->last_read_ns ? now - counters->last_read_ns : 0;
+  bool due = !counters->read || since >= tegra_counters_period_ns;
+  pthread_mutex_unlock(&sampler->lock);
+  if (!due)
+    return tegra_counters_period_ns - since;
+  unsigned long long busy = 0, total = 0;
+  bool read = tegra_read_counters(sampler->device_path, &busy, &total);
+  pthread_mutex_lock(&sampler->lock);
+  tegra_counters_add(&sampler->counters, read, busy, total, now);
+  pthread_mutex_unlock(&sampler->lock);
+  return tegra_counters_period_ns;
+}
+
 // The load file of a video engine is one read of the averaged count of its
 // hardware activity monitor, which the driver sets to a sample period of 80
 // microseconds (host1x_actmon_t194.c): it covers a short time, not the time
@@ -585,13 +715,27 @@ static void tegra_sampler_sweep(struct tegra_sampler *sampler) {
 // and a refresh reports the mean of the reads since the previous one. Only
 // this thread reads them, so a read that never returns blocks neither a
 // refresh nor the exit of nvtop.
+//
+// The same thread reads the cycle counters of the GPU when the refreshes leave
+// them unread for too long (tegra_counters_period_ns). Without video engines,
+// it sleeps until the next read of the counters is due.
 static void *tegra_sampler_main(void *arg) {
   struct tegra_sampler *sampler = arg;
+  bool has_engines = sampler->engines[TEGRA_ENCODER].count + sampler->engines[TEGRA_DECODER].count > 0;
   pthread_mutex_lock(&sampler->lock);
   while (!sampler->stop) {
     pthread_mutex_unlock(&sampler->lock);
-    tegra_sampler_sweep(sampler);
-    uint64_t wake_ns = tegra_monotonic_ns() + (uint64_t)tegra_sampler_interval_ns;
+    uint64_t delay_ns = UINT64_MAX;
+    if (has_engines) {
+      tegra_sampler_sweep(sampler);
+      delay_ns = (uint64_t)tegra_sampler_interval_ns;
+    }
+    if (sampler->has_counters) {
+      uint64_t counters_ns = tegra_sampler_counters_step(sampler);
+      if (counters_ns < delay_ns)
+        delay_ns = counters_ns;
+    }
+    uint64_t wake_ns = tegra_monotonic_ns() + delay_ns;
     struct timespec wake = {.tv_sec = wake_ns / 1000000000, .tv_nsec = wake_ns % 1000000000};
     pthread_mutex_lock(&sampler->lock);
     while (!sampler->stop && pthread_cond_timedwait(&sampler->cond, &sampler->lock, &wake) == 0)
@@ -612,10 +756,10 @@ static void *tegra_sampler_main(void *arg) {
 static void tegra_sampler_start(struct gpu_info_tegra *gpu_info) {
   // A sampler that could not be allocated before is tried again.
   if (!gpu_info->sampler)
-    gpu_info->sampler = tegra_sampler_new(gpu_info->engines);
+    gpu_info->sampler = tegra_sampler_new(gpu_info->engines, gpu_info->device_path);
   struct tegra_sampler *sampler = gpu_info->sampler;
   if (!sampler || sampler->started || gpu_info->sampler_failed || tegra_sampler_interval_ns <= 0 ||
-      !(sampler->engines[TEGRA_ENCODER].count + sampler->engines[TEGRA_DECODER].count))
+      !(sampler->engines[TEGRA_ENCODER].count + sampler->engines[TEGRA_DECODER].count || sampler->has_counters))
     return;
   sigset_t all_signals, previous_signals;
   sigfillset(&all_signals);
@@ -639,8 +783,9 @@ static void tegra_sampler_stop(struct gpu_info_tegra *gpu_info) {
     return;
   // An abandoned thread frees its sampler as soon as its read returns, which
   // can be right after the lock is released: its thread handle is taken
-  // before.
-  struct tegra_sampler *replacement = tegra_sampler_new(gpu_info->engines);
+  // before. The replacement has no read of the counters: the next refresh
+  // starts over.
+  struct tegra_sampler *replacement = tegra_sampler_new(gpu_info->engines, gpu_info->device_path);
   if (sampler->started) {
     uint64_t deadline_ns = tegra_monotonic_ns() + TEGRA_SAMPLER_STOP_NS;
     struct timespec deadline = {.tv_sec = deadline_ns / 1000000000, .tv_nsec = deadline_ns % 1000000000};
@@ -691,23 +836,6 @@ static bool tegra_take_engines_rate(struct tegra_sampler *sampler, enum tegra_en
   return true;
 }
 
-// The two numbers of the counters file of the GPU: the cycles it was busy and
-// the cycles gone by, in this order (counters_show() of nvgpu prints the idle
-// counters 1 and 2 of the PMU, which gk20a_pmu_init_perfmon_counter() sets up
-// for it).
-static bool tegra_read_counters(const struct gpu_info_tegra *gpu_info, unsigned long long *busy,
-                                unsigned long long *total) {
-  char line[64];
-  if (!tegra_read_line(gpu_info->device_path, "counters", line, sizeof(line)))
-    return false;
-  char *space = strchr(line, ' ');
-  if (!space)
-    return false;
-  *space = '\0';
-  return tegra_parse_ull(line, busy) && tegra_parse_ull(space + 1, total) && *busy <= TEGRA_COUNTER_MASK &&
-         *total <= TEGRA_COUNTER_MASK;
-}
-
 // Utilization of the GPU, in percent.
 //
 // The load file is a sample of a short time: each read asks the PMU firmware,
@@ -716,54 +844,24 @@ static bool tegra_read_counters(const struct gpu_info_tegra *gpu_info, unsigned 
 // the next. The counters file covers the whole time between two refreshes: it
 // has the cycles the GPU was busy and the total cycles, counted by the PMU.
 // The utilization is the ratio of how much each grew since the previous
-// refresh.
+// refresh, over the differences used between the reads of the refresh and
+// those of the sampler thread (see tegra_counters_add()).
 //
-// The counters are 31 bits wide and start again from zero when full, when the
-// GPU is powered on again, and when anybody reads the counters_reset file; the
-// file reads "0 0" while the GPU is powered off. The difference of two reads,
-// modulo 2^31, is right only if the counters wrapped at most once and were
-// not reset in between. So:
-//   - when the rate of the total counter is known, a difference is used if
-//     the total counter grew by what that rate gives over the elapsed time,
-//     within 25%, and by less than half its range. The rate is the one of the
-//     last difference used;
-//   - while no rate is known, a difference is used as it is, if the reads are
-//     at most TEGRA_COUNTERS_FIRST_INTERVAL_NS apart: this assumes that the
-//     counter did not wrap twice in that time, and that it was not reset in
-//     between, which can't be checked;
-//   - a difference that is not used, or a read that fails or says "0 0",
-//     makes the rate unknown again.
 // Whenever no difference is used, the load file is read once. It reads 0
 // while the GPU is powered off, which is the right value.
 static bool tegra_gpu_utilization(struct gpu_info_tegra *gpu_info, unsigned *rate) {
-  unsigned long long busy, total, load;
+  unsigned long long busy = 0, total = 0, load;
   uint64_t now = tegra_clock_ns();
-  bool was_valid = gpu_info->counters_valid, used = false;
-
-  gpu_info->counters_valid = tegra_read_counters(gpu_info, &busy, &total) && (busy || total);
-  if (gpu_info->counters_valid && was_valid && now > gpu_info->counters_time_ns) {
-    uint64_t elapsed = now - gpu_info->counters_time_ns;
-    unsigned long long busy_delta = (busy - gpu_info->busy_cycles) & TEGRA_COUNTER_MASK;
-    unsigned long long total_delta = (total - gpu_info->total_cycles) & TEGRA_COUNTER_MASK;
-    double expected = gpu_info->total_cycles_per_ns * (double)elapsed;
-    double difference = (double)total_delta - expected;
-    if (gpu_info->total_cycles_per_ns > 0.)
-      used =
-          expected <= (double)(TEGRA_COUNTER_MASK / 2) && difference <= expected / 4. && -difference <= expected / 4.;
-    else
-      used = elapsed <= TEGRA_COUNTERS_FIRST_INTERVAL_NS;
-    used = used && total_delta && busy_delta <= total_delta;
-    if (used) {
-      *rate = (unsigned)((busy_delta * 100 + total_delta / 2) / total_delta);
-      gpu_info->total_cycles_per_ns = (double)total_delta / (double)elapsed;
-    }
-  }
-  if (!used)
-    gpu_info->total_cycles_per_ns = 0.;
-  if (gpu_info->counters_valid) {
-    gpu_info->busy_cycles = busy;
-    gpu_info->total_cycles = total;
-    gpu_info->counters_time_ns = now;
+  bool read = tegra_read_counters(gpu_info->device_path, &busy, &total), used;
+  struct tegra_sampler *sampler = gpu_info->sampler;
+  if (sampler) {
+    pthread_mutex_lock(&sampler->lock);
+    tegra_counters_add(&sampler->counters, read, busy, total, now);
+    used = tegra_counters_take(&sampler->counters, rate);
+    pthread_mutex_unlock(&sampler->lock);
+  } else {
+    tegra_counters_add(&gpu_info->counters, read, busy, total, now);
+    used = tegra_counters_take(&gpu_info->counters, rate);
   }
   if (used)
     return true;
@@ -823,7 +921,7 @@ bool gpuinfo_tegra_get_device_handles(struct list_head *devices, unsigned *count
     snprintf(gpu_info->chip, sizeof(gpu_info->chip), "%s", comma ? comma + 1 : compatible);
   }
   tegra_find_video_engines(gpu_info->engines);
-  gpu_info->sampler = tegra_sampler_new(gpu_info->engines);
+  gpu_info->sampler = tegra_sampler_new(gpu_info->engines, gpu_info->device_path);
   list_add_tail(&gpu_info->base.list, devices);
   tegra_gpu = gpu_info;
 
@@ -994,7 +1092,7 @@ void gpuinfo_tegra_set_monitored(struct gpu_info *_gpu_info, bool monitored) {
   if (monitored)
     return;
   tegra_sampler_stop(gpu_info);
-  gpu_info->counters_valid = false;
+  memset(&gpu_info->counters, 0, sizeof(gpu_info->counters));
   // The common code only frees the processes of the devices monitored at the end.
   free(_gpu_info->processes);
   _gpu_info->processes = NULL;
