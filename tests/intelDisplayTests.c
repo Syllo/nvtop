@@ -16,18 +16,8 @@ static char *snapshot(struct list_head *devices) {
   FILE *out = tmpfile();
   if (!out)
     return NULL;
-  fflush(stdout);
-  int saved_stdout = dup(STDOUT_FILENO);
-  if (saved_stdout < 0 || dup2(fileno(out), STDOUT_FILENO) < 0) {
-    if (saved_stdout >= 0)
-      close(saved_stdout);
-    fclose(out);
-    return NULL;
-  }
-  print_snapshot(devices, false, true, NULL);
-  fflush(stdout);
-  dup2(saved_stdout, STDOUT_FILENO);
-  close(saved_stdout);
+  print_snapshot(out, devices, false, true, NULL);
+  fflush(out);
   long size = ftell(out);
   char *text = size >= 0 ? calloc((size_t)size + 1, 1) : NULL;
   if (text) {

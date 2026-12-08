@@ -121,6 +121,38 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
   endif()
 endif()
 
+# Exercise the real snapshot entry point with a fake backend and clock, without
+# accelerator hardware, an SDK service, or wall-clock startup delays.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(snapshotTests snapshotTests.c
+    ${PROJECT_SOURCE_DIR}/src/interface.c
+    ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c
+    ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c
+    ${PROJECT_SOURCE_DIR}/src/interface_ring_buffer.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
+    ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+    ${PROJECT_SOURCE_DIR}/src/plot.c
+    ${PROJECT_SOURCE_DIR}/src/meter.c
+    ${PROJECT_SOURCE_DIR}/src/ini.c)
+  target_include_directories(snapshotTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(snapshotTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(snapshotTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET snapshotTests PROPERTY C_STANDARD 11)
+  target_link_libraries(snapshotTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+  add_sanitizers(snapshotTests)
+  foreach(test_case ready dual idle missing partial video shared loop logging logging_loop)
+    add_test(NAME Snapshot.${test_case} COMMAND snapshotTests ${test_case})
+  endforeach()
+endif()
+
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -307,6 +339,100 @@ if(BUILD_TESTING AND GAUDI_SUPPORT)
   target_link_libraries(gaudiTests PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
   add_sanitizers(gaudiTests)
   add_test(NAME gaudiTests COMMAND gaudiTests)
+endif()
+
+# The Qualcomm Cloud AI tests exercise firmware replies, hwmon files, and PCI discovery.
+if(BUILD_TESTING AND QUALCOMM_CLOUD_AI_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(qaicTests
+    qaicTests.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c)
+  target_include_directories(qaicTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(qaicTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(qaicTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET qaicTests PROPERTY C_STANDARD 11)
+  target_link_libraries(qaicTests PRIVATE m ${CMAKE_DL_LIBS} ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(qaicTests)
+  add_test(NAME Qaic.monitoring COMMAND qaicTests)
+endif()
+
+# Module loading is tested with C fixtures and needs no SDK or hardware.
+if(BUILD_TESTING AND QUALCOMM_CLOUD_AI_SUPPORT AND QUALCOMM_CLOUD_AI_QMONITOR_SUPPORT
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Local archives exercise header downloads and offline fallback without an SDK.
+  foreach(test_case release download cached unavailable corrupt disabled wrong_version)
+    set(_qmonitor_protobuf_test_dir "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-protobuf/${test_case}")
+    file(MAKE_DIRECTORY "${_qmonitor_protobuf_test_dir}")
+    add_test(NAME QMonitorProtobuf.${test_case} COMMAND "${CMAKE_COMMAND}"
+      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DCASE=${test_case}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/qmonitorProtobufTests.cmake")
+    set_tests_properties(QMonitorProtobuf.${test_case} PROPERTIES
+      WORKING_DIRECTORY "${_qmonitor_protobuf_test_dir}")
+  endforeach()
+  foreach(test_case version changed unsupported bad_message cross example example_variable
+      example_bad_message example_cross no_version ambiguous_example other_sdk
+      include_dir include_dir_mismatch system_headers)
+    add_test(NAME QMonitorProtobuf.${test_case} COMMAND "${CMAKE_COMMAND}"
+      -S "${CMAKE_CURRENT_SOURCE_DIR}/qmonitorProtobufVersion"
+      -B "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-protobuf/${test_case}"
+      "-DNVTOP_SOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DCASE=${test_case}")
+  endforeach()
+  foreach(fixture valid missing_export bad_abi dependency)
+    add_library(qmonitor_stub_${fixture} MODULE qmonitorModuleStub.c)
+    target_include_directories(qmonitor_stub_${fixture} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    set_target_properties(qmonitor_stub_${fixture} PROPERTIES C_STANDARD 11
+      OUTPUT_NAME nvtop_qmonitor
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-fixtures/${fixture}")
+  endforeach()
+  target_compile_definitions(qmonitor_stub_missing_export PRIVATE QMONITOR_STUB_MISSING_READ)
+  target_compile_definitions(qmonitor_stub_bad_abi PRIVATE QMONITOR_STUB_BAD_ABI)
+  target_compile_definitions(qmonitor_stub_dependency PRIVATE QMONITOR_STUB_DEPENDENCY)
+  add_library(qmonitor_stub_helper SHARED qmonitorModuleDependency.c)
+  set_target_properties(qmonitor_stub_helper PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-fixtures/dependency")
+  target_link_libraries(qmonitor_stub_dependency PRIVATE qmonitor_stub_helper)
+  set_target_properties(qmonitor_stub_dependency PROPERTIES BUILD_RPATH_USE_ORIGIN ON)
+  set(_qmonitor_orphan "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-fixtures/orphan/libnvtop_qmonitor.so")
+  # Copy only the module: its required helper library must be unavailable.
+  add_custom_command(TARGET qmonitor_stub_dependency POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/qmonitor-fixtures/orphan"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:qmonitor_stub_dependency>" "${_qmonitor_orphan}")
+
+  add_executable(qmonitorLoaderTests qmonitorLoaderTests.c ${PROJECT_SOURCE_DIR}/src/qmonitor/qmonitor_loader.c)
+  target_include_directories(qmonitorLoaderTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/qmonitor)
+  target_compile_definitions(qmonitorLoaderTests PRIVATE _GNU_SOURCE
+    NVTOP_QMONITOR_DIR="$<TARGET_FILE_DIR:qmonitor_stub_valid>"
+    QMONITOR_STUB_PATH="$<TARGET_FILE:qmonitor_stub_valid>"
+    QMONITOR_MISSING_EXPORT_PATH="$<TARGET_FILE:qmonitor_stub_missing_export>"
+    QMONITOR_BAD_ABI_PATH="$<TARGET_FILE:qmonitor_stub_bad_abi>"
+    QMONITOR_ORPHAN_PATH="${_qmonitor_orphan}")
+  set_property(TARGET qmonitorLoaderTests PROPERTY C_STANDARD 11)
+  target_link_libraries(qmonitorLoaderTests PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(qmonitorLoaderTests qmonitor_stub_valid qmonitor_stub_missing_export
+    qmonitor_stub_bad_abi qmonitor_stub_dependency)
+  add_sanitizers(qmonitorLoaderTests)
+  foreach(test_case absent missing_export wrong_abi missing_dependency create_failure reads lifetime reload filename installed_path)
+    add_test(NAME QMonitorLoader.${test_case} COMMAND qmonitorLoaderTests ${test_case})
+  endforeach()
+  set_tests_properties(QMonitorLoader.filename PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:qmonitor_stub_valid>")
+endif()
+
+# These tests use the SDK protocol implementation and mock all device calls.
+if(BUILD_TESTING AND TARGET nvtop_qmonitor)
+  add_executable(qmonitorTests qmonitorTests.cpp $<TARGET_OBJECTS:nvtop_qmonitor_objects>)
+  target_compile_features(qmonitorTests PRIVATE cxx_std_11)
+  target_include_directories(qmonitorTests PRIVATE ${PROJECT_SOURCE_DIR}/src/qmonitor ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(qmonitorTests PRIVATE QMonitor::SDK)
+  add_sanitizers(qmonitorTests)
+  foreach(test_case metrics worker failure reconnect sdk_version callback_buffers initial_read)
+    add_test(NAME QMonitor.${test_case} COMMAND qmonitorTests ${test_case})
+  endforeach()
 endif()
 
 # The Intel NPU tests parse fdinfo fixture files and need no NPU.

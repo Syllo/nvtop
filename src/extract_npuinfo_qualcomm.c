@@ -128,6 +128,7 @@ static void gpuinfo_qcom_npu_populate_static_info(struct gpu_info *_gpu_info) {
   unsigned int arch_ver;
 
   static_info->integrated_graphics = true;
+  static_info->auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
   static_info->encode_decode_shared = false;
   static_info->memory_shared_with_host = true;
   RESET_ALL(static_info->valid);
