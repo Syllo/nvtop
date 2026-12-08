@@ -138,6 +138,12 @@ class LayoutPreviewTests(unittest.TestCase):
             ["--metrics", ""],
             ["--metrics", "1,2,3,4,5"],
             ["--extra-rows", "4"],
+            ["--sriov-vfs", "64"],
+            ["--sriov-vfs", "-1"],
+            ["--sriov-vfs", "1,"],
+            ["--sriov-vfs", "1,,2"],
+            ["--sriov-vfs", "4,x"],
+            ["--sriov-vfs", ""],
             ["unexpected"],
         ):
             with self.subTest(arguments=arguments):

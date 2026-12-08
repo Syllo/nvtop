@@ -670,6 +670,8 @@ Match the settings to the NVTOP layout you want to report:
 | `--metrics N` | Number of metrics plotted per GPU, from 0 (no plot) to 4 (default: 2) |
 | `--metrics 1,2,3,4` | Separate metric counts for GPUs 0, 1, 2 and 3; the list repeats if there are more GPUs |
 | `--extra-rows N` | Extra rows below each standard three-row header, from 0 to 3 (default: 0) |
+| `--sriov-vfs N` | Make GPU 0 an SR-IOV physical function with N virtual functions, from 0 to 63 (default: 0) |
+| `--sriov-vfs 4,0,8` | Separate virtual function counts for GPUs 0, 1 and 2; the GPUs after the list have none |
 | `--legacy-layout` | Start with all headers above all plots |
 | `--no-headers` | Hide the device headers |
 | `-p`, `--no-plot` | Hide all plots while preserving the selected metrics |

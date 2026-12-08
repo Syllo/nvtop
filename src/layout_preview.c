@@ -31,10 +31,13 @@
 #include <string.h>
 #include <unistd.h>
 
+#define PREVIEW_MAX_SRIOV_VFS 63
+
 struct simulated_gpu {
   struct gpu_info info;
   struct gpu_process processes[2];
   char commands[2][64];
+  struct gpu_sriov_function functions[PREVIEW_MAX_SRIOV_VFS + 1];
 };
 
 static struct gpu_vendor simulated_vendor = {.name = "Layout preview"};
@@ -44,6 +47,7 @@ static const char help[] = "Usage: nvtop-layout-preview [options]\n"
                            "  --gpus N            Simulated GPUs, 1..64 (default: 4)\n"
                            "  --metrics N[,N...]  Metrics per GPU, 0..4 (default: 2); repeat a list across GPUs\n"
                            "  --extra-rows N      Extra info rows per header, 0..3 (default: 0)\n"
+                           "  --sriov-vfs N,...   VFs of GPU 0, or of each GPU of a list, 0..63 (default: 0)\n"
                            "  --legacy-layout     Start with all headers above all charts\n"
                            "  --no-headers        Hide device headers\n"
                            "  -p, --no-plot       Hide plots, keeping the selected metrics\n"
@@ -78,6 +82,25 @@ static bool parse_metrics(const char *text, unsigned counts[MAX_CHARTS], unsigne
       return true;
     if (*text++ != ',' || !*text)
       return false;
+  }
+  return false;
+}
+
+// The VFs of the GPUs, in order: "4" or "4,0,8". The GPUs after the list
+// have none.
+static bool parse_sriov_vfs(const char *text, unsigned counts[MAX_CHARTS], unsigned *count) {
+  *count = 0;
+  while (*count < MAX_CHARTS && *text >= '0' && *text <= '9') {
+    char *end;
+    unsigned long parsed = strtoul(text, &end, 10);
+    if (parsed > PREVIEW_MAX_SRIOV_VFS)
+      return false;
+    counts[(*count)++] = (unsigned)parsed;
+    if (!*end)
+      return true;
+    if (*end != ',' || !end[1])
+      return false;
+    text = end + 1;
   }
   return false;
 }
@@ -138,6 +161,36 @@ static int read_preview_key(enum preview_input_state *state, unsigned interval) 
 
 static unsigned wave(double seconds, unsigned device, double offset) {
   return (unsigned)(50.0 + 40.0 * sin(seconds * 0.7 + device * 1.3 + offset));
+}
+
+// The PF's own work, then VFs alternately driven by xe on the host and passed
+// to a virtual machine. The second process of the GPU runs on VF1.
+static void initialize_simulated_sriov(struct simulated_gpu *gpu, unsigned id, unsigned vfs) {
+  if (!vfs)
+    return;
+  gpu->info.sriov_functions = gpu->functions;
+  gpu->info.sriov_function_count = vfs + 1;
+  gpu->info.static_info.encode_decode_shared = true;
+  for (unsigned fn = 0; fn <= vfs; ++fn) {
+    snprintf(gpu->functions[fn].pdev, sizeof(gpu->functions[fn].pdev), "0000:%02x:00.%u", (id + 1) & 0xff, fn);
+    snprintf(gpu->functions[fn].driver, sizeof(gpu->functions[fn].driver), "%s", fn % 2 || !fn ? "xe" : "vfio-pci");
+  }
+  gpu->processes[1].sriov_function = 1;
+}
+
+static void update_simulated_sriov(struct simulated_gpu *gpu, unsigned id, double seconds) {
+  for (unsigned fn = 0; fn < gpu->info.sriov_function_count; ++fn) {
+    struct gpu_sriov_function *function = &gpu->functions[fn];
+    function->gpu_util_valid = function->decoder_valid = function->encoder_valid = true;
+    // Each GPU has values of its own
+    unsigned wave_id = fn + 5 * id;
+    function->gpu_util_rate = wave(seconds, wave_id, 0.5) / 2;
+    function->encoder_rate = function->decoder_rate = wave(seconds, wave_id, 2.5) / 4;
+    // The memory of a VF is only known when its driver runs on the host
+    function->memory_valid = fn && !strcmp(function->driver, "xe");
+    function->total_memory = 4ull * 1024 * 1024 * 1024;
+    function->used_memory = function->total_memory * wave(seconds * 0.4, wave_id, 1.0) / 100;
+  }
 }
 
 static void initialize_simulated_gpu(struct simulated_gpu *gpu, unsigned id, unsigned extra_rows) {
@@ -215,6 +268,7 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
     SET_GPUINFO_PROCESS(process, gpu_memory_usage, info->used_memory / (i + 2));
     SET_GPUINFO_PROCESS(process, gpu_memory_percentage, memory / (i + 2));
   }
+  update_simulated_sriov(gpu, id, seconds);
 }
 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
@@ -432,10 +486,12 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
 
 int main(int argc, char **argv) {
   unsigned gpu_count = 4, metric_counts[MAX_CHARTS] = {2}, metric_count = 1, extra_rows = 0;
+  unsigned sriov_vfs[MAX_CHARTS] = {0}, sriov_vfs_count = 0;
   bool original_layout = false, hide_processes = false, hide_headers = false, hide_plots = false;
   static const struct option options[] = {{"gpus", required_argument, NULL, 'g'},
                                           {"metrics", required_argument, NULL, 'm'},
                                           {"extra-rows", required_argument, NULL, 'e'},
+                                          {"sriov-vfs", required_argument, NULL, 'v'},
                                           {"legacy-layout", no_argument, NULL, 'l'},
                                           {"no-headers", no_argument, NULL, 'H'},
                                           {"no-plot", no_argument, NULL, 'p'},
@@ -455,6 +511,10 @@ int main(int argc, char **argv) {
       break;
     case 'e':
       if (!parse_unsigned(optarg, 0, 3, &extra_rows))
+        goto invalid_arguments;
+      break;
+    case 'v':
+      if (!parse_sriov_vfs(optarg, sriov_vfs, &sriov_vfs_count))
         goto invalid_arguments;
       break;
     case 'l':
@@ -501,6 +561,8 @@ int main(int argc, char **argv) {
   LIST_HEAD(unmonitored);
   for (unsigned i = 0; i < gpu_count; ++i) {
     initialize_simulated_gpu(&gpus[i], i, extra_rows);
+    if (i < sriov_vfs_count)
+      initialize_simulated_sriov(&gpus[i], i, sriov_vfs[i]);
     update_simulated_gpu(&gpus[i], i, 0.0);
     list_add_tail(&gpus[i].info.list, &monitored);
   }
