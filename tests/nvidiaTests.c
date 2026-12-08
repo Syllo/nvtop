@@ -6,6 +6,11 @@
 #include "../src/extract_gpuinfo_nvidia.c"
 #include "nvtop/extract_gpuinfo.h"
 
+#include <ftw.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #define CHECK(condition)                                                                                               \
   do {                                                                                                                 \
     if (!(condition)) {                                                                                                \
@@ -1270,6 +1275,124 @@ static bool hotspot_temp_unavailable(void) {
   return true;
 }
 
+/* A Jetson on JetPack 6 with a card in its PCIe slot: NVML lists the GPU of nvgpu at 0000:00:00.0, where the PCIe root
+ * port of Tegra is (an NVIDIA bridge), and the card at 0001:0A:00.0, in the upper case NVML writes. A third device, for
+ * one case only, is at the address of a display controller of another vendor. */
+static const char *const nvml_bus_ids[] = {"0000:00:00.0", "0001:0A:00.0", "0002:01:00.0"};
+
+static unsigned nvml_device_count;
+
+static nvmlReturn_t device_count(unsigned *count) {
+  *count = nvml_device_count;
+  return NVML_SUCCESS;
+}
+
+static nvmlReturn_t device_by_index(unsigned index, nvmlDevice_t *device) {
+  *device = (nvmlDevice_t)(uintptr_t)(index + 1);
+  return NVML_SUCCESS;
+}
+
+static nvmlReturn_t pci_info_of(nvmlDevice_t device, nvmlPciInfo_t *pci_info) {
+  memset(pci_info, 0, sizeof(*pci_info));
+  snprintf(pci_info->busIdLegacy, sizeof(pci_info->busIdLegacy), "%s", nvml_bus_ids[(uintptr_t)device - 1]);
+  return NVML_SUCCESS;
+}
+
+static bool write_fixture(const char *root, const char *file, const char *content) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/%s", root, file);
+  FILE *fp = fopen(path, "w");
+  if (!fp)
+    return false;
+  bool ok = fputs(content, fp) >= 0;
+  return fclose(fp) == 0 && ok;
+}
+
+static bool make_fixture_dir(const char *root, const char *dir) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/%s", root, dir);
+  return mkdir(path, 0700) == 0;
+}
+
+static int remove_fixture_entry(const char *path, const struct stat *sb, int flag, struct FTW *ftw) {
+  (void)sb;
+  (void)flag;
+  (void)ftw;
+  return remove(path);
+}
+
+/* The PCI devices of the NVML devices kept, in their order. */
+static bool enumerated(const char *expected_first, const char *expected_second, unsigned expected_count) {
+  LIST_HEAD(devices);
+  unsigned count = 99;
+  bool ok = gpuinfo_nvidia_get_device_handles(&devices, &count) && count == expected_count;
+  struct gpu_info *device;
+  unsigned i = 0;
+  list_for_each_entry(device, &devices, list) {
+    const char *expected = i++ ? expected_second : expected_first;
+    ok = ok && expected && !strcmp(device->pdev, expected);
+  }
+  struct gpu_info_nvidia *allocated, *tmp;
+  list_for_each_entry_safe(allocated, tmp, &allocations, allocate_list) {
+    list_del(&allocated->allocate_list);
+    free(allocated);
+  }
+  return ok && i == expected_count;
+}
+
+/* Where nvgpu has a GPU bound, the NVML device that is no NVIDIA display controller of the PCI bus is left to the Tegra
+ * backend; elsewhere every NVML device is kept. A build without TEGRA_SUPPORT has no such check at all, which only
+ * building it tells. */
+static bool nvgpu_duplicate(void) {
+  char root[] = "/tmp/nvtop-nvgpu-XXXXXX", link[PATH_MAX];
+  CHECK(mkdtemp(root));
+  static const char *const dirs[] = {"platform",         "platform/17000000.gpu", "gk20a",           "pci",
+                                     "pci/0000:00:00.0", "pci/0001:0a:00.0",      "pci/0002:01:00.0"};
+  for (unsigned i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i)
+    CHECK(make_fixture_dir(root, dirs[i]));
+  CHECK(write_fixture(root, "gk20a/bind", ""));
+  CHECK(write_fixture(root, "pci/0000:00:00.0/vendor", "0x10de\n"));
+  CHECK(write_fixture(root, "pci/0000:00:00.0/class", "0x060400\n"));
+  CHECK(write_fixture(root, "pci/0001:0a:00.0/vendor", "0x10de\n"));
+  CHECK(write_fixture(root, "pci/0001:0a:00.0/class", "0x030000\n"));
+  CHECK(write_fixture(root, "pci/0002:01:00.0/vendor", "0x1a03\n"));
+  CHECK(write_fixture(root, "pci/0002:01:00.0/class", "0x030000\n"));
+
+  char driver_dir[PATH_MAX], pci_dir[PATH_MAX];
+  snprintf(driver_dir, sizeof(driver_dir), "%s/gk20a", root);
+  snprintf(pci_dir, sizeof(pci_dir), "%s/pci", root);
+  nvidia_nvgpu_driver_dir = driver_dir;
+  nvidia_pci_devices_dir = pci_dir;
+  libnvidia_ml_handle = (void *)1;
+  nvml_device_count = 2;
+  nvmlDeviceGetCount = device_count;
+  nvmlDeviceGetHandleByIndex = device_by_index;
+  nvmlDeviceGetPciInfo = pci_info_of;
+
+  /* The driver is loaded but has no device: both are kept. */
+  bool ok = enumerated("0000:00:00.0", "0001:0A:00.0", 2);
+  /* A device without the subsystem link of a bus device is not bound. */
+  snprintf(link, sizeof(link), "%s/gk20a/17000000.gpu", root);
+  ok = ok && symlink("../platform/17000000.gpu", link) == 0 && enumerated("0000:00:00.0", "0001:0A:00.0", 2);
+  /* Bound: the GPU of nvgpu is left out, the card is kept. */
+  ok = ok && make_fixture_dir(root, "platform/17000000.gpu/subsystem") && enumerated("0001:0A:00.0", NULL, 1);
+  /* A display controller of another vendor at the address NVML gives is no NVIDIA GPU either. */
+  nvml_device_count = 3;
+  ok = ok && enumerated("0001:0A:00.0", NULL, 1);
+  /* Without the card nothing is left, and the Tegra backend shows the GPU. */
+  nvml_device_count = 1;
+  ok = ok && enumerated(NULL, NULL, 0);
+  nvml_device_count = 2;
+  /* A system without the gk20a driver, as any other than a Jetson: every NVML device is kept. */
+  snprintf(driver_dir, sizeof(driver_dir), "%s/no-gk20a", root);
+  ok = ok && enumerated("0000:00:00.0", "0001:0A:00.0", 2);
+
+  libnvidia_ml_handle = NULL;
+  nftw(root, remove_fixture_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return ok;
+}
+
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -1300,6 +1423,7 @@ int main(int argc, char **argv) {
       {"fan_count_zero", fan_count_zero},
       {"hotspot_temp", hotspot_temp},
       {"mem_temp_field_types", mem_temp_field_types},
+      {"nvgpu_duplicate", nvgpu_duplicate},
       {"hotspot_temp_unavailable", hotspot_temp_unavailable},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
