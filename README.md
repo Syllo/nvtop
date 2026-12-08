@@ -347,8 +347,8 @@ the Kepler generation onward are generally supported; see the
 [NVML documentation](http://docs.nvidia.com/deploy/nvml-api/nvml-api-reference.html#nvml-api-reference)
 for compatibility details.
 
-The integrated GPU of Jetson modules has no NVML; see
-[NVIDIA Tegra](#nvidia-tegra).
+The integrated GPU of Jetson modules driven by `nvgpu` (Xavier, Orin) is
+monitored without NVML; see [NVIDIA Tegra](#nvidia-tegra).
 
 GPUs that report their memory temperature (datacenter GPUs) show it after the
 memory clock, as in `MEM 1215MHz  38°C`. It turns yellow within 5°C of the
@@ -441,64 +441,33 @@ temperature, and utilization.
 
 ### NVIDIA Tegra
 
-The integrated GPU of NVIDIA Jetson modules is supported where a device is
-bound to the `gk20a` driver (`nvgpu`) of Linux for Tegra, from its sysfs and
-debugfs files; NVML is not needed. It has been tested on a Jetson AGX Xavier
-with L4T R35.7 (kernel 5.10). Other modules show what their kernel exposes
-under the same names; the thermal zone and the power rail of Orin are looked
-for by the names NVIDIA documents, and were not tested.
+The integrated GPU of NVIDIA Jetson modules running Linux for Tegra (the
+`nvgpu` driver) is supported without NVML or any extra library. It has been
+tested on a Jetson AGX Xavier with JetPack 5 (L4T R35.7). Other Jetson modules
+are expected to work but have not been tested.
 
-| Information | Source | Requires |
-| --- | --- | --- |
-| GPU utilization | `counters` of the GPU device, or its `load` | |
-| GPU clock | devfreq of the GPU device | |
-| Encode and decode utilization | `load` of the NVENC and NVDEC devices | |
-| Memory clock and its maximum | clock `emc` in debugfs, `nvpmodel_emc_cap` | readable debugfs (root) |
-| Temperature, slowdown and shutdown thresholds | thermal zone of the GPU | |
-| Fan speed | `pwmfan` and `pwm_tach` hwmon devices | |
-| Power | rail of the GPU of the `ina3221` hwmon device | root |
-| Processes and nvmap memory | nvmap client list in debugfs | readable debugfs (root), initial PID namespace |
+| Metric | Requires |
+| --- | --- |
+| GPU utilization, clock and temperature | |
+| Encode and decode utilization | |
+| Fan speed | |
+| Power | root |
+| Memory clock | root |
+| Processes and their GPU memory | root |
 
-The GPU utilization is the share of busy cycles between two refreshes, when
-the cycle counters moved as the time between them makes expect. Otherwise,
-as at the first refresh, after the GPU was powered off, or after too long for
-the counters to tell, the `load` file is shown, which only covers some
-milliseconds. A reset of the counters by another program, or a GPU powered
-off and on, in the very interval a difference is first taken, is not noticed.
+Utilization is reported for the whole GPU: Tegra does not report per-process
+utilization, nor whether a process uses the GPU for graphics or compute. The
+fan is the module's fan, which cools the whole SoC, and power is only shown on
+modules where the GPU has its own power rail.
 
-The video engines only have such a `load` file. A thread reads it at a nominal
-20 ms and NVTOP shows the mean of the reads since the previous refresh: a
-sample of the load, not a measure of it, and nothing at the first refresh.
-With two encoders or decoders, the rate is their average and the busiest one
-is shown behind it.
+The GPU shares the system RAM. As root, NVTOP lists the processes holding GPU
+memory and `MEM` shows their total; this memory also includes the buffers of
+the camera and video engines. Otherwise `MEM` shows the system RAM usage and no
+process is listed. Processes are not listed inside a container with its own
+PID namespace, nor from the Snap, which cannot read the memory clock either.
 
-The memory clock is the one of the RAM, which the GPU shares (the EMC clock).
-Its rate needs root. Its maximum is the lowest of the highest rate of the
-clock and of the limits the power mode sets, and is only shown with the rate.
-The fan is the one of the module, which cools the whole SoC. Power is only
-shown where the GPU has a rail of its own.
-
-The GPU shares the RAM of the system, and Linux for Tegra only accounts what is
-allocated through nvmap, in debugfs. Where NVTOP can read
-`/sys/kernel/debug/nvmap/iovmm/clients`, which needs root, it lists the nvmap
-memory of each process, and `MEM` shows their sum as the used memory. This is
-the nvmap memory of the user clients, not of the GPU alone: it includes what
-they allocated for the camera and the video engines, and leaves out what the
-kernel holds. Otherwise NVTOP shows the [system RAM](#reading-the-display) and
-no process.
-
-The client list has the PID and the name of the process that opened each
-client, in the PID namespace of the host. A client is listed only while the
-process of that PID still has that name, and no process is listed in a
-container with its own PID namespace, even with the debugfs of the host.
-
-The strict Snap does not give access to these debugfs files or to
-`nvpmodel_emc_cap`, also when run as root: there, the memory clock, the
-processes and their memory are not shown.
-
-Tegra reports no utilization per process, and does not tell which processes
-use the GPU for graphics or for compute. The load of the video image
-compositor (VIC) is not shown.
+Refresh intervals shorter than half a second keep the GPU from powering down
+while NVTOP runs.
 
 ### MetaX
 

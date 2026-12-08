@@ -439,6 +439,13 @@ static void tegra_check_sensors(struct gpu_info_tegra *gpu_info) {
 // ones bound to a driver whose compatible is the one of an encoder or of a
 // decoder, whatever can be read of them now. Platform devices are named after
 // their address, so that these paths do not change.
+//
+// The load files come from nvhost (L4T r35 and before). In L4T r36 (JetPack
+// 6), the engines are driven by the host1x and tegra-drm drivers of
+// nvidia-oot, whose nvdec.c and nvenc.c have no load file: the load of their
+// activity monitor is only given to devfreq and to debugfs (usage). So no
+// engine is expected to be found there, and no encode or decode utilization
+// shown. This was read from the sources, not tried on an Orin.
 static void tegra_find_video_engines(struct tegra_engines engines[TEGRA_ENGINE_KINDS]) {
   DIR *dir = opendir(tegra_platform_devices_dir);
   if (!dir)
@@ -506,6 +513,18 @@ static void tegra_sampler_free(struct tegra_sampler *sampler) {
 // read fifty times a second: they are kept open and read again from their
 // start, which costs a fraction of opening them each time. A file that fails
 // is opened again at the next read. A value above 1000 is no load.
+//
+// Reading this often does not keep the engines powered, unlike reading the
+// counters of the GPU (see gpuinfo_tegra_refresh_dynamic_info()). In nvhost
+// of L4T r35, the load file (nvhost_scale_load_show()) only calls
+// host1x_actmon_avg_norm(), which takes no runtime PM reference on the
+// engine. While the engine is powered off, its activity monitor is not
+// ACTMON_READY (the runtime suspend of the engine deinitializes it), and the
+// read returns 0 without touching the hardware. While the engine is on, the
+// read holds host1x, which the engine needs anyway, for the time of one
+// register read: host1x can then stay up for at most its autosuspend delay
+// (50 ms on Tegra194) after the engine goes off. What remains is the CPU time
+// of four reads every 20 ms.
 static bool tegra_read_engine_load(struct tegra_engines *engines, unsigned i, unsigned long long *load) {
   char line[32];
   if (engines->load_fd[i] < 0)
@@ -877,6 +896,11 @@ void gpuinfo_tegra_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 
   // The utilization of the whole GPU is the only one there is, so the
   // processes have nothing to add to it.
+  //
+  // A read of the counters or of the load file of a powered GPU goes through
+  // gk20a_busy() and gk20a_idle() in nvgpu, which postpone its power gating by
+  // the railgate delay (500 ms on gv11b). Refreshes closer than that keep the
+  // GPU powered while nvtop runs; the README tells the users.
   gpu_info->base.gpu_util_rate_measured = false;
   if (tegra_gpu_utilization(gpu_info, &rate)) {
     SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, rate);
