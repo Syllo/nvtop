@@ -326,10 +326,15 @@ Linux 6.15. On Arc B series, since Linux 7.0, the GPU and memory temperatures
 turn yellow and red as they near their limits.
 
 With `xe`, the SR-IOV virtual functions of a GPU are shown under its physical
-function, including those passed to a virtual machine. Their utilization
-requires `CAP_PERFMON` and Linux 6.16 or newer. Their memory and processes are
-only shown for virtual functions that the `xe` driver runs on the host.
-Configure virtual functions before starting NVTOP; changing their number while
+function, including those passed to a virtual machine. The process list
+becomes a tree: each device has a row with its own values and its processes
+below it, followed by a row for each virtual function with its processes below
+it. The other GPUs take the same tree. **Process tree** in F2 → Processes is
+**Auto** by default, the tree only with virtual functions; **Always** shows it
+without them too. The utilization of the virtual functions requires
+`CAP_PERFMON` and Linux 6.16 or newer. Their memory and processes are only
+shown for virtual functions that the `xe` driver runs on the host. Configure
+virtual functions before starting NVTOP; changing their number while
 monitoring causes NVTOP to exit. Monitoring a GPU with virtual functions keeps
 it from entering its deepest idle power state; deselect it in setup to allow
 that state.

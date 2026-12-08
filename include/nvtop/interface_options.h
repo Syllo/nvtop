@@ -38,6 +38,14 @@ typedef struct {
   struct gpu_info *linkedGpu; // The gpu to which this option apply
 } nvtop_interface_gpu_opts;
 
+// When the process list is a tree, each device with a row of its own and its
+// processes below it
+enum nvtop_process_tree {
+  nvtop_process_tree_auto = 0, // Only when a monitored device has SR-IOV virtual functions
+  nvtop_process_tree_always,   // Also without virtual functions, in the same display
+  nvtop_process_tree_count,
+};
+
 typedef struct nvtop_interface_option_struct {
   bool
       plot_left_to_right; // true to reverse the plot refresh direction defines inactivity (0 use rate) before hiding it
@@ -77,6 +85,7 @@ typedef struct nvtop_interface_option_struct {
   bool plot_legend_values;                          // Append the latest value to each plot legend
   bool hide_processes_list;                         // Hide processes list
   bool dynamic_memory_units;                        // Scale process memory units automatically
+  enum nvtop_process_tree process_tree;             // When the process list is a tree
   unsigned char gpu_plot_color_idx[MAX_LINES_PER_PLOT]; // index into plot_color_names[] per plot slot
   enum nvtop_plot_style plot_style;                     // How the graph lines are rendered
   enum nvtop_meter_style meter_style;                   // How the utilization meters are rendered

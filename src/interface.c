@@ -1555,44 +1555,175 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
   }
 }
 
+// The process list, merged over the devices. As a tree, which it always is
+// when a device is an SR-IOV PF with VFs, each device has a row with its own
+// values, under which come the processes of the device (of its PF), then for
+// each VF a row with the VF's own values followed by the VF's processes.
 typedef struct {
   unsigned processes_count;
   struct gpuid_and_process {
     unsigned gpu_id;
+    unsigned sriov_function; // See gpu_process.sriov_function
+    // The row of a device or of an SR-IOV VF: its process holds the values of
+    // the device or of the VF, it is no process of its own
+    bool device_row, function_row;
+    // The place in the tree, set once the list is sorted: a row belongs to the
+    // last function of its device (for function 0, the device has no VF row),
+    // and a process is the last one of its function
+    bool last_function, last_in_function;
     struct gpu_process *process;
+    const struct gpu_info *device;             // The device of a device row
+    const struct gpu_sriov_function *function; // The VF of a VF row
   } *processes;
+  struct gpu_process *info_rows; // What the processes of the device and VF rows point to
+  bool tree;
 } all_processes;
 
+static bool is_info_row(const struct gpuid_and_process *entry) { return entry->device_row || entry->function_row; }
+
+// The values of a device, shown in its row of the process list like those of
+// a process. They are those of its header: the same memory, the system RAM
+// where the header shows it, and the same truncated percentage.
+static void fill_device_row(struct gpu_process *row, const struct gpu_info *device, bool show_system_memory) {
+  const struct gpuinfo_dynamic_info *values = &device->dynamic_info;
+  memset(row, 0, sizeof(*row));
+  row->type = gpu_process_unknown;
+  if (GPUINFO_DYNAMIC_FIELD_VALID(values, gpu_util_rate))
+    SET_GPUINFO_PROCESS(row, gpu_usage, values->gpu_util_rate);
+  if (GPUINFO_DYNAMIC_FIELD_VALID(values, encoder_rate) && !device->static_info.encode_decode_shared)
+    SET_GPUINFO_PROCESS(row, encode_usage, values->encoder_rate);
+  if (GPUINFO_DYNAMIC_FIELD_VALID(values, decoder_rate))
+    SET_GPUINFO_PROCESS(row, decode_usage, values->decoder_rate);
+  struct gpuinfo_memory_display memory = gpuinfo_get_memory_display(device, show_system_memory);
+  if (memory.total_memory_valid && memory.used_memory_valid) {
+    SET_GPUINFO_PROCESS(row, gpu_memory_usage, memory.used_memory);
+    SET_GPUINFO_PROCESS(row, gpu_memory_percentage,
+                        memory.total_memory ? (unsigned)(100. * memory.used_memory / memory.total_memory) : 0);
+  }
+}
+
+// The values of an SR-IOV VF, shown in its row of the process list like those
+// of a process
+static void fill_function_row(struct gpu_process *row, const struct gpu_info *device, unsigned function) {
+  const struct gpu_sriov_function *values = &device->sriov_functions[function];
+  memset(row, 0, sizeof(*row));
+  row->type = gpu_process_unknown;
+  row->sriov_function = function;
+  if (values->gpu_util_valid)
+    SET_GPUINFO_PROCESS(row, gpu_usage, values->gpu_util_rate);
+  // A shared video engine is reported as decode, as the processes do
+  if (values->encoder_valid && !device->static_info.encode_decode_shared)
+    SET_GPUINFO_PROCESS(row, encode_usage, values->encoder_rate);
+  if (values->decoder_valid)
+    SET_GPUINFO_PROCESS(row, decode_usage, values->decoder_rate);
+  if (values->memory_valid) {
+    SET_GPUINFO_PROCESS(row, gpu_memory_usage, values->used_memory);
+    if (values->total_memory && values->used_memory <= values->total_memory)
+      SET_GPUINFO_PROCESS(row, gpu_memory_percentage,
+                          (unsigned)((values->used_memory * 100 + values->total_memory / 2) / values->total_memory));
+  }
+}
+
 static all_processes all_processes_array(struct list_head *devices, const struct nvtop_interface *interface) {
-  unsigned total_processes_count = 0;
+  unsigned total_processes_count = 0, function_rows_count = 0, devices_count = 0;
   struct gpu_info *device;
   unsigned dev_id = 0;
 
-  list_for_each_entry(device, devices, list) { total_processes_count += device->processes_count; }
+  list_for_each_entry(device, devices, list) {
+    total_processes_count += device->processes_count;
+    devices_count++;
+    if (device->sriov_function_count > 1)
+      function_rows_count += device->sriov_function_count - 1;
+  }
+  // The VFs need the tree, the other devices take it on for the list to read
+  // the same. Always shows that same tree without VFs.
+  const bool tree = function_rows_count > 0 || interface->options.process_tree == nvtop_process_tree_always;
+  const unsigned info_rows_count = tree ? devices_count + function_rows_count : 0;
+  total_processes_count += info_rows_count;
 
-  all_processes merged_devices_processes;
-  merged_devices_processes.processes_count = total_processes_count;
+  all_processes merged_devices_processes = {.processes_count = total_processes_count, .tree = tree};
   if (total_processes_count) {
-    merged_devices_processes.processes = malloc(total_processes_count * sizeof(*merged_devices_processes.processes));
+    merged_devices_processes.processes = calloc(total_processes_count, sizeof(*merged_devices_processes.processes));
     if (!merged_devices_processes.processes) {
       perror("Cannot allocate memory: ");
       exit(EXIT_FAILURE);
     }
-  } else {
-    merged_devices_processes.processes = NULL;
+  }
+  if (info_rows_count) {
+    merged_devices_processes.info_rows = malloc(info_rows_count * sizeof(*merged_devices_processes.info_rows));
+    if (!merged_devices_processes.info_rows) {
+      perror("Cannot allocate memory: ");
+      exit(EXIT_FAILURE);
+    }
   }
 
-  size_t offset = 0;
+  // In the order of the tree, which an unsorted list keeps
+  size_t offset = 0, info_row = 0;
   list_for_each_entry(device, devices, list) {
-    for (unsigned int j = 0; j < device->processes_count; ++j) {
-      merged_devices_processes.processes[offset].gpu_id = dev_id;
-      merged_devices_processes.processes[offset++].process = &device->processes[j];
+    unsigned functions = device->sriov_function_count ? device->sriov_function_count : 1;
+    if (tree) {
+      struct gpuid_and_process *entry = &merged_devices_processes.processes[offset++];
+      const nvtop_interface_gpu_opts *gpu_opts =
+          interface->options.gpu_specific_opts ? &interface->options.gpu_specific_opts[dev_id] : NULL;
+      fill_device_row(&merged_devices_processes.info_rows[info_row], device, gpu_opts && gpu_opts->show_system_memory);
+      entry->gpu_id = dev_id;
+      entry->device_row = true;
+      entry->device = device;
+      entry->process = &merged_devices_processes.info_rows[info_row++];
+    }
+    for (unsigned function = 0; function < functions; ++function) {
+      if (function) {
+        struct gpuid_and_process *entry = &merged_devices_processes.processes[offset++];
+        fill_function_row(&merged_devices_processes.info_rows[info_row], device, function);
+        entry->gpu_id = dev_id;
+        entry->sriov_function = function;
+        entry->function_row = true;
+        entry->function = &device->sriov_functions[function];
+        entry->process = &merged_devices_processes.info_rows[info_row++];
+      }
+      for (unsigned int j = 0; j < device->processes_count; ++j) {
+        // A process of a function the device does not list stays with the device
+        unsigned process_function =
+            device->processes[j].sriov_function < functions ? device->processes[j].sriov_function : 0;
+        if (process_function != function)
+          continue;
+        merged_devices_processes.processes[offset].gpu_id = dev_id;
+        merged_devices_processes.processes[offset].sriov_function = function;
+        merged_devices_processes.processes[offset++].process = &device->processes[j];
+      }
     }
 
     dev_id++;
   }
 
   return merged_devices_processes;
+}
+
+static void free_all_processes(all_processes *all_procs) {
+  free(all_procs->processes);
+  free(all_procs->info_rows);
+}
+
+// Marks the place of each row in the tree of a sorted list, in which the rows
+// of a device, and then of a function, follow each other
+static void compute_process_tree(all_processes *all_procs) {
+  struct gpuid_and_process *processes = all_procs->processes;
+  unsigned count = all_procs->processes_count;
+  for (unsigned first = 0; first < count;) {
+    unsigned end = first;
+    unsigned last_function = 0;
+    while (end < count && processes[end].gpu_id == processes[first].gpu_id) {
+      if (processes[end].sriov_function > last_function)
+        last_function = processes[end].sriov_function;
+      end++;
+    }
+    for (unsigned i = first; i < end; ++i) {
+      processes[i].last_function = processes[i].sriov_function == last_function;
+      processes[i].last_in_function = !is_info_row(&processes[i]) &&
+                                      (i + 1 == end || processes[i + 1].sriov_function != processes[i].sriov_function);
+    }
+    first = end;
+  }
 }
 
 static int compare_process_field(const struct gpuid_and_process *p1, const struct gpuid_and_process *p2,
@@ -1658,9 +1789,25 @@ static int compare_process_field(const struct gpuid_and_process *p1, const struc
 
 // qsort has no context argument; process sorting runs synchronously in the UI.
 static const nvtop_interface_option *process_sort_options;
+static bool process_sort_tree;
 
 static int compare_processes(const void *pp1, const void *pp2) {
   const struct gpuid_and_process *p1 = pp1, *p2 = pp2;
+  // The tree keeps the rows of a device, then of a function, together: the
+  // processes are only sorted within them. The order of the groups does not
+  // follow the sort direction. Grouping by device is required for the tree,
+  // for every device: the rows of a PF must stay in one block, and the
+  // processes of the other devices have no place to sort into around it.
+  if (process_sort_tree) {
+    if (p1->gpu_id != p2->gpu_id)
+      return p1->gpu_id < p2->gpu_id ? -1 : 1;
+    if (p1->device_row != p2->device_row)
+      return p1->device_row ? -1 : 1;
+    if (p1->sriov_function != p2->sriov_function)
+      return p1->sriov_function < p2->sriov_function ? -1 : 1;
+    if (p1->function_row != p2->function_row)
+      return p1->function_row ? -1 : 1;
+  }
   for (unsigned i = 0; i < process_sort_options->process_sort_count; ++i) {
     int comparison = compare_process_field(p1, p2, process_sort_options->process_sort_fields[i],
                                            process_sort_options->sort_descending_order);
@@ -1673,11 +1820,18 @@ static int compare_processes(const void *pp1, const void *pp2) {
 }
 
 static void sort_process(all_processes all_procs, const nvtop_interface_option *options) {
-  if (!all_procs.processes_count || !all_procs.processes || !options->process_sort_count)
+  if (!all_procs.processes_count || !all_procs.processes)
     return;
-  process_sort_options = options;
-  qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), compare_processes);
-  process_sort_options = NULL;
+  // Without sort fields, the list keeps the order it was built in
+  if (options->process_sort_count) {
+    process_sort_options = options;
+    process_sort_tree = all_procs.tree;
+    qsort(all_procs.processes, all_procs.processes_count, sizeof(*all_procs.processes), compare_processes);
+    process_sort_options = NULL;
+    process_sort_tree = false;
+  }
+  if (all_procs.tree)
+    compute_process_tree(&all_procs);
 }
 
 // The filter query is typed in the shortcut bar, hence the process list keeps its full width
@@ -1730,6 +1884,12 @@ static void filter_processes(all_processes *all_procs, struct nvtop_interface *i
   unsigned kept = 0;
   for (unsigned procId = 0; procId < all_procs->processes_count; ++procId) {
     struct gpu_process *process = all_procs->processes[procId].process;
+    // The rows of the devices and VFs stay, so a VF used from a virtual
+    // machine is still shown
+    if (is_info_row(&all_procs->processes[procId])) {
+      all_procs->processes[kept++] = all_procs->processes[procId];
+      continue;
+    }
     if (options->filter_nvtop_pid && process->pid == nvtop_pid)
       continue;
     if (!process_matches_options(process, options))
@@ -1767,9 +1927,23 @@ static void update_selected_offset_with_window_size(unsigned int *selected_row, 
 #define process_buffer_line_size 8192
 static char process_print_buffer[process_buffer_line_size];
 
+// The tree glyphs under the device rows in the Command column
+static const char *process_tree_prefix(const struct gpuid_and_process *entry, bool tree, bool box_drawing) {
+  if (!tree || entry->device_row)
+    return "";
+  if (!entry->sriov_function)
+    return entry->last_function && entry->last_in_function ? (box_drawing ? "└─ " : "`- ")
+                                                           : (box_drawing ? "├─ " : "|- ");
+  if (entry->function_row)
+    return entry->last_function ? (box_drawing ? "└─" : "`-") : (box_drawing ? "├─" : "|-");
+  if (entry->last_function)
+    return entry->last_in_function ? (box_drawing ? "  └─ " : "  `- ") : (box_drawing ? "  ├─ " : "  |- ");
+  return entry->last_in_function ? (box_drawing ? "│ └─ " : "| `- ") : (box_drawing ? "│ ├─ " : "| |- ");
+}
+
 static void print_processes_on_screen(all_processes all_procs, struct process_window *process,
                                       enum process_field sort_criterion, process_field_displayed fields_to_display,
-                                      bool dynamic_memory_units) {
+                                      bool dynamic_memory_units, bool box_drawing) {
   WINDOW *win = process_option_window_is_open(process) ? process->process_with_option_win : process->process_win;
   struct gpuid_and_process *processes = all_procs.processes;
 
@@ -1826,9 +2000,12 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     memset(process_print_buffer, 0, sizeof(process_print_buffer));
 
     printed = 0;
+    const bool function_row = processes[i].function_row, device_row = processes[i].device_row;
+    const bool info_row = function_row || device_row;
     if (process_is_field_displayed(process_pid, fields_to_display)) {
-      size_t size =
-          snprintf(pid_str, sizeof_process_field[process_pid] + 1, "%" PRIdMAX, (intmax_t)processes[i].process->pid);
+      size_t size = info_row ? (size_t)snprintf(pid_str, sizeof(pid_str), "-")
+                                 : (size_t)snprintf(pid_str, sizeof_process_field[process_pid] + 1, "%" PRIdMAX,
+                                                    (intmax_t)processes[i].process->pid);
       if (size == sizeof_process_field[process_pid] + 1)
         pid_str[sizeof_process_field[process_pid]] = '\0';
       printed += snprintf(&process_print_buffer[printed], process_buffer_line_size, "%*s ",
@@ -1837,7 +2014,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
 
     if (process_is_field_displayed(process_user, fields_to_display)) {
       const char *username;
-      if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, user_name)) {
+      if (info_row) {
+        username = "";
+      } else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, user_name)) {
         username = processes[i].process->user_name;
       } else {
         username = "N/A";
@@ -1854,7 +2033,15 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     if (process_is_field_displayed(process_type, fields_to_display)) {
-      if (processes[i].process->type == gpu_process_graphical_compute) {
+      if (device_row) {
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            sizeof_process_field[process_type], "DEV");
+      } else if (function_row) {
+        char function_name[sizeof_process_field[process_type] + 1];
+        snprintf(function_name, sizeof(function_name), "VF%u", processes[i].sriov_function);
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            sizeof_process_field[process_type], function_name);
+      } else if (processes[i].process->type == gpu_process_graphical_compute) {
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                             sizeof_process_field[process_type], "Both G+C");
       } else if (processes[i].process->type == gpu_process_graphical) {
@@ -1922,7 +2109,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     if (process_is_field_displayed(process_cpu_usage, fields_to_display)) {
-      if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cpu_usage))
+      if (info_row)
+        cpu_percent[0] = '\0';
+      else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cpu_usage))
         snprintf(cpu_percent, sizeof_process_field[process_cpu_usage] + 1, "%u%%", processes[i].process->cpu_usage);
       else
         snprintf(cpu_percent, sizeof_process_field[process_cpu_usage] + 1, "   N/A");
@@ -1931,7 +2120,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     if (process_is_field_displayed(process_cpu_mem_usage, fields_to_display)) {
-      if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cpu_memory_res)) {
+      if (info_row) {
+        cpu_mem[0] = '\0';
+      } else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cpu_memory_res)) {
         if (dynamic_memory_units)
           format_bytes(cpu_mem, sizeof(cpu_mem), processes[i].process->cpu_memory_res);
         else
@@ -1945,9 +2136,25 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     if (process_is_field_displayed(process_command, fields_to_display)) {
-      if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cmdline))
+      printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%s",
+                          process_tree_prefix(&processes[i], all_procs.tree, box_drawing));
+      if (device_row) {
+        const struct gpu_info *device = processes[i].device;
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%s",
+                            GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name)
+                                ? device->static_info.device_name
+                                : "N/A");
+        if (device->sriov_function_count)
+          printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, " %s PF+%uVF %s",
+                              box_drawing ? "◆" : "-", device->sriov_function_count - 1, box_drawing ? "◆" : "-");
+      } else if (function_row) {
+        const char *driver = processes[i].function->driver;
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "VF%u %s",
+                            processes[i].sriov_function, driver[0] ? driver : "no driver");
+      } else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cmdline)) {
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%.*s",
                             process_buffer_line_size - printed, processes[i].process->cmdline);
+      }
     }
 
     unsigned int write_at = i - start_at_process + 1;
@@ -1962,7 +2169,10 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
       mvwchgat(win, write_at, 0, -1, A_STANDOUT, cyan_color, NULL);
     } else {
       if (process_is_field_displayed(process_type, fields_to_display)) {
-        if (processes[i].process->type == gpu_process_graphical_compute) {
+        if (info_row) {
+          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
+                                end_col_process_type - (int)process->offset_column, 0, cyan_color);
+        } else if (processes[i].process->type == gpu_process_graphical_compute) {
           set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
                                 start_col_process_type - (int)process->offset_column + 4, 0, cyan_color);
           set_attribute_between(win, write_at, end_col_process_type - (int)process->offset_column - 3,
@@ -1991,6 +2201,20 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
 
 static void update_process_option_win(struct nvtop_interface *interface);
 
+// The selection goes over the rows of the devices and SR-IOV VFs too, so that
+// every row can be scrolled to, but these rows have no process to act on
+static void update_process_selection(const all_processes *all_procs, struct process_window *process) {
+  if (!all_procs->processes_count) {
+    process->selected_row = 0;
+    process->selected_pid = -1;
+    return;
+  }
+  if (process->selected_row >= all_procs->processes_count)
+    process->selected_row = all_procs->processes_count - 1;
+  const struct gpuid_and_process *selected = &all_procs->processes[process->selected_row];
+  process->selected_pid = is_info_row(selected) ? -1 : selected->process->pid;
+}
+
 static void draw_processes(struct list_head *devices, struct nvtop_interface *interface) {
   if (interface->options.hide_processes_list)
     return;
@@ -2011,14 +2235,7 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
   filter_processes(&all_procs, interface);
   sort_process(all_procs, &interface->options);
 
-  if (all_procs.processes_count > 0) {
-    if (interface->process.selected_row >= all_procs.processes_count)
-      interface->process.selected_row = all_procs.processes_count - 1;
-    interface->process.selected_pid = all_procs.processes[interface->process.selected_row].process->pid;
-  } else {
-    interface->process.selected_row = 0;
-    interface->process.selected_pid = -1;
-  }
+  update_process_selection(&all_procs, &interface->process);
 
   unsigned largest_username = 4;
   for (unsigned i = 0; i < all_procs.processes_count; ++i) {
@@ -2032,9 +2249,10 @@ static void draw_processes(struct list_head *devices, struct nvtop_interface *in
 
   print_processes_on_screen(all_procs, &interface->process,
                             interface->options.process_sort_count ? interface->options.process_sort_fields[0]
-                                                                 : process_field_count,
-                            interface->options.process_fields_displayed, interface->options.dynamic_memory_units);
-  free(all_procs.processes);
+                                                                  : process_field_count,
+                            interface->options.process_fields_displayed, interface->options.dynamic_memory_units,
+                            nvtop_meter_available_glyphs().box_drawing);
+  free_all_processes(&all_procs);
 }
 
 static const char *signalNames[] = {
@@ -2790,8 +3008,9 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     save_interface_options_to_config_file(interface->total_dev_count, &interface->options);
     break;
   case KEY_F(9):
+    // Nothing to kill on the row of an SR-IOV VF
     if (process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
-        interface->process.option_window.state == nvtop_option_state_hidden) {
+        interface->process.option_window.state == nvtop_option_state_hidden && interface->process.selected_pid > 0) {
       interface->process.option_window.state = nvtop_option_state_kill;
       interface->process.option_window.selected_row = 0;
       interface->process.option_window.last_key_was_number = false;

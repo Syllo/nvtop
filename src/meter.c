@@ -280,11 +280,12 @@ struct nvtop_meter_glyphs nvtop_meter_available_glyphs(void) {
     // The Linux console fonts have the full and half blocks, not the eighths.
     glyphs.eighth_blocks = utf8 && wcwidth((wchar_t)0x258F) == 1 && !nvtop_terminal_is_linux_console();
     glyphs.middle_dot = utf8 && wcwidth((wchar_t)0x00B7) == 1;
+    glyphs.box_drawing = utf8 && wcwidth((wchar_t)0x251C) == 1;
     known = true;
   }
   return glyphs;
 #else
-  return (struct nvtop_meter_glyphs){.eighth_blocks = false, .middle_dot = false};
+  return (struct nvtop_meter_glyphs){.eighth_blocks = false, .middle_dot = false, .box_drawing = false};
 #endif
 }
 

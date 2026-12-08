@@ -1652,6 +1652,42 @@ TEST(InterfaceOptions, MeterStyleConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
+TEST(InterfaceOptions, ProcessTreeConfig) {
+  char config_path[] = "interface-process-tree-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.process_tree = nvtop_process_tree_always;
+
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  FILE *config = fopen(config_path, "r");
+  ASSERT_NE(config, nullptr);
+  char line[256];
+  bool saved = false;
+  while (fgets(line, sizeof(line), config))
+    saved = saved || strcmp(line, "ProcessTree = Always\n") == 0;
+  fclose(config);
+  EXPECT_TRUE(saved);
+  options.process_tree = nvtop_process_tree_auto;
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.process_tree, nvtop_process_tree_always);
+
+  // An unknown value keeps the current one
+  config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fprintf(config, "[ProcessListOption]\nProcessTree = garbage\n");
+  fclose(config);
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.process_tree, nvtop_process_tree_always);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, MeterLevelsAndEffectiveLoadConfig) {
   char config_path[] = "interface-meter-levels-XXXXXX";
   int fd = mkstemp(config_path);

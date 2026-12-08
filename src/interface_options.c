@@ -145,6 +145,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
+  options->process_tree = nvtop_process_tree_auto;
   options->plot_legend_values = false;
   options->gpu_plot_color_idx[0] = 1;  // Cyan
   options->gpu_plot_color_idx[1] = 3;  // Yellow
@@ -343,6 +344,8 @@ static const char process_list_section[] = "ProcessListOption";
 static const char process_hide_nvtop_process_list[] = "HideNvtopProcessList";
 static const char process_hide_nvtop_process[] = "HideNvtopProcess";
 static const char process_value_dynamic_memory_units[] = "DynamicMemoryUnits";
+static const char process_tree[] = "ProcessTree";
+static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
 static const char process_show_graphical[] = "ShowGraphicalProcesses";
 static const char process_show_compute[] = "ShowComputeProcesses";
 static const char process_filter_user[] = "FilterUser";
@@ -504,6 +507,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, process_value_dynamic_memory_units) == 0) {
       parse_boolean_value(value, &ini_data->options->dynamic_memory_units);
+    }
+    if (strcmp(name, process_tree) == 0) {
+      for (unsigned i = 0; i < nvtop_process_tree_count; ++i) {
+        if (strcmp(value, process_tree_names[i]) == 0)
+          ini_data->options->process_tree = (enum nvtop_process_tree)i;
+      }
     }
     if (strcmp(name, process_show_graphical) == 0) {
       if (strcmp(value, "true") == 0) {
@@ -683,6 +692,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process_list, boolean_string(options->hide_processes_list));
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
+  fprintf(config_file, "%s = %s\n", process_tree, process_tree_names[options->process_tree]);
   // Save the configured filters, not those the command line set for this run.
   fprintf(config_file, "%s = %s\n", process_show_graphical,
           boolean_string(options->saved_process_filters.show_graphical_processes));

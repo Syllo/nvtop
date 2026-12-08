@@ -269,7 +269,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"General Options")
             session.send(b"jjjl")
             session.wait_for(b"Process List Options")
-            session.send(b"jjjjj\n")
+            session.send(b"jjjjjj\n")
             session.wait_for(b"Ctrl+U: Clear")
 
         try:

@@ -131,6 +131,7 @@ enum setup_proc_list_options {
   setup_proc_list_hide_process_list,
   setup_proc_list_hide_nvtop_process,
   setup_proc_list_dynamic_memory_units,
+  setup_proc_list_process_tree,
   setup_proc_list_show_graphical,
   setup_proc_list_show_compute,
   setup_proc_list_hide_users,
@@ -145,6 +146,7 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Don't display the process list",
     "Hide nvtop in the process list",
     "Dynamic memory units",
+    "Process tree (Auto: only with SR-IOV virtual functions)",
     "Show graphical processes",
     "Show compute processes",
     "Hide users",
@@ -791,6 +793,14 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
     mvwchgat(option_list_win, setup_proc_list_dynamic_memory_units + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
+  static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
+  mvwprintw(option_list_win, setup_proc_list_process_tree + 1, 0, "[%-6s] %s",
+            process_tree_names[interface->options.process_tree],
+            setup_proc_list_option_description[setup_proc_list_process_tree]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_process_tree) {
+    mvwchgat(option_list_win, setup_proc_list_process_tree + 1, 0, 8, A_STANDOUT, cyan_color, NULL);
+  }
   option_state = interface->options.show_graphical_processes;
   mvwprintw(option_list_win, setup_proc_list_show_graphical + 1, 0, "[%c] %s", option_state_char(option_state),
             setup_proc_list_option_description[setup_proc_list_show_graphical]);
@@ -1332,6 +1342,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.hide_processes_list = !interface->options.hide_processes_list;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
             interface->options.dynamic_memory_units = !interface->options.dynamic_memory_units;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_process_tree) {
+            interface->options.process_tree =
+                (enum nvtop_process_tree)((interface->options.process_tree + 1) % nvtop_process_tree_count);
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
             interface->options.show_graphical_processes = !interface->options.show_graphical_processes;
             interface->options.saved_process_filters.show_graphical_processes =

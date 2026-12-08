@@ -78,6 +78,23 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelDisplayTests)
   add_test(NAME Intel.display COMMAND intelDisplayTests)
   set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_executable(sriovInterfaceTests sriovInterfaceTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c)
+  target_include_directories(sriovInterfaceTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(sriovInterfaceTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(sriovInterfaceTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET sriovInterfaceTests PROPERTY C_STANDARD 11)
+  target_compile_options(sriovInterfaceTests PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(sriovInterfaceTests PRIVATE -Wl,--gc-sections)
+  target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
+  add_sanitizers(sriovInterfaceTests)
+  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
+                    device_row_like_header)
+    add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
+  endforeach()
 endif()
 
 if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
