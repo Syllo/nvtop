@@ -29,7 +29,7 @@
 // through /sys/bus/platform/drivers/gk20a:
 //   counters                  busy and total cycles of the GPU
 //   load                      busy time of the GPU over a short time, 0 to 1000
-//                             (per mille), read when the counters cannot tell
+//                             (per mille), read when the counters can't be used
 //   devfreq/<dev>/cur_freq    GPU clock in Hz
 //   devfreq/<dev>/max_freq    highest GPU clock the devfreq policy allows, in Hz
 // and from the rest of the system:
@@ -317,7 +317,7 @@ static bool tegra_compatible(const char *device_path, const char *end, char *com
   if (!fp)
     return false;
   while (!found && (length = getline(&line, &line_size, fp)) != -1) {
-    // OF_COMPATIBLE_N is their number, not one of them.
+    // OF_COMPATIBLE_N holds the number of compatibles, not a compatible.
     const char *value = strchr(line, '=');
     if (strncmp(line, key, sizeof(key) - 1) || !isdigit((unsigned char)line[sizeof(key) - 1]) || !value)
       continue;
@@ -429,7 +429,7 @@ static void tegra_read_trip_points(struct gpu_info_tegra *gpu_info) {
 // The thermal zones and the hwmon devices are numbered in the order they
 // appear, which a driver bound again changes. A path found earlier is only
 // used while it still names what it was found for, and is searched again
-// otherwise. The trip points are those of the zone found.
+// otherwise. The trip points are read again when the thermal zone is.
 static void tegra_check_sensors(struct gpu_info_tegra *gpu_info) {
   if (!tegra_file_is(gpu_info->thermal_path, "type", tegra_thermal_zones)) {
     tegra_find_class_entry(tegra_thermal_class_dir, "thermal_zone", "type", tegra_thermal_zones, gpu_info->thermal_path,
@@ -448,8 +448,8 @@ static void tegra_check_sensors(struct gpu_info_tegra *gpu_info) {
 
 // The video engines are platform devices of their own, beside the GPU: the
 // ones bound to a driver whose compatible is the one of an encoder or of a
-// decoder, whatever can be read of them now. Platform devices are named after
-// their address, so that these paths do not change.
+// decoder, even if their load file can't be read right now. Platform devices
+// are named after their address, so that these paths do not change.
 //
 // The load files come from nvhost (L4T r35 and before). In L4T r36 (JetPack
 // 6), the engines are driven by the host1x and tegra-drm drivers of
@@ -479,8 +479,8 @@ static void tegra_find_video_engines(struct tegra_engines engines[TEGRA_ENGINE_K
   closedir(dir);
 }
 
-// A sampler for the video engines found, without its thread. NULL without
-// memory or without a clock for its condition.
+// A sampler for the video engines found, without its thread. NULL when out
+// of memory, or when its condition variable can't use the monotonic clock.
 static struct tegra_sampler *tegra_sampler_new(const struct tegra_engines engines[TEGRA_ENGINE_KINDS]) {
   struct tegra_sampler *sampler = calloc(1, sizeof(*sampler));
   pthread_condattr_t attributes;
@@ -488,7 +488,7 @@ static struct tegra_sampler *tegra_sampler_new(const struct tegra_engines engine
     free(sampler);
     return NULL;
   }
-  // The waits are for a duration: the clock they follow must not be set.
+  // The waits are timeouts, so they must use a clock that can't be set.
   bool ok = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC) == 0 &&
             pthread_cond_init(&sampler->cond, &attributes) == 0;
   pthread_condattr_destroy(&attributes);
@@ -523,7 +523,7 @@ static void tegra_sampler_free(struct tegra_sampler *sampler) {
 // One read of the load file of a video engine, in per mille. The files are
 // read fifty times a second: they are kept open and read again from their
 // start, which costs a fraction of opening them each time. A file that fails
-// is opened again at the next read. A value above 1000 is no load.
+// is opened again at the next read. A value above 1000 is rejected.
 //
 // Reading this often does not keep the engines powered, unlike reading the
 // counters of the GPU (see gpuinfo_tegra_refresh_dynamic_info()). In nvhost
@@ -582,9 +582,9 @@ static void tegra_sampler_sweep(struct tegra_sampler *sampler) {
 // between two refreshes, and one read per refresh shows an engine that
 // decodes a camera stream as idle most of the time. Nothing counts the busy
 // time of these engines, so this thread reads the files at a nominal 20 ms
-// and a refresh reports the mean of the reads since the previous one. The
-// thread is the only one to read them: a read that does not come back holds
-// up neither a refresh nor the end of nvtop.
+// and a refresh reports the mean of the reads since the previous one. Only
+// this thread reads them, so a read that never returns blocks neither a
+// refresh nor the exit of nvtop.
 static void *tegra_sampler_main(void *arg) {
   struct tegra_sampler *sampler = arg;
   pthread_mutex_lock(&sampler->lock);
@@ -601,14 +601,14 @@ static void *tegra_sampler_main(void *arg) {
   sampler->stopped = true;
   pthread_cond_broadcast(&sampler->cond);
   pthread_mutex_unlock(&sampler->lock);
-  // Nobody waits for this thread any more: what it was left with is its own.
+  // Nobody waits for this thread any more, so it frees its sampler itself.
   if (abandoned)
     tegra_sampler_free(sampler);
   return NULL;
 }
 
-// Starts the sampler thread, with every signal blocked: the handlers of nvtop
-// are for its main thread, which a signal has to interrupt.
+// Starts the sampler thread, with every signal blocked, so that signals are
+// delivered to the main thread of nvtop, which they have to interrupt.
 static void tegra_sampler_start(struct gpu_info_tegra *gpu_info) {
   // A sampler that could not be allocated before is tried again.
   if (!gpu_info->sampler)
@@ -665,7 +665,7 @@ static void tegra_sampler_stop(struct gpu_info_tegra *gpu_info) {
 }
 
 // Utilization of one kind of video engine since the last refresh, in percent,
-// from the complete reads of the sampler, which are taken. As a stream runs on
+// from the complete reads of the sampler, which are then reset. As a stream runs on
 // one instance, the rate is the average of the instances, and busiest is the
 // instance with the highest mean, not the highest read. Both are rounded once,
 // from the exact means. False when there was no complete read.
@@ -713,25 +713,28 @@ static bool tegra_read_counters(const struct gpu_info_tegra *gpu_info, unsigned 
 // The load file is a sample of a short time: each read asks the PMU firmware,
 // which the driver sets to a sample period of 16.7 ms (pmu_perfmon.c), and a
 // GPU running inference read anything from 0 to 900 per mille from one read to
-// the next. The counters file has what the time between two refreshes needs:
-// the cycles the GPU was busy and the cycles gone by, counted by the PMU. The
-// utilization is the ratio of their differences since the previous refresh.
+// the next. The counters file covers the whole time between two refreshes: it
+// has the cycles the GPU was busy and the total cycles, counted by the PMU.
+// The utilization is the ratio of how much each grew since the previous
+// refresh.
 //
 // The counters are 31 bits wide and start again from zero when full, when the
 // GPU is powered on again, and when anybody reads the counters_reset file; the
-// file reads "0 0" while the GPU is powered off. A difference modulo 2^31 is
-// what the counters did only if none of these happened more than once. So:
-//   - a difference is used when the total counter moved by what the time gone
-//     by makes at its rate, within a quarter, and by less than half its width.
-//     Its rate is the one of the last difference used;
+// file reads "0 0" while the GPU is powered off. The difference of two reads,
+// modulo 2^31, is right only if the counters wrapped at most once and were
+// not reset in between. So:
+//   - when the rate of the total counter is known, a difference is used if
+//     the total counter grew by what that rate gives over the elapsed time,
+//     within 25%, and by less than half its range. The rate is the one of the
+//     last difference used;
 //   - while no rate is known, a difference is used as it is, if the reads are
-//     at most TEGRA_COUNTERS_FIRST_INTERVAL_NS apart: this takes for granted
-//     that the counter does not go round in that time, and that it was not
-//     reset in between, which nothing can tell;
+//     at most TEGRA_COUNTERS_FIRST_INTERVAL_NS apart: this assumes that the
+//     counter did not wrap twice in that time, and that it was not reset in
+//     between, which can't be checked;
 //   - a difference that is not used, or a read that fails or says "0 0",
 //     makes the rate unknown again.
-// Whenever no difference is used, the load file is read once. Its 0 while the
-// GPU is powered off is the right answer.
+// Whenever no difference is used, the load file is read once. It reads 0
+// while the GPU is powered off, which is the right value.
 static bool tegra_gpu_utilization(struct gpu_info_tegra *gpu_info, unsigned *rate) {
   unsigned long long busy, total, load;
   uint64_t now = tegra_clock_ns();
@@ -765,7 +768,7 @@ static bool tegra_gpu_utilization(struct gpu_info_tegra *gpu_info, unsigned *rat
   if (used)
     return true;
 
-  // A value above the 1000 per mille of the GPU is not a load.
+  // A value above 1000 per mille is not a valid load.
   if (!tegra_read_ull(gpu_info->device_path, "load", &load) || load > TEGRA_LOAD_MAX)
     return false;
   *rate = (unsigned)((load + 5) / 10);
@@ -873,8 +876,9 @@ static bool tegra_read_mhz(const char *directory, const char *file, unsigned *mh
 // Linux remembers stands in where that is missing. Both need root. The maximum
 // is the lowest of the highest rate of the clock and of the limits set on it:
 // the one of the clock framework, and the two of the power mode. Every user
-// can read the first of these, but the maximum is only reported with the
-// rate: the interface shows a maximum without a rate in the place of the rate.
+// can read the limits of the power mode, but the maximum is only reported
+// with the rate: without a rate, the interface would show the maximum where
+// the rate goes.
 static void tegra_refresh_memory_clock(struct gpuinfo_dynamic_info *dynamic_info) {
   const struct {
     const char *directory, *file;
@@ -1023,7 +1027,8 @@ enum tegra_nvmap_line { TEGRA_NVMAP_CLIENT, TEGRA_NVMAP_TOTAL, TEGRA_NVMAP_OTHER
 // "total" and the size of all clients. A client is read from its end, as the
 // name of a process can hold spaces: what is between the name of the client
 // and the PID is the name of the process, without the spaces around it. A
-// process name with a new line makes two lines that are neither.
+// process name with a new line splits into two lines that are neither a
+// client nor the total.
 static enum tegra_nvmap_line tegra_parse_nvmap_line(char *line, pid_t *pid, unsigned long long *bytes,
                                                     const char **process_name) {
   unsigned long long kibibytes, pid_value;
@@ -1069,7 +1074,7 @@ static bool tegra_process_has_name(pid_t pid, const char *name) {
 // between clients by the number of its holders, so the sizes can be summed.
 // The list is only trusted whole: it has to start with its header, hold
 // nothing but clients, and end with its total. Anything else, like a list cut
-// short, is no list, and false is returned.
+// short, is rejected, and false is returned.
 static bool tegra_read_nvmap_clients(FILE *fp, struct gpu_info *gpu_info) {
   char *line = NULL, client[16], process[16], pid_column[16], size_column[16], more;
   size_t line_size = 0;
