@@ -187,9 +187,22 @@ static void update_simulated_sriov(struct simulated_gpu *gpu, unsigned id, doubl
     function->gpu_util_rate = wave(seconds, wave_id, 0.5) / 2;
     function->encoder_rate = function->decoder_rate = wave(seconds, wave_id, 2.5) / 4;
     // The memory of a VF is only known when its driver runs on the host
-    function->memory_valid = fn && !strcmp(function->driver, "xe");
+    function->memory_valid = function->total_memory_valid = fn && !strcmp(function->driver, "xe");
     function->total_memory = 4ull * 1024 * 1024 * 1024;
     function->used_memory = function->total_memory * wave(seconds * 0.4, wave_id, 1.0) / 100;
+  }
+  // The processes of a VF driven by xe on the host are all the work on it
+  // that nvtop sees: the one process takes most of the load and the memory of
+  // the VF, the rest standing for sampling and the allocations of the driver
+  for (unsigned i = 0; i < gpu->info.processes_count; ++i) {
+    struct gpu_process *process = &gpu->processes[i];
+    if (!process->sriov_function || process->sriov_function >= gpu->info.sriov_function_count)
+      continue;
+    const struct gpu_sriov_function *function = &gpu->functions[process->sriov_function];
+    SET_GPUINFO_PROCESS(process, gpu_usage, function->gpu_util_rate * 95 / 100);
+    SET_GPUINFO_PROCESS(process, gpu_memory_usage, function->used_memory * 95 / 100);
+    SET_GPUINFO_PROCESS(process, gpu_memory_percentage,
+                        (unsigned)(100 * process->gpu_memory_usage / function->total_memory));
   }
 }
 

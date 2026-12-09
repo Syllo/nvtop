@@ -39,6 +39,8 @@ static nvtop_device pci_device = {0}, card_device = {1}, hwmon_device = {2};
 static struct gpu_info_intel gpu;
 static nvtop_time sample_time;
 static const char *runtime_status, *pm_control, *pm_delay, *meminfo;
+static unsigned long long vram_used = MiB(2048);
+static bool vram_region = true;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
@@ -190,10 +192,10 @@ int intel_test_ioctl(int fd, unsigned long request, ...) {
   }
   struct drm_xe_query_mem_regions *regions = (void *)(uintptr_t)query->data;
   memset(regions, 0, size);
-  regions->num_mem_regions = 2;
+  regions->num_mem_regions = vram_region ? 2 : 1;
   regions->mem_regions[0].mem_class = DRM_XE_MEM_REGION_CLASS_SYSMEM;
   regions->mem_regions[1] =
-      (struct drm_xe_mem_region){.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = MiB(8192), .used = MiB(2048)};
+      (struct drm_xe_mem_region){.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = MiB(8192), .used = vram_used};
   return 0;
 }
 
@@ -217,6 +219,8 @@ static void init_gpu(void) {
   clock_mhz = 900;
   energy_uj = 1000000;
   sensor_reads = ioctl_reads = link_reads = accounting_reads = meminfo_reads = sensor_delay_ms = 0;
+  vram_used = MiB(2048);
+  vram_region = true;
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed, 900);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed_max, 1800);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate, 50);
@@ -776,6 +780,7 @@ static void sriov_sysfs(void) {
   sysfs_links[sysfs_link_count++] = (typeof(sysfs_links[0])) { "/sys/bus/pci/devices/" p, v }
   FILE_("0000:03:00.0/sriov_totalvfs", "4\n");
   FILE_("0000:03:00.0/sriov_numvfs", "2\n");
+  FILE_("0000:03:00.0/sriov_admin/vf2/profile/vram_quota", "2147483648\n");
   LINK_("0000:03:00.0/virtfn0", "../0000:03:00.1");
   LINK_("0000:03:00.0/virtfn1", "../0000:03:00.2");
   LINK_("0000:03:00.1/physfn", "../0000:03:00.0");
@@ -852,16 +857,53 @@ static bool sriov_vf_memory(void) {
   const struct gpu_sriov_function *functions = pf->base.sriov_functions;
   CHECK(!strcmp(functions[1].driver, "xe") && !strcmp(functions[2].driver, "vfio-pci"));
   CHECK(functions[1].memory_valid && functions[1].total_memory == MiB(8192) && functions[1].used_memory == MiB(2048));
-  CHECK(!functions[2].memory_valid);
+  // The VF passed to a VM only has the size of its quota
+  CHECK(!functions[2].memory_valid && functions[2].total_memory_valid && functions[2].total_memory == MiB(2048));
   // No PMU: the load of the functions stays unknown
   CHECK(pf->xe_fn_pmu.state == XE_FN_PMU_UNAVAILABLE);
   for (unsigned fn = 0; fn < 3; fn++)
     CHECK(!functions[fn].gpu_util_valid && !functions[fn].decoder_valid);
+  // A host VF that reports no VRAM region gets its size from its quota
+  vram_region = false;
+  sysfs_files[sysfs_file_count++] =
+      (typeof(sysfs_files[0])){"/sys/bus/pci/devices/0000:03:00.0/sriov_admin/vf1/profile/vram_quota", "4294967296\n"};
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  CHECK(!functions[1].memory_valid && functions[1].total_memory_valid && functions[1].total_memory == MiB(4096));
+  vram_region = true;
   // A VF that left xe is no longer queried
   sysfs_links[4].value = "../../../../bus/pci/drivers/vfio-pci";
   ioctl_reads = 0;
   gpuinfo_intel_xe_refresh_sriov(pf);
   CHECK(!functions[1].memory_valid && ioctl_reads == 0 && !strcmp(functions[1].driver, "vfio-pci"));
+  free_sriov_devices();
+  return true;
+}
+
+// A VF that reports its capacity but not its usage, like a kernel that needs
+// CAP_PERFMON for it, gets the usage from its processes
+static bool sriov_vf_memory_from_processes(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *pf = &gpu_infos[1], *vf = &gpu_infos[2];
+  vf->card_fd = 17;
+  vram_used = 0;
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  struct gpu_sriov_function *functions = pf->base.sriov_functions;
+  CHECK(functions[1].total_memory_valid && functions[1].total_memory == MiB(8192) && !functions[1].memory_valid);
+  CHECK(functions[2].total_memory_valid);
+  struct gpu_process processes[2] = {{.pid = 10}, {.pid = 20, .sriov_function = 1}};
+  SET_GPUINFO_PROCESS(&processes[0], gpu_memory_usage, MiB(512));
+  SET_GPUINFO_PROCESS(&processes[1], gpu_memory_usage, MiB(1024));
+  struct gpu_process *own_processes = pf->base.processes;
+  pf->base.processes = processes;
+  pf->base.processes_count = 2;
+  gpuinfo_fix_dynamic_info_from_process_info(&devices);
+  CHECK(functions[1].memory_valid && functions[1].used_memory == MiB(1024));
+  // No process shows what VF2 uses of its quota
+  CHECK(!functions[2].memory_valid);
+  pf->base.processes = own_processes;
+  pf->base.processes_count = 0;
   free_sriov_devices();
   return true;
 }
@@ -996,6 +1038,7 @@ int main(int argc, char **argv) {
                {"display_active", display_active},
                {"sriov_discovery", sriov_discovery},
                {"sriov_vf_memory", sriov_vf_memory},
+               {"sriov_vf_memory_from_processes", sriov_vf_memory_from_processes},
                {"sriov_function_load", sriov_function_load},
                {"sriov_vf_processes", sriov_vf_processes}};
   if (argc != 2)

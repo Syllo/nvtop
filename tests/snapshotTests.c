@@ -146,9 +146,12 @@ static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
                                                     .decoder_valid = true,
                                                     .decoder_rate = 4,
                                                     .memory_valid = true,
+                                                    .total_memory_valid = true,
                                                     .total_memory = 4ULL << 30,
                                                     .used_memory = 1ULL << 30};
-    test_functions[2] = (struct gpu_sriov_function){.pdev = "0000:03:00.2", .driver = "vfio-pci"};
+    // Of the VF passed to a VM, only the size of its quota is known
+    test_functions[2] = (struct gpu_sriov_function){
+        .pdev = "0000:03:00.2", .driver = "vfio-pci", .total_memory_valid = true, .total_memory = 2ULL << 30};
     test_devices[0].sriov_function_count = 3;
     test_devices[0].sriov_functions = test_functions;
   }
@@ -212,8 +215,9 @@ int main(int argc, char **argv) {
       CHECK(strstr(json, "{\"function\": 1, \"kind\": \"vf\", \"pci\": \"0000:03:00.1\", \"driver\": \"xe\", "
                          "\"gpu_util\": \"23%\", \"encode_decode\": \"4%\", \"mem_total\": \"4294967296\", "
                          "\"mem_used\": \"1073741824\"},"));
-      CHECK(strstr(json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
-                         "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": null, \"mem_used\": null}\n"));
+      CHECK(strstr(
+          json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
+                "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": \"2147483648\", \"mem_used\": null}\n"));
     } else {
       CHECK(!strstr(json, "sriov"));
     }

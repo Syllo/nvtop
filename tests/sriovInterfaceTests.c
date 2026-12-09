@@ -51,6 +51,7 @@ static void setup_devices(void) {
                                              .decoder_valid = true,
                                              .decoder_rate = 4,
                                              .memory_valid = true,
+                                             .total_memory_valid = true,
                                              .total_memory = 4ULL << 30,
                                              .used_memory = 1ULL << 30};
   functions[2] = (struct gpu_sriov_function){.pdev = "0000:03:00.2", .driver = ""};
@@ -388,6 +389,75 @@ static bool draw_header_cells(void) {
   return true;
 }
 
+// The fdinfo sweep is not part of the test: the vendor lists the processes
+void processinfo_sweep_fdinfos(void) {}
+
+static struct gpu_process listed_processes[3];
+
+static void list_processes(struct gpu_info *device) {
+  memcpy(device->processes, listed_processes, sizeof(listed_processes));
+  device->processes_count = 3;
+}
+
+// The memory of a process on a VF is a share of the memory of the VF, like
+// the row of the VF
+static bool process_memory_of_vf(void) {
+  setup_devices();
+  struct gpu_vendor listing = {.name = "Test", .refresh_running_processes = list_processes};
+  pf.vendor = &listing;
+  struct gpu_process processes[3];
+  pf.processes = processes;
+  pf.processes_array_size = 3;
+  SET_GPUINFO_DYNAMIC(&pf.dynamic_info, total_memory, 16ULL << 30);
+  for (unsigned i = 0; i < 3; ++i) {
+    memset(&listed_processes[i], 0, sizeof(listed_processes[i]));
+    listed_processes[i].pid = getpid();
+    listed_processes[i].sriov_function = i;
+    SET_GPUINFO_PROCESS(&listed_processes[i], gpu_memory_usage, 1ULL << 30);
+  }
+  LIST_HEAD(monitored);
+  list_add_tail(&pf.list, &monitored);
+  gpuinfo_refresh_processes(&monitored);
+  CHECK(processes[0].gpu_memory_percentage == 6);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[1], gpu_memory_percentage) && processes[1].gpu_memory_percentage == 25);
+  // The memory of VF2 is not known
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&processes[2], gpu_memory_percentage));
+  // The capacity of the VF alone is enough
+  functions[1].memory_valid = false;
+  gpuinfo_refresh_processes(&monitored);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[1], gpu_memory_percentage) && processes[1].gpu_memory_percentage == 25);
+  gpuinfo_clear_cache();
+  return true;
+}
+
+// Without a used-memory counter, the PF counts the processes of its own and
+// the VRAM it set aside for each VF, like the kernel does
+static bool pf_memory_counts_vf_quotas(void) {
+  setup_devices();
+  functions[2].total_memory_valid = true;
+  functions[2].total_memory = 2ULL << 30;
+  SET_GPUINFO_DYNAMIC(&pf.dynamic_info, total_memory, 16ULL << 30);
+  for (unsigned i = 0; i < 3; ++i)
+    SET_GPUINFO_PROCESS(&pf_processes[i], gpu_memory_usage, 512ULL << 20);
+  LIST_HEAD(monitored);
+  list_add_tail(&pf.list, &monitored);
+  gpuinfo_fix_dynamic_info_from_process_info(&monitored);
+  // Processes 10 and 11 on the PF, the quotas of VF1 and VF2; process 20 runs
+  // within the quota of VF1
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&pf.dynamic_info, used_memory));
+  CHECK(pf.dynamic_info.used_memory == (1ULL << 30) + (4ULL << 30) + (2ULL << 30));
+  // More than the total, e.g. a buffer counted twice: the PF shows full
+  RESET_GPUINFO_DYNAMIC(&pf.dynamic_info, used_memory);
+  RESET_GPUINFO_DYNAMIC(&pf.dynamic_info, free_memory);
+  RESET_GPUINFO_DYNAMIC(&pf.dynamic_info, mem_util_rate);
+  SET_GPUINFO_DYNAMIC(&pf.dynamic_info, total_memory, 6ULL << 30);
+  gpuinfo_fix_dynamic_info_from_process_info(&monitored);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&pf.dynamic_info, used_memory) && pf.dynamic_info.used_memory == 6ULL << 30);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&pf.dynamic_info, free_memory) && pf.dynamic_info.free_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&pf.dynamic_info, mem_util_rate) && pf.dynamic_info.mem_util_rate == 100);
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -402,7 +472,9 @@ int main(int argc, char **argv) {
                {"header_rows", header_rows},
                {"header_room", header_room},
                {"sriov_memory_width", sriov_memory_width},
-               {"draw_header_cells", draw_header_cells}};
+               {"draw_header_cells", draw_header_cells},
+               {"process_memory_of_vf", process_memory_of_vf},
+               {"pf_memory_counts_vf_quotas", pf_memory_counts_vf_quotas}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

@@ -341,11 +341,12 @@ enum gpu_runtime_state {
 // One SR-IOV function of a PF (see gpu_info.sriov_functions). A value is only
 // shown when its valid flag is set: the activity of a function needs counters
 // the PF may not expose, and the memory of a VF is only known when its driver
-// runs on the host.
+// runs on the host. memory_valid means both the total and the used memory
+// are known; total_memory_valid, the total alone.
 struct gpu_sriov_function {
   char pdev[PDEV_LEN];
   char driver[16]; // Driver bound to the function (e.g. "xe", "vfio-pci"), empty if none
-  bool gpu_util_valid, encoder_valid, decoder_valid, memory_valid;
+  bool gpu_util_valid, encoder_valid, decoder_valid, memory_valid, total_memory_valid;
   unsigned gpu_util_rate, encoder_rate, decoder_rate;
   unsigned long long total_memory, used_memory;
 };

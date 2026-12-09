@@ -61,7 +61,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
                     baseline_required busy_clients grace_process_values energy_long_pause display_active
-                    sriov_discovery sriov_vf_memory sriov_function_load sriov_vf_processes)
+                    sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
@@ -80,7 +80,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
 
   add_executable(sriovInterfaceTests sriovInterfaceTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
-    ${PROJECT_SOURCE_DIR}/src/meter.c ${PROJECT_SOURCE_DIR}/src/interface_options.c)
+    ${PROJECT_SOURCE_DIR}/src/meter.c ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c ${PROJECT_SOURCE_DIR}/src/time.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c)
   target_include_directories(sriovInterfaceTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
   target_compile_definitions(sriovInterfaceTests PRIVATE _GNU_SOURCE)
   if (HAS_REALLOCARRAY)
@@ -92,7 +93,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
   add_sanitizers(sriovInterfaceTests)
   foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
-                    device_row_like_header header_rows header_room sriov_memory_width draw_header_cells)
+                    device_row_like_header header_rows header_room sriov_memory_width draw_header_cells
+                    process_memory_of_vf pf_memory_counts_vf_quotas)
     add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
   endforeach()
 endif()

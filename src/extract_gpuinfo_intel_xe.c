@@ -137,6 +137,19 @@ static bool xe_sriov_read_count(const char *pdev, const char *attribute, unsigne
   return ok;
 }
 
+// The VRAM the PF set aside for VF n (its LMEM quota), which newer kernels
+// expose in the SR-IOV admin tree of the PF, for the VFs passed to a VM too
+static bool xe_sriov_read_vram_quota(const char *pf_pdev, unsigned vf, unsigned long long *quota) {
+  char path[256];
+  snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/sriov_admin/vf%u/profile/vram_quota", pf_pdev, vf);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return false;
+  bool ok = fscanf(f, "%llu", quota) == 1 && *quota > 0;
+  fclose(f);
+  return ok;
+}
+
 // The last component of the target of a sysfs link of a PCI device (e.g. the
 // PCI address of virtfn0, or the name of the bound driver)
 static bool xe_sriov_read_link(const char *pdev, const char *link, char *name, size_t size) {
@@ -377,18 +390,29 @@ static struct xe_fn_load xe_fn_compute_load(const struct gpu_info_intel *gpu_inf
 static void xe_sriov_refresh_vfs(struct gpu_info_intel *gpu_info) {
   for (unsigned fn = 1; fn < gpu_info->base.sriov_function_count; fn++) {
     struct gpu_sriov_function *function = &gpu_info->base.sriov_functions[fn];
-    function->memory_valid = false;
+    function->memory_valid = function->total_memory_valid = false;
     if (!function->pdev[0] || !xe_sriov_read_link(function->pdev, "driver", function->driver, sizeof(function->driver)))
       function->driver[0] = '\0';
-    // The device opened at startup is only queried while xe still drives the VF
+    // The device opened at startup is only queried while xe still drives the
+    // VF. Otherwise, the quota of the VF gives the size of its memory alone.
     struct gpu_info_intel *vf = gpu_info->sriov_host_vfs[fn - 1];
-    if (!vf || !vf->card_fd || strcmp(function->driver, "xe"))
+    if (!vf || !vf->card_fd || strcmp(function->driver, "xe")) {
+      function->total_memory_valid = xe_sriov_read_vram_quota(gpu_info->base.pdev, fn, &function->total_memory);
       continue;
+    }
     struct gpuinfo_dynamic_info *vf_info = &vf->base.dynamic_info;
     RESET_ALL(vf_info->valid);
     gpuinfo_intel_xe_refresh_dynamic_info(&vf->base);
-    if (GPUINFO_DYNAMIC_FIELD_VALID(vf_info, total_memory) && GPUINFO_DYNAMIC_FIELD_VALID(vf_info, used_memory)) {
-      function->total_memory = vf_info->total_memory;
+    // Without the used memory, the processes of the VF give it later (see
+    // gpuinfo_fix_dynamic_info_from_process_info()). Without its size, the
+    // quota of the VF gives it.
+    if (!GPUINFO_DYNAMIC_FIELD_VALID(vf_info, total_memory)) {
+      function->total_memory_valid = xe_sriov_read_vram_quota(gpu_info->base.pdev, fn, &function->total_memory);
+      continue;
+    }
+    function->total_memory = vf_info->total_memory;
+    function->total_memory_valid = true;
+    if (GPUINFO_DYNAMIC_FIELD_VALID(vf_info, used_memory)) {
       function->used_memory = vf_info->used_memory;
       function->memory_valid = true;
     }

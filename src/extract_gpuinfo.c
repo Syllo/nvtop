@@ -203,10 +203,35 @@ void gpuinfo_fix_shared_memory_from_process_info(struct gpu_info *device) {
   }
 }
 
+// The SR-IOV VFs that report their memory capacity but not its usage get it
+// from their processes, like the devices below
+static void gpuinfo_fix_sriov_memory_from_process_info(struct gpu_info *device) {
+  for (unsigned fn = 1; fn < device->sriov_function_count; ++fn) {
+    struct gpu_sriov_function *function = &device->sriov_functions[fn];
+    if (function->memory_valid || !function->total_memory_valid)
+      continue;
+    bool found = false;
+    unsigned long long used = 0;
+    for (unsigned i = 0; i < device->processes_count; ++i) {
+      const struct gpu_process *process = &device->processes[i];
+      if (process->sriov_function == fn && GPUINFO_PROCESS_FIELD_VALID(process, gpu_memory_usage)) {
+        used += process->gpu_memory_usage;
+        found = true;
+      }
+    }
+    // We can't have more than the total
+    if (found && used <= function->total_memory) {
+      function->used_memory = used;
+      function->memory_valid = true;
+    }
+  }
+}
+
 bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
   struct gpu_info *device;
 
   list_for_each_entry(device, devices, list) {
+    gpuinfo_fix_sriov_memory_from_process_info(device);
 
     struct gpuinfo_dynamic_info *dynamic_info = &device->dynamic_info;
     // If the global GPU usage is not available, try computing it from the processes info
@@ -251,7 +276,10 @@ bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
             SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, MYMIN(100, process_info->decode_usage));
           }
         }
-        if (needGPUMemory && GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_memory_usage)) {
+        // The memory of the processes on an SR-IOV VF is part of the VRAM the
+        // PF set aside for the VF, counted below
+        if (needGPUMemory && !process_info->sriov_function &&
+            GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_memory_usage)) {
           if (GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, used_memory)) {
             dynamic_info->used_memory += process_info->gpu_memory_usage;
           } else {
@@ -260,11 +288,29 @@ bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
         }
       }
     }
+    // Like the kernel, count the VRAM the PF set aside for each of its VFs as
+    // used, for the VFs it is known of
+    bool counted_vf_memory = false;
+    for (unsigned fn = 1; needGPUMemory && fn < device->sriov_function_count; ++fn) {
+      const struct gpu_sriov_function *function = &device->sriov_functions[fn];
+      if (!function->total_memory_valid)
+        continue;
+      counted_vf_memory = true;
+      if (GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, used_memory))
+        dynamic_info->used_memory += function->total_memory;
+      else
+        SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, function->total_memory);
+    }
     // Sanitize what we got from processes: we can't have more than the total!
     if (needGPUMemory && GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, used_memory) &&
         GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, total_memory) &&
         dynamic_info->used_memory > dynamic_info->total_memory) {
-      RESET_GPUINFO_DYNAMIC(dynamic_info, used_memory);
+      // The VFs often take most of the VRAM: a PF process that counts a
+      // shared buffer twice then shows the PF nearly full rather than unknown
+      if (counted_vf_memory)
+        dynamic_info->used_memory = dynamic_info->total_memory;
+      else
+        RESET_GPUINFO_DYNAMIC(dynamic_info, used_memory);
     }
     if (needGPUMemory && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, free_memory) &&
         GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, used_memory) &&
@@ -344,16 +390,25 @@ static void gpuinfo_populate_process_info(struct gpu_info *device) {
     } else {
       cached_pid_info->last_total_consumed_cpu_time = -1;
     }
-    // Process memory usage percent of total device memory
-    if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, total_memory) &&
-        GPUINFO_PROCESS_FIELD_VALID(&device->processes[j], gpu_memory_usage)) {
+    // Process memory usage percent of total device memory, or of the memory
+    // of its SR-IOV VF, like the row of the VF above it
+    unsigned function = device->processes[j].sriov_function;
+    bool memory_known = GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, total_memory);
+    unsigned long long total_memory = device->dynamic_info.total_memory;
+    if (function) {
+      const struct gpu_sriov_function *vf =
+          function < device->sriov_function_count ? &device->sriov_functions[function] : NULL;
+      memory_known = vf && vf->total_memory_valid && vf->total_memory;
+      total_memory = memory_known ? vf->total_memory : 0;
+      RESET_GPUINFO_PROCESS(&device->processes[j], gpu_memory_percentage);
+    }
+    if (memory_known && GPUINFO_PROCESS_FIELD_VALID(&device->processes[j], gpu_memory_usage)) {
       // Sanitize process inputs
-      if (device->dynamic_info.total_memory < device->processes[j].gpu_memory_usage) {
+      if (total_memory < device->processes[j].gpu_memory_usage) {
         RESET_GPUINFO_PROCESS(&device->processes[j], gpu_memory_usage);
       } else {
-        double percentage = fmin(
-            round(100. * ((double)device->processes[j].gpu_memory_usage / (double)device->dynamic_info.total_memory)),
-            100.);
+        double percentage =
+            fmin(round(100. * ((double)device->processes[j].gpu_memory_usage / (double)total_memory)), 100.);
         SET_GPUINFO_PROCESS(&device->processes[j], gpu_memory_percentage, (unsigned)percentage);
       }
     }

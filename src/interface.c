@@ -3799,11 +3799,14 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
           else
             fprintf(output, ", \"decode\": null");
         }
-        if (function->memory_valid)
-          fprintf(output, ", \"%s\": \"%llu\", \"%s\": \"%llu\"}", mem_total_field, function->total_memory,
-                  mem_used_field, function->used_memory);
+        if (function->total_memory_valid)
+          fprintf(output, ", \"%s\": \"%llu\"", mem_total_field, function->total_memory);
         else
-          fprintf(output, ", \"%s\": null, \"%s\": null}", mem_total_field, mem_used_field);
+          fprintf(output, ", \"%s\": null", mem_total_field);
+        if (function->memory_valid)
+          fprintf(output, ", \"%s\": \"%llu\"}", mem_used_field, function->used_memory);
+        else
+          fprintf(output, ", \"%s\": null}", mem_used_field);
         fprintf(output, fn + 1 < device->sriov_function_count ? ",\n" : "\n");
       }
       fprintf(output, "%s],\n", indent_level_four);
