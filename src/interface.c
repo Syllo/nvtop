@@ -43,6 +43,7 @@
 #include <string.h>
 #include <tgmath.h>
 #include <unistd.h>
+#include <wchar.h>
 
 // A device box is at least wide enough for this many extra info fields per row (see device_length())
 #define EXTRA_INFO_PER_ROW 4
@@ -2235,6 +2236,56 @@ static void update_selected_offset_with_window_size(unsigned int *selected_row, 
 #define process_buffer_line_size 8192
 static char process_print_buffer[process_buffer_line_size];
 
+// Prints the line from its column offset_column on, at most cols columns of
+// it. The line counts in characters on screen, not bytes: the tree glyphs and
+// command lines may hold characters of several bytes, or two columns wide.
+// A character that does not print shows as an escape, which ncurses does not
+// expand or act on: "^I" for a tab, "^J" for a newline, "^?" for DEL, and "?"
+// for an invalid byte or any other character without a width (e.g. the C1
+// controls).
+static void print_line_columns(WINDOW *win, int row, const char *line, unsigned offset_column, unsigned cols) {
+  mbstate_t state;
+  memset(&state, 0, sizeof(state));
+  size_t remaining = strlen(line);
+  unsigned column = 0;
+  wmove(win, row, 0);
+  while (remaining && column < offset_column + cols) {
+    wchar_t character;
+    size_t length = mbrtowc(&character, line, remaining, &state);
+    char escape[3] = "?";
+    const char *text = line;
+    size_t text_length = length;
+    int width;
+    if (length == (size_t)-1 || length == (size_t)-2) {
+      length = 1;
+      memset(&state, 0, sizeof(state));
+      text = escape;
+      text_length = width = 1;
+    } else if (length == 0) {
+      break;
+    } else if ((width = wcwidth(character)) < 0) {
+      if (character < 0x20 || character == 0x7f) {
+        escape[0] = '^';
+        escape[1] = character == 0x7f ? '?' : (char)('@' + character);
+      }
+      text = escape;
+      text_length = width = (int)strlen(escape);
+    }
+    if (column + width > offset_column + cols)
+      break;
+    if (column >= offset_column) {
+      waddnstr(win, text, (int)text_length);
+    } else if (column + width > offset_column) {
+      // A character cut by the left edge leaves blanks
+      for (unsigned i = offset_column; i < column + width; ++i)
+        waddch(win, ' ');
+    }
+    column += width;
+    line += length;
+    remaining -= length;
+  }
+}
+
 // The tree glyphs under the device rows in the Command column
 static const char *process_tree_prefix(const struct gpuid_and_process *entry, bool tree, bool box_drawing) {
   if (!tree || entry->device_row)
@@ -2466,7 +2517,7 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
     }
 
     unsigned int write_at = i - start_at_process + 1;
-    mvwprintw(win, write_at, 0, "%.*s", cols, &process_print_buffer[process->offset_column]);
+    print_line_columns(win, write_at, process_print_buffer, process->offset_column, cols);
     unsigned row, col;
     getyx(win, row, col);
     (void)col;

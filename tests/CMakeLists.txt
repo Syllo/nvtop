@@ -93,7 +93,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
   add_sanitizers(sriovInterfaceTests)
   foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
-                    device_row_like_header header_rows header_room sriov_memory_width draw_header_cells
+                    device_row_like_header line_columns header_rows header_room sriov_memory_width draw_header_cells
                     process_memory_of_vf pf_memory_counts_vf_quotas)
     add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
   endforeach()

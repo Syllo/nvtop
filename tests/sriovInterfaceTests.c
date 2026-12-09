@@ -4,6 +4,8 @@
 // which also goes over the rows of the devices and VFs, and how the rows are drawn.
 #include "../src/interface.c"
 
+#include <locale.h>
+
 #define CHECK(condition)                                                                                               \
   do {                                                                                                                 \
     if (!(condition)) {                                                                                                \
@@ -204,6 +206,67 @@ static bool selection_over_vfs(void) {
   update_process_selection(&all_procs, process);
   CHECK(process->selected_row == 7 && process->selected_pid == 30);
   free_all_processes(&all_procs);
+  return true;
+}
+
+#ifdef NVTOP_HAVE_WIDE_CURSES
+static wchar_t cell_char(WINDOW *win, int y, int x) {
+  cchar_t cell;
+  wchar_t text[CCHARW_MAX + 1] = {0};
+  attr_t attrs;
+  short pair;
+  mvwin_wch(win, y, x, &cell);
+  getcchar(&cell, text, &attrs, &pair, NULL);
+  return text[0];
+}
+#endif
+
+// The line counts in columns on screen: the tree glyphs take several bytes
+// each, and a wide character cut by the left edge leaves a blank
+static bool line_columns(void) {
+#ifdef NVTOP_HAVE_WIDE_CURSES
+  if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
+    return true;
+  FILE *out = tmpfile(), *in = tmpfile();
+  SCREEN *screen = out && in ? newterm("xterm", out, in) : NULL;
+  if (!screen)
+    return true;
+  WINDOW *win = newwin(1, 20, 0, 0);
+  CHECK(win);
+  const char *line = "ab\u2502 \u2514\u2500 cdef";
+  print_line_columns(win, 0, line, 0, 20);
+  CHECK(getcurx(win) == 11);
+  werase(win);
+  print_line_columns(win, 0, line, 3, 5);
+  CHECK(getcurx(win) == 5 && cell_char(win, 0, 1) == 0x2514 && cell_char(win, 0, 4) == L'c');
+  werase(win);
+  print_line_columns(win, 0, "a\u4e2db", 2, 5);
+  CHECK(getcurx(win) == 2 && cell_char(win, 0, 0) == L' ' && cell_char(win, 0, 1) == L'b');
+  werase(win);
+  // A wide character that does not fit at the right edge stays out
+  print_line_columns(win, 0, "ab\u4e2d", 0, 3);
+  CHECK(getcurx(win) == 2);
+  werase(win);
+  // A character that does not print shows as an escape: a tab or a newline
+  // does not move the cursor elsewhere
+  print_line_columns(win, 0, "a\001b\377c", 0, 20);
+  CHECK(getcurx(win) == 6 && cell_char(win, 0, 1) == L'^' && cell_char(win, 0, 2) == L'A' &&
+        cell_char(win, 0, 4) == L'?');
+  werase(win);
+  print_line_columns(win, 0, "a\001b", 0, 2);
+  CHECK(getcurx(win) == 1);
+  werase(win);
+  print_line_columns(win, 0, "a\tb\ncdefgh", 0, 5);
+  CHECK(getcury(win) == 0 && getcurx(win) == 4 && cell_char(win, 0, 1) == L'^' && cell_char(win, 0, 2) == L'I');
+  werase(win);
+  print_line_columns(win, 0, "a\tb", 2, 5);
+  CHECK(getcurx(win) == 2 && cell_char(win, 0, 0) == L' ' && cell_char(win, 0, 1) == L'b');
+  delwin(win);
+  endwin();
+  delscreen(screen);
+  fclose(out);
+  fclose(in);
+#endif
   return true;
 }
 
@@ -467,6 +530,7 @@ int main(int argc, char **argv) {
                {"filter_keeps_vfs", filter_keeps_vfs},
                {"tree_glyphs", tree_glyphs},
                {"selection_over_vfs", selection_over_vfs},
+               {"line_columns", line_columns},
                {"draw_rows", draw_rows},
                {"device_row_like_header", device_row_like_header},
                {"header_rows", header_rows},
