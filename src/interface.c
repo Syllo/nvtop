@@ -2211,7 +2211,7 @@ static void filter_processes(all_processes *all_procs, struct nvtop_interface *i
 }
 
 static const char *columnName[process_field_count] = {
-    "PID", "USER", "DEV", "TYPE", "GPU", "ENC", "DEC", "GPU MEM", "CPU", "HOST MEM", "Command",
+    "PID", "USER", "DEV", "TYPE", "DEV%", "ENC", "DEC", "DEV MEM", "CPU%", "HOST MEM", "Command",
 };
 
 static void update_selected_offset_with_window_size(unsigned int *selected_row, unsigned int *offset,

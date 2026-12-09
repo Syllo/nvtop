@@ -771,7 +771,7 @@ static bool check_process_sorting(void) {
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
   CHECK(strstr(label, "[2] Device Id"));
   for (unsigned i = 0; i < 3; ++i)
-    interface_key(KEY_DOWN, interface); // GPU memory usage
+    interface_key(KEY_DOWN, interface); // Device memory usage
   interface_key('\n', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
@@ -779,14 +779,14 @@ static bool check_process_sorting(void) {
   interface_key('\n', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
-  CHECK(strstr(label, "[2] GPU memory usage"));
+  CHECK(strstr(label, "[2] Device memory usage"));
 
   // + raises the key under the cursor, - lowers it, and the ends stay put.
   interface_key('+', interface);
   interface_key('+', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
-  CHECK(strstr(label, "[1] GPU memory usage"));
+  CHECK(strstr(label, "[1] Device memory usage"));
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
   CHECK(strstr(label, "[2] Device Id"));
   char bar[256] = {0};
