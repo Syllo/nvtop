@@ -482,7 +482,7 @@ static bool firmware_utilization_retry(void) {
 
   /* Once the table reads, the next refresh finds it */
   CHECK(rmdir(table_path) == 0);
-  snprintf(path, sizeof(path), "%s/0000:c4:00.0", amdgpu_root);
+  CHECK(snprintf(path, sizeof(path), "%s/0000:c4:00.0", amdgpu_root) < (int)sizeof(path));
   CHECK(rmdir(path) == 0);
   const uint16_t power = 1500;
   CHECK(add_gpu_metrics(amdgpu_root, "0000:c4:00.0", 264, 3, 0, (const unsigned char *)&power, 116, sizeof(power)));

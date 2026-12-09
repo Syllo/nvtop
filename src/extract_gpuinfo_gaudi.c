@@ -728,10 +728,11 @@ static bool ends_with_ignore_case(const char *family, const char *board_name) {
 
 static void compose_device_name(const char *family, const char *board_name, char *device_name,
                                 size_t device_name_size) {
-  if (family[0] && board_name[0] && !ends_with_ignore_case(family, board_name))
-    snprintf(device_name, device_name_size, "%s %s", family, board_name);
-  else
-    snprintf(device_name, device_name_size, "%s", family[0] ? family : board_name);
+  // The family alone when the board name does not fit after it
+  if (family[0] && board_name[0] && !ends_with_ignore_case(family, board_name) &&
+      snprintf(device_name, device_name_size, "%s %s", family, board_name) < (int)device_name_size)
+    return;
+  snprintf(device_name, device_name_size, "%s", family[0] ? family : board_name);
 }
 
 static const char *device_memory_type(const char *family) {

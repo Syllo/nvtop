@@ -60,7 +60,8 @@ extern struct gpu_vendor gpu_vendor_intel_npu;
 
 static bool read_ull(const char *dir, const char *file, unsigned long long *value) {
   char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/%s", dir, file);
+  if (snprintf(path, sizeof(path), "%s/%s", dir, file) >= (int)sizeof(path))
+    return false;
   FILE *fp = fopen(path, "r");
   if (!fp)
     return false;
@@ -71,7 +72,8 @@ static bool read_ull(const char *dir, const char *file, unsigned long long *valu
 
 static bool read_str(const char *dir, const char *file, char *buf, size_t len) {
   char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/%s", dir, file);
+  if (snprintf(path, sizeof(path), "%s/%s", dir, file) >= (int)sizeof(path))
+    return false;
   FILE *fp = fopen(path, "r");
   if (!fp)
     return false;
@@ -85,7 +87,8 @@ static bool read_str(const char *dir, const char *file, char *buf, size_t len) {
 // The accel device belongs to Intel's NPU driver if its driver symlink ends in "intel_vpu".
 static bool is_intel_vpu(const char *sysfs_dev) {
   char link[PATH_MAX], target[PATH_MAX];
-  snprintf(link, sizeof(link), "%s/driver", sysfs_dev);
+  if (snprintf(link, sizeof(link), "%s/driver", sysfs_dev) >= (int)sizeof(link))
+    return false;
   ssize_t n = readlink(link, target, sizeof(target) - 1);
   if (n <= 0)
     return false;

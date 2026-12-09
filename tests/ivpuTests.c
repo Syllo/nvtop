@@ -280,7 +280,8 @@ static int remove_entry(const char *path, const struct stat *st, int flag, struc
 
 static bool write_file(const char *dir, const char *name, const char *content) {
   char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/%s", dir, name);
+  if (snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path))
+    return false;
   FILE *file = fopen(path, "w");
   if (!file)
     return false;
@@ -335,7 +336,7 @@ static bool device_discovery(void) {
   snprintf(dev_root, sizeof(dev_root), "%s/dev/accel", root);
   CHECK(mkdir(dev_root, 0755) == 0);
   /* The registration needs an accessible character device. */
-  snprintf(path, sizeof(path), "%s/accel0", dev_root);
+  CHECK(snprintf(path, sizeof(path), "%s/accel0", dev_root) < (int)sizeof(path));
   CHECK(symlink("/dev/null", path) == 0);
   intel_npu_dev_root = dev_root;
 

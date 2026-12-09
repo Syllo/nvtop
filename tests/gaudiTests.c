@@ -419,80 +419,80 @@ static int test_fake_proc_scan(void) {
   CHECK(mkdtemp(root) != NULL);
   CHECK(realpath(root, root_abs) != NULL);
 
-  snprintf(path, sizeof(path), "%s/dev", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev", root_abs) < (int)sizeof(path));
   CHECK(mkdir(path, 0700) == 0);
-  snprintf(path, sizeof(path), "%s/dev/accel", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/accel", root_abs) < (int)sizeof(path));
   CHECK(mkdir(path, 0700) == 0);
-  snprintf(path, sizeof(path), "%s/dev/shm", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/shm", root_abs) < (int)sizeof(path));
   CHECK(mkdir(path, 0700) == 0);
 
   for (size_t i = 0; i < sizeof(pids) / sizeof(pids[0]); ++i) {
-    snprintf(path, sizeof(path), "%s/%s", root_abs, pids[i]);
+    CHECK(snprintf(path, sizeof(path), "%s/%s", root_abs, pids[i]) < (int)sizeof(path));
     CHECK(mkdir(path, 0700) == 0);
-    snprintf(path, sizeof(path), "%s/%s/fd", root_abs, pids[i]);
+    CHECK(snprintf(path, sizeof(path), "%s/%s/fd", root_abs, pids[i]) < (int)sizeof(path));
     CHECK(mkdir(path, 0700) == 0);
   }
 
-  snprintf(path, sizeof(path), "%s/dev/accel/accel0", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/accel/accel0", root_abs) < (int)sizeof(path));
   CHECK(symlink("/dev/null", path) == 0);
-  snprintf(path, sizeof(path), "%s/dev/accel/accel1", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/accel/accel1", root_abs) < (int)sizeof(path));
   CHECK(symlink("/dev/zero", path) == 0);
-  snprintf(path, sizeof(path), "%s/dev/accel/accel5", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/accel/accel5", root_abs) < (int)sizeof(path));
   CHECK(symlink("/dev/null", path) == 0);
 
-  snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel0", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel0", root_abs) < (int)sizeof(path));
   CHECK(write_shm_file(path, 12345) == 0);
-  snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel5", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel5", root_abs) < (int)sizeof(path));
   CHECK(write_shm_file(path, 54321) == 0);
-  snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel6", root_abs);
+  CHECK(snprintf(path, sizeof(path), "%s/dev/shm/mem_usage_accel6", root_abs) < (int)sizeof(path));
   CHECK(write_shm_file(path, 60000) == 0);
 
   /* pid 123: accel0 and shm0, matched by index. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/123/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/123/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/123/fd/1", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/123/fd/1", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   /* pid 456: accel0 and shm5; one device and one shm use the fallback. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/456/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/456/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel5", root_abs);
-  snprintf(path, sizeof(path), "%s/456/fd/1", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel5", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/456/fd/1", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   /* pid 457: different device node. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel1", root_abs);
-  snprintf(path, sizeof(path), "%s/457/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel1", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/457/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   /* pid 458: accel0 without shm. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/458/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/458/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   /* pid 460: accel0 with two unrelated shm files; no match and no fallback. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/460/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/460/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel5", root_abs);
-  snprintf(path, sizeof(path), "%s/460/fd/1", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel5", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/460/fd/1", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel6", root_abs);
-  snprintf(path, sizeof(path), "%s/460/fd/2", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel6", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/460/fd/2", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   /* pid 789: remapped accel5 plus shm0 and shm6, matched through the host minor. */
-  snprintf(target, sizeof(target), "%s/dev/accel/accel5", root_abs);
-  snprintf(path, sizeof(path), "%s/789/fd/0", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/accel/accel5", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/789/fd/0", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel0", root_abs);
-  snprintf(path, sizeof(path), "%s/789/fd/1", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel0", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/789/fd/1", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
-  snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel6", root_abs);
-  snprintf(path, sizeof(path), "%s/789/fd/2", root_abs);
+  CHECK(snprintf(target, sizeof(target), "%s/dev/shm/mem_usage_accel6", root_abs) < (int)sizeof(target));
+  CHECK(snprintf(path, sizeof(path), "%s/789/fd/2", root_abs) < (int)sizeof(path));
   CHECK(symlink(target, path) == 0);
 
   CHECK(stat("/dev/null", &null_stat) == 0);
