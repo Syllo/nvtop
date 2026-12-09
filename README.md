@@ -4,10 +4,11 @@ NVTOP stands for Neat Videocard TOP, a GPU and accelerator task monitor with an
 interface similar to htop. It displays utilization, memory, temperature, power,
 and running processes for multiple devices.
 
-NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, Qualcomm Adreno GPUs
-and AI accelerators, Broadcom VideoCore, Rockchip, MetaX, Enflame, Tenstorrent,
-Iluvatar CoreX, T-Head PPU, Intel Gaudi, and ARM Mali devices. Available metrics
-depend on your hardware, driver, and operating system.
+NVTOP supports AMD, Apple, Huawei Ascend, Intel, NVIDIA, NVIDIA Tegra (Jetson),
+Qualcomm Adreno GPUs and AI accelerators, Broadcom VideoCore, Rockchip, MetaX,
+Enflame, Tenstorrent, Iluvatar CoreX, T-Head PPU, Intel Gaudi, and ARM Mali
+devices. Available metrics depend on your hardware, driver, and operating
+system.
 
 ![NVTOP interface](screenshot/NVTOP_ex1.png)
 
@@ -372,6 +373,9 @@ the Kepler generation onward are generally supported; see the
 [NVML documentation](http://docs.nvidia.com/deploy/nvml-api/nvml-api-reference.html#nvml-api-reference)
 for compatibility details.
 
+The integrated GPU of Jetson modules driven by `nvgpu` (Xavier, Orin) is
+monitored without NVML; see [NVIDIA Tegra](#nvidia-tegra).
+
 GPUs that report their memory temperature (datacenter GPUs) show it after the
 memory clock, as in `MEM 1215MHz  38°C`. It turns yellow within 5°C of the
 memory's maximum operating temperature and red past it, as the GPU temperature
@@ -492,6 +496,40 @@ is available.
 Rockchip NPU support has been tested on Orange Pi 5 Plus. It provides frequency,
 temperature, and utilization.
 
+### NVIDIA Tegra
+
+The integrated GPU of NVIDIA Jetson modules running Linux for Tegra (the
+`nvgpu` driver) is supported without NVML or any extra library. It has been
+tested on a Jetson AGX Xavier with JetPack 5 (L4T R35.7). Other Jetson modules
+are expected to work but have not been tested.
+
+| Metric | Requires |
+| --- | --- |
+| GPU utilization, clock and temperature | |
+| Encode and decode utilization | |
+| Fan speed | |
+| Power | root |
+| Memory clock | root |
+| Processes and their GPU memory | root |
+
+Utilization is reported for the whole GPU: Tegra does not report per-process
+utilization, nor whether a process uses the GPU for graphics or compute. The
+fan is the module's fan, which cools the whole SoC.
+
+Power is the GPU's own where the module measures it separately, as on AGX
+Xavier. On AGX Orin, where the GPU shares its power rail with the rest of the
+SoC, it is the power of both. Modules where the GPU shares a rail with the CPU,
+such as Orin NX and Orin Nano, show no power.
+
+The GPU shares the system RAM. As root, NVTOP lists the processes holding GPU
+memory and `MEM` shows their total; this memory also includes the buffers of
+the camera and video engines. Otherwise `MEM` shows the system RAM usage and no
+process is listed. Processes are not listed inside a container with its own
+PID namespace, nor from the Snap, which cannot read the memory clock either.
+
+Refresh intervals shorter than half a second keep the GPU from powering down
+while NVTOP runs.
+
 ### MetaX
 
 MetaX GPUs require the MXSML library supplied with the driver, tested on MXC500.
@@ -598,6 +636,7 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | Intel NPU, AMD NPU | none | `INTEL_NPU_SUPPORT`, `AMD_NPU_SUPPORT` |
 | ARM Mali (Panfrost, Panthor) | libdrm | `PANFROST_SUPPORT`, `PANTHOR_SUPPORT` |
 | Qualcomm AI accelerators | libsystemd or libudev; optional QMonitor SDK module | `QUALCOMM_CLOUD_AI_SUPPORT` |
+| NVIDIA Tegra | none | `TEGRA_SUPPORT` |
 
 Support for each vendor is enabled by default where available and can be turned
 off with `-D<OPTION>=OFF`. Then build:

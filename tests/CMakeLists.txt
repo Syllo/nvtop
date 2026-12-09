@@ -226,7 +226,9 @@ if (BUILD_TESTING AND NVIDIA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/time.c
   )
   target_include_directories(nvidiaTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
-  target_compile_definitions(nvidiaTests PRIVATE _GNU_SOURCE)
+  # The NVIDIA backend leaves the GPU of nvgpu to the Tegra backend; the test
+  # also covers a build without it.
+  target_compile_definitions(nvidiaTests PRIVATE _GNU_SOURCE TEGRA_SUPPORT)
   if (HAS_REALLOCARRAY)
     target_compile_definitions(nvidiaTests PRIVATE HAS_REALLOCARRAY)
   endif()
@@ -240,7 +242,8 @@ if (BUILD_TESTING AND NVIDIA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     memory_probes pcie_preserved uma_idle frozen_process_memory
                     utilization_probe_not_found utilization_buffered_not_found utilization_samples
                     multi_fan_max multi_fan_legacy_fallback fan_count_zero
-                    hotspot_temp hotspot_temp_unavailable mem_temp_field_types)
+                    hotspot_temp hotspot_temp_unavailable mem_temp_field_types
+                    nvgpu_duplicate)
     add_test(NAME Nvidia.${test_case} COMMAND nvidiaTests ${test_case})
   endforeach()
 endif()
@@ -484,6 +487,32 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
                     firmware_utilization_absent firmware_utilization_retry
                     firmware_utilization_retry_limit)
     add_test(NAME Amdxdna.${test_case} COMMAND amdxdnaTests ${test_case})
+  endforeach()
+endif()
+
+# The Tegra tests read fixture files and a copy of the sysfs files of a Jetson, and need no Tegra.
+if(BUILD_TESTING AND TEGRA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(tegraTests
+    tegraTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(tegraTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(tegraTests PRIVATE _GNU_SOURCE
+    TEGRA_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tegra")
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(tegraTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET tegraTests PROPERTY C_STANDARD 11)
+  find_package(Threads REQUIRED)
+  target_link_libraries(tegraTests PRIVATE m Threads::Threads ${CMAKE_DL_LIBS})
+  add_sanitizers(tegraTests)
+  foreach (test_case nvmap_clients nvmap_incomplete nvmap_stale_pid nvmap_client_line device_root device_user
+                    memory_clock pid_namespace gpu_counters counters_long_refresh counters_thread video_engines sampler_thread sampler_blocked
+                    device_unreadable trip_points sensors_renumbered device_other power_rail)
+    add_test(NAME Tegra.${test_case} COMMAND tegraTests ${test_case})
   endforeach()
 endif()
 
