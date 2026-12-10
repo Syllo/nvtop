@@ -79,8 +79,9 @@ enum snapshot_frame_result snapshot_framer_next(struct snapshot_framer *framer, 
 bool snapshot_framer_has_partial(const struct snapshot_framer *framer);
 
 // The devices of one update, in their order of the document. Each device owns
-// its processes (with their command line and user name) and SR-IOV functions;
-// its list and vendor are left unset.
+// its processes (with their command line and user name), SR-IOV functions and
+// imported answers of its backend (gpu_info.imported); its list and vendor are
+// left unset.
 struct snapshot {
   unsigned format_version; // nvtop_snapshot_format_version
   unsigned device_count;

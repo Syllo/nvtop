@@ -132,11 +132,11 @@ static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 // extract_npuinfo_qualcomm.c and extract_npuinfo_qaic.c.
 static const char *const npu_plot_vendor_names[] = {"QCOM-NPU", "Qualcomm Cloud AI"};
 
-static bool vendor_uses_npu_plots(const struct gpu_vendor *vendor) {
-  if (!vendor->name)
+static bool vendor_uses_npu_plots(const char *vendor_name) {
+  if (!vendor_name)
     return false;
   for (size_t i = 0; i < sizeof(npu_plot_vendor_names) / sizeof(npu_plot_vendor_names[0]); ++i) {
-    if (strcmp(vendor->name, npu_plot_vendor_names[i]) == 0)
+    if (strcmp(vendor_name, npu_plot_vendor_names[i]) == 0)
       return true;
   }
   return false;
@@ -456,7 +456,7 @@ static void setup_interface_options(const struct nvtop_cli_options *cli, unsigne
     // Nothing specified in the file
     if (!plot_isset_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw)) {
       allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
-          vendor_uses_npu_plots(dev->vendor) ? plot_npu_default_draw_info() : plot_default_draw_info();
+          vendor_uses_npu_plots(gpuinfo_vendor_name(dev)) ? plot_npu_default_draw_info() : plot_default_draw_info();
     } else {
       allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
           plot_remove_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw);

@@ -384,6 +384,10 @@ struct gpu_info {
   bool device_reads_skipped;
   // Runtime PM state reported by the backend
   enum gpu_runtime_state runtime_state;
+  // Set for the devices read back from a snapshot, which have no backend to
+  // ask: what the backend would answer (see struct gpuinfo_imported). NULL for
+  // the devices of a backend.
+  struct gpuinfo_imported *imported;
 };
 
 // Short 3-character label for a processing unit (e.g. "GPU", "NPU")
@@ -457,6 +461,25 @@ struct nvlink_info {
 };
 
 unsigned nvtop_get_nvlink_info(struct gpu_info *gpu_info, struct nvlink_info *nvlink_info);
+
+// What the vendor and the backend queries give for a device read back from a
+// snapshot (gpu_info.imported)
+struct gpuinfo_imported {
+  char vendor_name[64]; // The name of the vendor, empty if unknown
+  enum gpu_processing_unit processing_unit;
+  bool ecc_supported;       // Answer of nvtop_get_ecc_support
+  struct nvlink_info nvlink; // Answer of nvtop_get_nvlink_info, not supported if none
+  // Answer of nvtop_get_nvlink_error_counts
+  bool nvlink_errors_valid;
+  unsigned long long nvlink_flit_errors, nvlink_crc_errors, nvlink_ecc_errors;
+};
+
+// The name of the vendor of a device, NULL if unknown
+static inline const char *gpuinfo_vendor_name(const struct gpu_info *gpu_info) {
+  if (gpu_info->imported)
+    return gpu_info->imported->vendor_name[0] ? gpu_info->imported->vendor_name : NULL;
+  return gpu_info->vendor ? gpu_info->vendor->name : NULL;
+}
 
 // Get display-ready NVLink flit CRC / CRC data / ECC counts from the per-device
 // persistent struct. Returns true if a baseline has been established at least once.

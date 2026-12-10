@@ -79,6 +79,31 @@ static void nvtop_adjust_field_sizes_for_nvlink(void) {
   }
 }
 
+// The NVLink and ECC answers of the backend of a device, or those read back
+// with it from a snapshot
+static unsigned device_nvlink_info(struct gpu_info *device, struct nvlink_info *info) {
+  if (device->imported) {
+    *info = device->imported->nvlink;
+    return info->num_links;
+  }
+  return nvtop_get_nvlink_info(device, info);
+}
+
+static bool device_nvlink_error_counts(struct gpu_info *device, unsigned long long *errors,
+                                       unsigned long long *corrections, unsigned long long *ecc) {
+  if (device->imported) {
+    *errors = device->imported->nvlink_flit_errors;
+    *corrections = device->imported->nvlink_crc_errors;
+    *ecc = device->imported->nvlink_ecc_errors;
+    return device->imported->nvlink_errors_valid;
+  }
+  return nvtop_get_nvlink_error_counts(device, errors, corrections, ecc);
+}
+
+static bool device_ecc_support(struct gpu_info *device) {
+  return device->imported ? device->imported->ecc_supported : nvtop_get_ecc_support(device);
+}
+
 bool nvtop_probe_nvlink_list(struct list_head *devices) {
   // Skip re-probing if we already know at least one device has NVLink.
   // NVLink support is a static hardware property that does not change at runtime.
@@ -93,7 +118,7 @@ bool nvtop_probe_nvlink_list(struct list_head *devices) {
     struct nvlink_info nvl = {0};
     // nvtop_get_nvlink_info returns num_links (could be 0 for "supported but no bridge").
     // Check nvl.supported separately to catch the 0-link case.
-    nvtop_get_nvlink_info(gpu, &nvl);
+    device_nvlink_info(gpu, &nvl);
     if (nvl.supported) {
       has_nvlink = true;
       if (nvl.num_links > 0)
@@ -121,7 +146,7 @@ bool nvtop_probe_ecc_list(struct list_head *devices) {
 
   struct gpu_info *gpu;
   list_for_each_entry(gpu, devices, list) {
-    if (nvtop_get_ecc_support(gpu)) {
+    if (device_ecc_support(gpu)) {
       has_ecc = true;
       break;
     }
@@ -1022,10 +1047,13 @@ static void draw_temp(WINDOW *win, unsigned int temp, unsigned int threshold, bo
   waddch(win, celsius ? 'C' : 'F');
 }
 
+// A throughput in KiB/s, scaled up to PiB/s: the PCIe and NVLink throughputs.
+// Takes unsigned long long to avoid 32-bit truncation on high-throughput hardware.
 static void print_data_at_scale(WINDOW *win, unsigned long long value) {
   int prefix_off;
   double val_d = value;
-  for (prefix_off = 1; prefix_off < 6 && val_d >= 1000.; ++prefix_off) {
+  // Starts at KiB, up to the largest prefix there is
+  for (prefix_off = 1; prefix_off + 1 < (int)ARRAY_SIZE(memory_prefix) && val_d >= 1000.; ++prefix_off) {
     val_d = val_d / 1024.;
   }
   if (val_d >= 100.) {
@@ -1039,10 +1067,6 @@ static void print_data_at_scale(WINDOW *win, unsigned long long value) {
   }
   wprintw(win, " %sB/s", memory_prefix[prefix_off]);
 }
-
-// print_data_at_scale (renamed from print_pcie_at_scale): reused for NVLink throughput
-// (identical scale logic, bounds check extended to prefix_off < 6 for TiB/s).
-// Takes unsigned long long to avoid 32-bit truncation on high-throughput hardware.
 
 // A power in watts, from milliwatts: with a tenth below 10 W, where whole watts say little (e.g. an NPU drawing 1.4 W),
 // else in whole watts, truncated
@@ -1687,7 +1711,7 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     if (dev->nvlink_info != NULL) {
       werase(dev->nvlink_info);
       struct nvlink_info nvl_info = {0};
-      nvtop_get_nvlink_info(device, &nvl_info);
+      device_nvlink_info(device, &nvl_info);
       if (nvl_info.supported) {
         wcolor_set(dev->nvlink_info, cyan_color, NULL);
         wprintw(dev->nvlink_info, "NVL");
@@ -1811,7 +1835,7 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
       if (dev->nvlink_errors != NULL) {
         werase(dev->nvlink_errors);
         unsigned long long err_cnt = 0, cor_cnt = 0, ecc_cnt = 0;
-        if (nvtop_get_nvlink_error_counts(device, &err_cnt, &cor_cnt, &ecc_cnt)) {
+        if (device_nvlink_error_counts(device, &err_cnt, &cor_cnt, &ecc_cnt)) {
           wcolor_set(dev->nvlink_errors, cyan_color, NULL);
           wprintw(dev->nvlink_errors, "NVL");
           wstandend(dev->nvlink_errors);
@@ -3630,6 +3654,13 @@ bool show_information_messages(unsigned num_messages, const char **messages) {
   return dontShowAgainOption;
 }
 
+// The kind of processing unit of a device, also for one read back from a snapshot
+static enum gpu_processing_unit snapshot_processing_unit(const struct gpu_info *device) {
+  if (device->imported)
+    return device->imported->processing_unit;
+  return device->vendor ? device->vendor->processing_unit : gpu_processing_unit_gpu;
+}
+
 /*
  * The extracted temperatures are in degrees Celsius: convert them to the unit
  * the user asked for.
@@ -3801,6 +3832,16 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
       fprintf(output, "null,\n");
     }
 
+    // The vendor, as the backend calls it, and the kind of processing unit of its devices
+    const char *vendor_name = gpuinfo_vendor_name(device);
+    fprintf(output, "%s\"vendor\": ", indent_level_four);
+    if (vendor_name)
+      print_json_string(output, vendor_name);
+    else
+      fprintf(output, "null");
+    fprintf(output, ",\n%s\"processing_unit\": \"%s\",\n", indent_level_four,
+            processing_unit_name(snapshot_processing_unit(device)));
+
     // Memory Type
     fprintf(output, "%s\"memory_type\": ", indent_level_four);
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, memory_type)) {
@@ -3867,6 +3908,10 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
             device->static_info.integrated_graphics ? "true" : "false");
     fprintf(output, "%s\"encode_decode_shared\": %s,\n", indent_level_four,
             device->static_info.encode_decode_shared ? "true" : "false");
+    fprintf(output, "%s\"memory_shared_with_host\": %s,\n", indent_level_four,
+            device->static_info.memory_shared_with_host ? "true" : "false");
+    fprintf(output, "%s\"mem_temp_sensor\": %s,\n", indent_level_four,
+            device->static_info.mem_temp_sensor ? "true" : "false");
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, max_pcie_gen))
       fprintf(output, "%s\"max_pcie_gen\": %u,\n", indent_level_four, device->static_info.max_pcie_gen);
@@ -3931,6 +3976,19 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
       print_json_string(output, clock_key);
       fprintf(output, ": \"%uMHz\",\n", clock->speed);
     }
+    // The names of the domains only shown on request (-X), only when there are
+    // some, so the output is unchanged otherwise
+    bool first_secondary_clock = true;
+    for (unsigned i = 0; i < extra_clock_count; ++i) {
+      const struct gpuinfo_extra_clock *clock = &device->dynamic_info.extra_clocks[i];
+      if (!clock->secondary)
+        continue;
+      fprintf(output, first_secondary_clock ? "%s\"secondary_clocks\": [" : ", ", indent_level_four);
+      print_json_string(output, clock->name);
+      first_secondary_clock = false;
+    }
+    if (!first_secondary_clock)
+      fprintf(output, "],\n");
 
     // GPU Temperature
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_temp)) {
@@ -4158,6 +4216,30 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
     else
       fprintf(output, "%s\"c2c_link_count\": null,\n", indent_level_four);
 
+    // NVLink, only on the devices supporting it, so the output is unchanged
+    // otherwise. The error counts are those since nvtop started.
+    struct nvlink_info nvlink = {0};
+    device_nvlink_info(device, &nvlink);
+    if (nvlink.supported) {
+      fprintf(output, "%s\"nvlink\": {", indent_level_four);
+      if (nvlink.version)
+        fprintf(output, "\"version\": %u", nvlink.version);
+      else
+        fprintf(output, "\"version\": null");
+      fprintf(output, ", \"links\": %u", nvlink.num_links);
+      if (nvlink.has_throughput)
+        fprintf(output, ", \"rx\": \"%lluKiB/s\", \"tx\": \"%lluKiB/s\"", nvlink.aggregate_rx, nvlink.aggregate_tx);
+      else
+        fprintf(output, ", \"rx\": null, \"tx\": null");
+      unsigned long long flit_errors, crc_errors, ecc_errors;
+      if (device_nvlink_error_counts(device, &flit_errors, &crc_errors, &ecc_errors))
+        fprintf(output, ", \"errors\": {\"flit\": \"%llu\", \"crc\": \"%llu\", \"ecc\": \"%llu\"}}", flit_errors,
+                crc_errors, ecc_errors);
+      else
+        fprintf(output, ", \"errors\": null}");
+      fprintf(output, ",\n");
+    }
+
     // Effective load rate
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate))
       fprintf(output, "%s\"effective_load_rate\": \"%u%%\",\n", indent_level_four,
@@ -4165,7 +4247,8 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
     else
       fprintf(output, "%s\"effective_load_rate\": null,\n", indent_level_four);
 
-    // ECC error counters
+    // ECC error counters, and whether the device has them at all
+    fprintf(output, "%s\"ecc_supported\": %s,\n", indent_level_four, device_ecc_support(device) ? "true" : "false");
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_corrected))
       fprintf(output, "%s\"ecc_corrected\": \"%llu\",\n", indent_level_four, device->dynamic_info.ecc_corrected);
     else
@@ -4257,6 +4340,18 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         fprintf(output, "%s\"gpu_mem_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_memory_percentage))
           fprintf(output, "\"%u%%\",\n", proc->gpu_memory_percentage);
+        else
+          fprintf(output, "null,\n");
+
+        // CPU usage, above 100% when using several cores, and resident host memory
+        fprintf(output, "%s\"cpu_usage\": ", indent_level_eight);
+        if (GPUINFO_PROCESS_FIELD_VALID(proc, cpu_usage))
+          fprintf(output, "\"%u%%\",\n", proc->cpu_usage);
+        else
+          fprintf(output, "null,\n");
+        fprintf(output, "%s\"host_mem_bytes\": ", indent_level_eight);
+        if (GPUINFO_PROCESS_FIELD_VALID(proc, cpu_memory_res))
+          fprintf(output, "\"%lu\",\n", proc->cpu_memory_res);
         else
           fprintf(output, "null,\n");
 

@@ -65,7 +65,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
-  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c)
+  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c)
   target_include_directories(intelDisplayTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
   target_compile_definitions(intelDisplayTests PRIVATE _GNU_SOURCE)
   if (HAS_REALLOCARRAY)
