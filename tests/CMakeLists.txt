@@ -174,6 +174,38 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop none clock)
     add_test(NAME Snapshot.${test_case} COMMAND snapshotTests ${test_case})
   endforeach()
+
+  # Reading the snapshots back: framing a stream of them, and parsing what
+  # print_snapshot writes
+  add_executable(snapshotReaderTests snapshotReaderTests.c
+    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/cJSON.c
+    ${PROJECT_SOURCE_DIR}/src/interface.c
+    ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c
+    ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c
+    ${PROJECT_SOURCE_DIR}/src/interface_ring_buffer.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
+    ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+    ${PROJECT_SOURCE_DIR}/src/plot.c
+    ${PROJECT_SOURCE_DIR}/src/meter.c
+    ${PROJECT_SOURCE_DIR}/src/ini.c)
+  target_include_directories(snapshotReaderTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(snapshotReaderTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(snapshotReaderTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET snapshotReaderTests PROPERTY C_STANDARD 11)
+  target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+  add_sanitizers(snapshotReaderTests)
+  foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
+                    parse_unexpected parse_no_processes roundtrip roundtrip_fahrenheit)
+    add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
+  endforeach()
 endif()
 
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
