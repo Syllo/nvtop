@@ -188,33 +188,40 @@ static void raise_open_files_limit(void) {
 #endif
 }
 
-int main(int argc, char **argv) {
-  (void)setlocale(LC_CTYPE, "");
+// Everything the command line can ask for, before any mode is chosen
+struct nvtop_cli_options {
+  bool update_interval_set;
+  int update_interval; // In milliseconds
+  bool no_color;
+  bool use_fahrenheit;
+  bool hide_plot;
+  bool hide_headers;
+  bool hide_processes;
+  bool show_system_memory;
+  bool reverse_plot_direction;
+  bool legacy_plot;
+  bool legacy_bars;
+  bool encode_decode_timer_set;
+  double encode_decode_hide_time;
+  bool show_gpu_info_bar;
+  bool show_all_info_bar;
+  bool dynamic_memory_units;
+  bool show_snapshot;
+  bool loop_snapshot;
+  char *custom_config_file_path;
+  char *filter_user;
+  char *hide_users;
+  bool filter_type_set;
+  // Holds the parsed process type, user and hidden users filters
+  nvtop_interface_option process_filter;
+};
 
+static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *cli) {
+  *cli = (struct nvtop_cli_options){
+      .encode_decode_hide_time = -1.,
+      .process_filter = {.show_graphical_processes = true, .show_compute_processes = true},
+  };
   opterr = 0;
-  bool update_interval_option_set = false;
-  int update_interval_option;
-  bool no_color_option = false;
-  bool use_fahrenheit_option = false;
-  bool hide_plot_option = false;
-  bool hide_headers_option = false;
-  bool hide_processes_option = false;
-  bool show_system_memory_option = false;
-  bool reverse_plot_direction_option = false;
-  bool legacy_plot_option = false;
-  bool legacy_bars_option = false;
-  bool encode_decode_timer_option_set = false;
-  bool show_gpu_info_bar = false;
-  bool show_all_info_bar = false;
-  bool dynamic_memory_units_option = false;
-  bool show_snapshot = false;
-  bool loop_snapshot = false;
-  double encode_decode_hide_time = -1.;
-  char *custom_config_file_path = NULL;
-  char *filter_user_option = NULL;
-  char *hide_users_option = NULL;
-  nvtop_interface_option process_filter_options = {.show_graphical_processes = true, .show_compute_processes = true};
-  bool filter_type_option_set = false;
   while (true) {
     int optchar = getopt_long(argc, argv, opts, long_opts, NULL);
     if (optchar == -1)
@@ -232,12 +239,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Error: A negative delay requires a time machine!\n");
         exit(EXIT_FAILURE);
       }
-      update_interval_option_set = true;
-      update_interval_option = (int)delay_val * 100u;
-      if (update_interval_option > 99900)
-        update_interval_option = 99900;
-      if (update_interval_option < 100)
-        update_interval_option = 100;
+      cli->update_interval_set = true;
+      cli->update_interval = (int)delay_val * 100u;
+      if (cli->update_interval > 99900)
+        cli->update_interval = 99900;
+      if (cli->update_interval < 100)
+        cli->update_interval = 100;
     } break;
     case 'v':
       printf("%s\n", versionString);
@@ -246,79 +253,79 @@ int main(int argc, char **argv) {
       printf("%s\n%s", versionString, helpstring);
       exit(EXIT_SUCCESS);
     case 'c':
-      custom_config_file_path = optarg;
+      cli->custom_config_file_path = optarg;
       break;
     case 'C':
-      no_color_option = true;
+      cli->no_color = true;
       break;
     case 'f':
-      use_fahrenheit_option = true;
+      cli->use_fahrenheit = true;
       break;
     case 'i':
-      show_gpu_info_bar = true;
+      cli->show_gpu_info_bar = true;
       break;
     case 'X':
-      show_all_info_bar = true;
+      cli->show_all_info_bar = true;
       break;
     case 'E': {
-      if (sscanf(optarg, "%lf", &encode_decode_hide_time) == EOF) {
+      if (sscanf(optarg, "%lf", &cli->encode_decode_hide_time) == EOF) {
         fprintf(stderr, "Invalid format for encode/decode hide time: %s\n", optarg);
         exit(EXIT_FAILURE);
       }
-      encode_decode_timer_option_set = true;
+      cli->encode_decode_timer_set = true;
     } break;
     case 'p':
-      hide_plot_option = true;
+      cli->hide_plot = true;
       break;
     case 'H': // --no-headers
-      hide_headers_option = true;
+      cli->hide_headers = true;
       break;
     case 'P':
-      hide_processes_option = true;
+      cli->hide_processes = true;
       break;
     case 'M':
-      show_system_memory_option = true;
+      cli->show_system_memory = true;
       break;
     case 'u':
-      dynamic_memory_units_option = true;
+      cli->dynamic_memory_units = true;
       break;
     case 'r':
-      reverse_plot_direction_option = true;
+      cli->reverse_plot_direction = true;
       break;
     case 'L':
-      legacy_plot_option = true;
+      cli->legacy_plot = true;
       break;
     case 'B':
-      legacy_bars_option = true;
+      cli->legacy_bars = true;
       break;
     case 's':
-      show_snapshot = true;
+      cli->show_snapshot = true;
       break;
     case 'l':
-      loop_snapshot = true;
+      cli->loop_snapshot = true;
       break;
     case 't':
       if (strcmp(optarg, "graphics") != 0 && strcmp(optarg, "compute") != 0 && strcmp(optarg, "all") != 0) {
         fprintf(stderr, "Error: The process type must be one of graphics, compute or all\n");
         exit(EXIT_FAILURE);
       }
-      process_filter_options.show_graphical_processes = strcmp(optarg, "compute") != 0;
-      process_filter_options.show_compute_processes = strcmp(optarg, "graphics") != 0;
-      filter_type_option_set = true;
+      cli->process_filter.show_graphical_processes = strcmp(optarg, "compute") != 0;
+      cli->process_filter.show_compute_processes = strcmp(optarg, "graphics") != 0;
+      cli->filter_type_set = true;
       break;
     case OPT_USER:
-      filter_user_option = optarg;
-      if (!interface_set_filter_user(&process_filter_options, optarg)) {
+      cli->filter_user = optarg;
+      if (!interface_set_filter_user(&cli->process_filter, optarg)) {
         fprintf(stderr, "Error: --user requires a name without whitespace (maximum %zu characters)\n",
-                sizeof(process_filter_options.filter_user_name) - 1);
+                sizeof(cli->process_filter.filter_user_name) - 1);
         exit(EXIT_FAILURE);
       }
       break;
     case 'U':
-      hide_users_option = optarg;
-      if (!interface_set_hidden_users(&process_filter_options, optarg)) {
+      cli->hide_users = optarg;
+      if (!interface_set_hidden_users(&cli->process_filter, optarg)) {
         fprintf(stderr, "Error: --hide-user requires nonempty names separated by commas (maximum %zu characters)\n",
-                sizeof(process_filter_options.hide_user_names) - 1);
+                sizeof(cli->process_filter.hide_user_names) - 1);
         exit(EXIT_FAILURE);
       }
       break;
@@ -346,9 +353,9 @@ int main(int argc, char **argv) {
       exit(EXIT_FAILURE);
     }
   }
+}
 
-  setenv("ESCDELAY", "10", 1);
-
+static void install_signal_handlers(void) {
   struct sigaction siga;
   siga.sa_flags = 0;
   sigemptyset(&siga.sa_mask);
@@ -372,71 +379,245 @@ int main(int argc, char **argv) {
     perror("Impossible to set signal handler for SIGCONT: ");
     exit(EXIT_FAILURE);
   }
+}
 
+// Print the stats of the devices as JSON, once (-s) or at every interval (-l)
+static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   raise_open_files_limit();
-  FILE *snapshot_output = NULL;
-  if (show_snapshot || loop_snapshot) {
-    snapshot_output = open_snapshot_output();
-    if (!snapshot_output) {
-      perror("Cannot prepare snapshot output");
-      return EXIT_FAILURE;
-    }
+  FILE *snapshot_output = open_snapshot_output();
+  if (!snapshot_output) {
+    perror("Cannot prepare snapshot output");
+    return EXIT_FAILURE;
   }
   unsigned allDevCount = 0;
   LIST_HEAD(monitoredGpus);
-  LIST_HEAD(nonMonitoredGpus);
   if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus)) {
     close_snapshot_output(snapshot_output);
     return EXIT_FAILURE;
   }
   if (allDevCount == 0) {
-    fprintf(snapshot_output ? snapshot_output : stdout, "No GPU to monitor.\n");
+    fprintf(snapshot_output, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
   }
 
-  if (show_snapshot || loop_snapshot) {
-    struct gpu_info *device;
-    list_for_each_entry(device, &monitoredGpus, list)
-      gpuinfo_set_device_monitored(device, true);
-    gpuinfo_populate_static_infos(&monitoredGpus);
+  struct gpu_info *device;
+  list_for_each_entry(device, &monitoredGpus, list)
+    gpuinfo_set_device_monitored(device, true);
+  gpuinfo_populate_static_infos(&monitoredGpus);
 
-    // Always do a refresh followed by a short sleep to have valid cycle based
-    // metrics
+  // Always do a refresh followed by a short sleep to have valid cycle based
+  // metrics
+  gpuinfo_refresh_dynamic_info(&monitoredGpus);
+  gpuinfo_refresh_processes(&monitoredGpus);
+  gpuinfo_utilisation_rate(&monitoredGpus);
+  // Default to 0.1 sec
+  int update_interval = cli->update_interval_set ? cli->update_interval : 100;
+
+  do {
+#if _POSIX_C_SOURCE >= 199309L
+    struct timespec tv = {.tv_sec = update_interval / 1000, .tv_nsec = (update_interval % 1000) * 1000000};
+    nanosleep(&tv, &tv);
+#else
+    int sec = update_interval / 1000;
+    sleep(sec > 0 ? sec : 1);
+#endif
     gpuinfo_refresh_dynamic_info(&monitoredGpus);
+    if (gpuinfo_exit_request())
+      break;
     gpuinfo_refresh_processes(&monitoredGpus);
     gpuinfo_utilisation_rate(&monitoredGpus);
-    // Default to 0.1 sec
-    if (!update_interval_option_set)
-      update_interval_option = 100;
+    gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
+    print_snapshot(snapshot_output, &monitoredGpus, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    // Deliver JSON to pipes before waiting for SDK workers during shutdown.
+    fflush(snapshot_output);
+  } while (cli->loop_snapshot && !signal_exit);
 
-    do {
-#if _POSIX_C_SOURCE >= 199309L
-      struct timespec tv = {.tv_sec = update_interval_option / 1000,
-                            .tv_nsec = (update_interval_option % 1000) * 1000000};
-      nanosleep(&tv, &tv);
-#else
-      int sec = update_interval_option / 1000;
-      sleep(sec > 0 ? sec : 1);
-#endif
-      gpuinfo_refresh_dynamic_info(&monitoredGpus);
-      if (gpuinfo_exit_request())
-        break;
-      gpuinfo_refresh_processes(&monitoredGpus);
-      gpuinfo_utilisation_rate(&monitoredGpus);
-      gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-      print_snapshot(snapshot_output, &monitoredGpus, use_fahrenheit_option, hide_processes_option,
-                     &process_filter_options);
-      // Deliver JSON to pipes before waiting for SDK workers during shutdown.
-      fflush(snapshot_output);
-    } while (loop_snapshot && !signal_exit);
+  gpuinfo_shutdown_info_extraction(&monitoredGpus);
+  close_snapshot_output(snapshot_output);
+  if (gpuinfo_exit_request()) {
+    fprintf(stderr, "%s\n", gpuinfo_exit_request());
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}
 
-    gpuinfo_shutdown_info_extraction(&monitoredGpus);
-    close_snapshot_output(snapshot_output);
-    if (gpuinfo_exit_request()) {
-      fprintf(stderr, "%s\n", gpuinfo_exit_request());
-      return EXIT_FAILURE;
+// Load the saved preferences of the devices, then apply the command line on
+// top of them
+static void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDevCount,
+                                    struct list_head *monitoredGpus, nvtop_interface_option *allDevicesOptions) {
+  alloc_interface_options_internals(cli->custom_config_file_path, allDevCount, monitoredGpus, allDevicesOptions);
+  load_interface_options_from_config_file(allDevCount, allDevicesOptions);
+  struct gpu_info *dev;
+  unsigned dev_idx = 0;
+  list_for_each_entry(dev, monitoredGpus, list) {
+    // Nothing specified in the file
+    if (!plot_isset_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw)) {
+      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
+          vendor_uses_npu_plots(dev->vendor) ? plot_npu_default_draw_info() : plot_default_draw_info();
+    } else {
+      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
+          plot_remove_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw);
     }
+    dev_idx++;
+  }
+  if (!process_is_field_displayed(process_field_count, allDevicesOptions->process_fields_displayed)) {
+    allDevicesOptions->process_fields_displayed = process_default_displayed_field();
+  } else {
+    allDevicesOptions->process_fields_displayed =
+        process_remove_field_to_display(process_field_count, allDevicesOptions->process_fields_displayed);
+  }
+  interface_normalize_process_sort(allDevicesOptions, allDevicesOptions->process_fields_displayed);
+  if (cli->no_color)
+    allDevicesOptions->use_color = false;
+  if (cli->hide_plot)
+    allDevicesOptions->hide_plots = true;
+  if (cli->hide_headers)
+    allDevicesOptions->hide_device_headers = true;
+  if (cli->hide_processes)
+    allDevicesOptions->hide_processes_list = true;
+  if (cli->filter_type_set) {
+    allDevicesOptions->show_graphical_processes = cli->process_filter.show_graphical_processes;
+    allDevicesOptions->show_compute_processes = cli->process_filter.show_compute_processes;
+  }
+  if (cli->filter_user)
+    snprintf(allDevicesOptions->filter_user_name, sizeof(allDevicesOptions->filter_user_name), "%s",
+             cli->process_filter.filter_user_name);
+  if (cli->hide_users)
+    snprintf(allDevicesOptions->hide_user_names, sizeof(allDevicesOptions->hide_user_names), "%s",
+             cli->process_filter.hide_user_names);
+  if (cli->encode_decode_timer_set) {
+    allDevicesOptions->encode_decode_hiding_timer = cli->encode_decode_hide_time;
+    if (allDevicesOptions->encode_decode_hiding_timer < 0.)
+      allDevicesOptions->encode_decode_hiding_timer = 0.;
+  }
+  if (cli->reverse_plot_direction)
+    allDevicesOptions->plot_left_to_right = true;
+  if (cli->legacy_plot)
+    allDevicesOptions->plot_style = nvtop_plot_style_line;
+  if (cli->legacy_bars)
+    allDevicesOptions->meter_style = nvtop_meter_style_legacy;
+  if (cli->use_fahrenheit)
+    allDevicesOptions->temperature_in_fahrenheit = true;
+  if (cli->update_interval_set)
+    allDevicesOptions->update_interval = cli->update_interval;
+  allDevicesOptions->has_gpu_info_bar = allDevicesOptions->has_gpu_info_bar || cli->show_gpu_info_bar;
+  allDevicesOptions->has_all_info_bar = allDevicesOptions->has_all_info_bar || cli->show_all_info_bar;
+  allDevicesOptions->dynamic_memory_units = allDevicesOptions->dynamic_memory_units || cli->dynamic_memory_units;
+}
+
+// The system memory option is meaningful only for devices sharing their
+// memory with the host, so do not keep it set on dedicated devices. Needs the
+// static info of the devices.
+static void apply_system_memory_option(const struct nvtop_cli_options *cli, unsigned allDevCount,
+                                       nvtop_interface_option *allDevicesOptions) {
+  for (unsigned i = 0; i < allDevCount; ++i) {
+    nvtop_interface_gpu_opts *gpu_opts = &allDevicesOptions->gpu_specific_opts[i];
+    gpu_opts->show_system_memory = gpu_opts->linkedGpu->static_info.memory_shared_with_host &&
+                                   (gpu_opts->show_system_memory || cli->show_system_memory);
+  }
+}
+
+// Apply a key read from the terminal. A key requesting to quit sets
+// signal_exit.
+static void handle_input_key(int input_char, struct nvtop_interface *interface) {
+  // An ESC followed by another key is an Alt combination: ignore it, also
+  // while typing, so that it neither applies nor edits the text.
+  if (input_char == 27) {
+    timeout(0);
+    int next = getch();
+    // A resize right after ESC is not an Alt combination: keep it for the
+    // next iteration and handle the ESC alone.
+    if (next == KEY_RESIZE)
+      ungetch(next);
+    else if (next != ERR)
+      return;
+  }
+  // Text editors consume keys such as q before they reach the main shortcuts.
+  if (interface_is_typing_text(interface) && input_char != ERR && input_char != KEY_RESIZE) {
+    interface_key(input_char, interface);
+    return;
+  }
+  switch (input_char) {
+  case 27: // ESC alone
+    if (is_escape_for_quit(interface) && !interface_escape_clears_filter(interface))
+      signal_exit = 1;
+    else
+      interface_key(27, interface);
+    break;
+  case KEY_F(10):
+    if (is_escape_for_quit(interface))
+      signal_exit = 1;
+    break;
+  case 'q':
+    signal_exit = 1;
+    break;
+  case KEY_RESIZE:
+    update_window_size_to_terminal_size(interface);
+    break;
+  case KEY_F(2):
+  case KEY_F(4):
+  case '/':
+  case KEY_F(5):
+  case KEY_F(9):
+  case KEY_F(6):
+  case KEY_F(12):
+  case '+':
+  case '-':
+  case 12: // Ctrl+L
+  case '0':
+  case '1':
+  case '2':
+  case '3':
+  case '4':
+  case '5':
+  case '6':
+  case '7':
+  case '8':
+  case '9':
+    interface_key(input_char, interface);
+    break;
+  case 'k':
+  case KEY_UP:
+  case 'j':
+  case KEY_DOWN:
+  case 'h':
+  case KEY_LEFT:
+  case 'l':
+  case KEY_RIGHT:
+  case KEY_ENTER:
+  case '\n':
+    interface_key(input_char, interface);
+    break;
+  case ERR:
+  default:
+    break;
+  }
+}
+
+// Resize the windows after SIGWINCH, or after SIGCONT since the terminal may
+// have changed while stopped
+static void handle_pending_resize(struct nvtop_interface *interface) {
+  if (signal_resize_win) {
+    signal_resize_win = 0;
+    update_window_size_to_terminal_size(interface);
+  }
+  if (signal_cont_received) {
+    signal_cont_received = 0;
+    update_window_size_to_terminal_size(interface);
+  }
+}
+
+// The ncurses interface monitoring the local devices
+static int run_interactive_mode(const struct nvtop_cli_options *cli) {
+  raise_open_files_limit();
+  unsigned allDevCount = 0;
+  LIST_HEAD(monitoredGpus);
+  LIST_HEAD(nonMonitoredGpus);
+  if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus))
+    return EXIT_FAILURE;
+  if (allDevCount == 0) {
+    fprintf(stdout, "No GPU to monitor.\n");
     return EXIT_SUCCESS;
   }
 
@@ -445,74 +626,10 @@ int main(int argc, char **argv) {
   get_info_messages(&monitoredGpus, &numWarningMessages, &warningMessages);
 
   nvtop_interface_option allDevicesOptions;
-  alloc_interface_options_internals(custom_config_file_path, allDevCount, &monitoredGpus, &allDevicesOptions);
-  load_interface_options_from_config_file(allDevCount, &allDevicesOptions);
-  struct gpu_info *dev;
-  unsigned dev_idx = 0;
-  list_for_each_entry(dev, &monitoredGpus, list) {
-    // Nothing specified in the file
-    if (!plot_isset_draw_info(plot_information_count, allDevicesOptions.gpu_specific_opts[dev_idx].to_draw)) {
-      allDevicesOptions.gpu_specific_opts[dev_idx].to_draw =
-          vendor_uses_npu_plots(dev->vendor) ? plot_npu_default_draw_info() : plot_default_draw_info();
-    } else {
-      allDevicesOptions.gpu_specific_opts[dev_idx].to_draw =
-          plot_remove_draw_info(plot_information_count, allDevicesOptions.gpu_specific_opts[dev_idx].to_draw);
-    }
-    dev_idx++;
-  }
-  if (!process_is_field_displayed(process_field_count, allDevicesOptions.process_fields_displayed)) {
-    allDevicesOptions.process_fields_displayed = process_default_displayed_field();
-  } else {
-    allDevicesOptions.process_fields_displayed =
-        process_remove_field_to_display(process_field_count, allDevicesOptions.process_fields_displayed);
-  }
-  interface_normalize_process_sort(&allDevicesOptions, allDevicesOptions.process_fields_displayed);
-  if (no_color_option)
-    allDevicesOptions.use_color = false;
-  if (hide_plot_option)
-    allDevicesOptions.hide_plots = true;
-  if (hide_headers_option)
-    allDevicesOptions.hide_device_headers = true;
-  if (hide_processes_option)
-    allDevicesOptions.hide_processes_list = true;
-  if (filter_type_option_set) {
-    allDevicesOptions.show_graphical_processes = process_filter_options.show_graphical_processes;
-    allDevicesOptions.show_compute_processes = process_filter_options.show_compute_processes;
-  }
-  if (filter_user_option)
-    snprintf(allDevicesOptions.filter_user_name, sizeof(allDevicesOptions.filter_user_name), "%s",
-             process_filter_options.filter_user_name);
-  if (hide_users_option)
-    snprintf(allDevicesOptions.hide_user_names, sizeof(allDevicesOptions.hide_user_names), "%s",
-             process_filter_options.hide_user_names);
-  if (encode_decode_timer_option_set) {
-    allDevicesOptions.encode_decode_hiding_timer = encode_decode_hide_time;
-    if (allDevicesOptions.encode_decode_hiding_timer < 0.)
-      allDevicesOptions.encode_decode_hiding_timer = 0.;
-  }
-  if (reverse_plot_direction_option)
-    allDevicesOptions.plot_left_to_right = true;
-  if (legacy_plot_option)
-    allDevicesOptions.plot_style = nvtop_plot_style_line;
-  if (legacy_bars_option)
-    allDevicesOptions.meter_style = nvtop_meter_style_legacy;
-  if (use_fahrenheit_option)
-    allDevicesOptions.temperature_in_fahrenheit = true;
-  if (update_interval_option_set)
-    allDevicesOptions.update_interval = update_interval_option;
-  allDevicesOptions.has_gpu_info_bar = allDevicesOptions.has_gpu_info_bar || show_gpu_info_bar;
-  allDevicesOptions.has_all_info_bar = allDevicesOptions.has_all_info_bar || show_all_info_bar;
-  allDevicesOptions.dynamic_memory_units = allDevicesOptions.dynamic_memory_units || dynamic_memory_units_option;
+  setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
 
   gpuinfo_populate_static_infos(&monitoredGpus);
-  // The system memory option is meaningful only for devices sharing their
-  // memory with the host, so do not keep it set on dedicated devices.
-  for (unsigned i = 0; i < allDevCount; ++i) {
-    nvtop_interface_gpu_opts *gpu_opts = &allDevicesOptions.gpu_specific_opts[i];
-    gpu_opts->show_system_memory =
-        gpu_opts->linkedGpu->static_info.memory_shared_with_host &&
-        (gpu_opts->show_system_memory || show_system_memory_option);
-  }
+  apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
   unsigned numMonitoredGpus =
       interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
 
@@ -535,14 +652,7 @@ int main(int argc, char **argv) {
 
   double time_slept = interface_update_interval(interface);
   while (!signal_exit) {
-    if (signal_resize_win) {
-      signal_resize_win = 0;
-      update_window_size_to_terminal_size(interface);
-    }
-    if (signal_cont_received) {
-      signal_cont_received = 0;
-      update_window_size_to_terminal_size(interface);
-    }
+    handle_pending_resize(interface);
     // Keep the NVLink, ECC and memory temperature probes up to date for the
     // current monitored set. When the monitored set changes, the check below
     // re-probes the new set itself before rebuilding the windows.
@@ -579,78 +689,7 @@ int main(int argc, char **argv) {
     int input_char = getch();
     nvtop_get_current_time(&time_after_sleep);
     time_slept += nvtop_difftime(time_before_sleep, time_after_sleep) * 1000;
-    // An ESC followed by another key is an Alt combination: ignore it, also
-    // while typing, so that it neither applies nor edits the text.
-    if (input_char == 27) {
-      timeout(0);
-      int next = getch();
-      // A resize right after ESC is not an Alt combination: keep it for the
-      // next iteration and handle the ESC alone.
-      if (next == KEY_RESIZE)
-        ungetch(next);
-      else if (next != ERR)
-        continue;
-    }
-    // Text editors consume keys such as q before they reach the main shortcuts.
-    if (interface_is_typing_text(interface) && input_char != ERR && input_char != KEY_RESIZE) {
-      interface_key(input_char, interface);
-      continue;
-    }
-    switch (input_char) {
-    case 27: // ESC alone
-      if (is_escape_for_quit(interface) && !interface_escape_clears_filter(interface))
-        signal_exit = 1;
-      else
-        interface_key(27, interface);
-      break;
-    case KEY_F(10):
-      if (is_escape_for_quit(interface))
-        signal_exit = 1;
-      break;
-    case 'q':
-      signal_exit = 1;
-      break;
-    case KEY_RESIZE:
-      update_window_size_to_terminal_size(interface);
-      break;
-    case KEY_F(2):
-    case KEY_F(4):
-    case '/':
-    case KEY_F(5):
-    case KEY_F(9):
-    case KEY_F(6):
-    case KEY_F(12):
-    case '+':
-    case '-':
-    case 12: // Ctrl+L
-    case '0':
-    case '1':
-    case '2':
-    case '3':
-    case '4':
-    case '5':
-    case '6':
-    case '7':
-    case '8':
-    case '9':
-      interface_key(input_char, interface);
-      break;
-    case 'k':
-    case KEY_UP:
-    case 'j':
-    case KEY_DOWN:
-    case 'h':
-    case KEY_LEFT:
-    case 'l':
-    case KEY_RIGHT:
-    case KEY_ENTER:
-    case '\n':
-      interface_key(input_char, interface);
-      break;
-    case ERR:
-    default:
-      break;
-    }
+    handle_input_key(input_char, interface);
   }
 
   clean_ncurses(interface);
@@ -661,4 +700,18 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv) {
+  (void)setlocale(LC_CTYPE, "");
+
+  struct nvtop_cli_options cli;
+  parse_command_line(argc, argv, &cli);
+
+  setenv("ESCDELAY", "10", 1);
+  install_signal_handlers();
+
+  if (cli.show_snapshot || cli.loop_snapshot)
+    return run_snapshot_mode(&cli);
+  return run_interactive_mode(&cli);
 }
