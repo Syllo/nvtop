@@ -3924,7 +3924,12 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, extra_clocks) ? device->dynamic_info.extra_clock_count : 0;
     for (unsigned i = 0; i < extra_clock_count; ++i) {
       const struct gpuinfo_extra_clock *clock = &device->dynamic_info.extra_clocks[i];
-      fprintf(output, "%s\"%s_clock\": \"%uMHz\",\n", indent_level_four, clock->name, clock->speed);
+      // The name comes from the vendor: escape it like any other string
+      char clock_key[EXTRA_CLOCK_NAME_LEN + sizeof("_clock")];
+      snprintf(clock_key, sizeof(clock_key), "%s_clock", clock->name);
+      fprintf(output, "%s", indent_level_four);
+      print_json_string(output, clock_key);
+      fprintf(output, ": \"%uMHz\",\n", clock->speed);
     }
 
     // GPU Temperature
