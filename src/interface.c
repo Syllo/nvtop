@@ -180,6 +180,14 @@ bool nvtop_probe_mem_temp_list(struct list_head *devices) {
 // NVTOP_HOSTNAME overrides it; setting it empty hides the hostname altogether.
 static char nvtop_hostname[257];
 static bool nvtop_hostname_resolved = false;
+// The label changed since the shortcut bar was last drawn
+static bool nvtop_hostname_changed = false;
+
+void interface_set_shortcut_bar_label(const char *label) {
+  snprintf(nvtop_hostname, sizeof(nvtop_hostname), "%s", label);
+  nvtop_hostname_resolved = true;
+  nvtop_hostname_changed = true;
+}
 
 void draw_shortcut_bar_hostname(WINDOW *win) {
   if (!nvtop_hostname_resolved) {
@@ -191,9 +199,12 @@ void draw_shortcut_bar_hostname(WINDOW *win) {
       nvtop_hostname[1] = '\0';
     // gethostname is allowed to truncate without terminating the string
     nvtop_hostname[sizeof(nvtop_hostname) - 1] = '\0';
+    // A lone '@' is no hostname
+    if (nvtop_hostname[1] == '\0')
+      nvtop_hostname[0] = '\0';
     nvtop_hostname_resolved = true;
   }
-  if (nvtop_hostname[1] == '\0')
+  if (nvtop_hostname[0] == '\0')
     return;
   int rows, cols;
   getmaxyx(win, rows, cols);
@@ -2223,7 +2234,7 @@ static void filter_processes(all_processes *all_procs, struct nvtop_interface *i
       all_procs->processes[kept++] = all_procs->processes[procId];
       continue;
     }
-    if (options->filter_nvtop_pid && process->pid == nvtop_pid)
+    if (options->filter_nvtop_pid && !options->imported_processes && process->pid == nvtop_pid)
       continue;
     if (!process_matches_options(process, options))
       continue;
@@ -2894,8 +2905,10 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
   bool list_shown = process_list_shown(&interface->options);
   bool filter_shown = list_shown && interface->process.filter[0];
   if (option_window->state == option_window->previous_state && option_window->state != nvtop_option_state_filter &&
-      list_shown == option_window->previous_list_shown && filter_shown == option_window->previous_filter_shown)
+      list_shown == option_window->previous_list_shown && filter_shown == option_window->previous_filter_shown &&
+      !nvtop_hostname_changed)
     return;
+  nvtop_hostname_changed = false;
   WINDOW *win = interface->shortcut_window;
   enum nvtop_option_window_state current_state = interface->process.option_window.state;
   wmove(win, 0, 0);
@@ -2928,6 +2941,9 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
       const char *num = option_selection_hidden_num[i];
       bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
       if (needs_process_list && !list_shown)
+        continue;
+      // Imported processes cannot be signaled
+      if (strcmp(num, "9") == 0 && interface->options.imported_processes)
         continue;
 
       char key[8];
@@ -2987,6 +3003,11 @@ void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface
   unsigned dev_id = 0;
 
   list_for_each_entry(device, devices, list) {
+    // A device read back from a snapshot but missing from the latest update
+    if (device->imported && device->imported->missing) {
+      dev_id++;
+      continue;
+    }
     struct gpuinfo_memory_display memory_info =
         gpuinfo_get_memory_display(device, interface->options.gpu_specific_opts[dev_id].show_system_memory);
     unsigned data_index = 0;
@@ -3310,7 +3331,8 @@ static void option_do_kill(struct nvtop_interface *interface) {
     return;
   pid_t pid = interface->process.selected_pid;
   int sig = signalValues[interface->process.option_window.selected_row];
-  if (pid > 0) {
+  // An imported PID belongs to another system: never signal a local process
+  if (pid > 0 && !interface->options.imported_processes) {
     kill(pid, sig);
   }
 }
@@ -3391,8 +3413,9 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     save_interface_options_to_config_file(interface->total_dev_count, &interface->options);
     break;
   case KEY_F(9):
-    // Nothing to kill on the row of an SR-IOV VF
-    if (process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
+    // Nothing to kill on the row of an SR-IOV VF, nor among imported processes
+    if (!interface->options.imported_processes &&
+        process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
         interface->process.option_window.state == nvtop_option_state_hidden && interface->process.selected_pid > 0) {
       interface->process.option_window.state = nvtop_option_state_kill;
       interface->process.option_window.selected_row = 0;

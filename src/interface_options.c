@@ -136,6 +136,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->hide_device_headers = false;
   options->hide_plots = false;
   options->filter_nvtop_pid = true;
+  options->imported_processes = false;
   options->hide_processes_list = false;
   options->show_graphical_processes = true;
   options->show_compute_processes = true;

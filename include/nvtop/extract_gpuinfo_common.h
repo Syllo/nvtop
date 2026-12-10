@@ -472,6 +472,9 @@ struct gpuinfo_imported {
   // Answer of nvtop_get_nvlink_error_counts
   bool nvlink_errors_valid;
   unsigned long long nvlink_flit_errors, nvlink_crc_errors, nvlink_ecc_errors;
+  // The device is not in the latest update: it has no readings, and its charts
+  // wait rather than record a sample
+  bool missing;
 };
 
 // The name of the vendor of a device, NULL if unknown

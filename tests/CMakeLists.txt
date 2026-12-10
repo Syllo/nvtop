@@ -125,6 +125,7 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
         ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -149,6 +150,8 @@ endif()
 # accelerator hardware, an SDK service, or wall-clock startup delays.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(snapshotTests snapshotTests.c
+    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -206,6 +209,39 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
                     parse_unexpected parse_no_processes roundtrip roundtrip_fahrenheit)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
+  endforeach()
+
+  # The replay mode without a terminal: matching the devices of the updates,
+  # and taking the updates from a pipe or a file
+  add_executable(replayTests replayTests.c
+    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/cJSON.c
+    ${PROJECT_SOURCE_DIR}/src/interface.c
+    ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c
+    ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c
+    ${PROJECT_SOURCE_DIR}/src/interface_ring_buffer.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
+    ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+    ${PROJECT_SOURCE_DIR}/src/plot.c
+    ${PROJECT_SOURCE_DIR}/src/meter.c
+    ${PROJECT_SOURCE_DIR}/src/ini.c)
+  target_include_directories(replayTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(replayTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(replayTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET replayTests PROPERTY C_STANDARD 11)
+  target_link_libraries(replayTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+  add_sanitizers(replayTests)
+  foreach(test_case match_order missing_and_extra match_position wait_first_update file_updates
+                    local_options)
+    add_test(NAME Replay.${test_case} COMMAND replayTests ${test_case})
   endforeach()
 endif()
 
