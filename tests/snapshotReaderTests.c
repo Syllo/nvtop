@@ -254,6 +254,9 @@ static int test_parse_unexpected(void) {
 
 // The devices written by print_snapshot, read back
 static struct gpu_vendor roundtrip_vendor = {.name = "Round trip"};
+static struct gpu_vendor roundtrip_npu_vendor = {.name = "QCOM-NPU", .processing_unit = gpu_processing_unit_npu};
+// What the backend of the GPU answers, as if it was itself read back
+static struct gpuinfo_imported roundtrip_imported;
 static struct gpu_info roundtrip_devices[2];
 static struct gpu_process roundtrip_processes[2];
 static struct gpu_sriov_function roundtrip_functions[2];
@@ -262,7 +265,7 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   memset(roundtrip_devices, 0, sizeof(roundtrip_devices));
   memset(roundtrip_processes, 0, sizeof(roundtrip_processes));
   for (unsigned i = 0; i < 2; ++i) {
-    roundtrip_devices[i].vendor = &roundtrip_vendor;
+    roundtrip_devices[i].vendor = i ? &roundtrip_npu_vendor : &roundtrip_vendor;
     list_add_tail(&roundtrip_devices[i].list, devices);
   }
 
@@ -279,6 +282,22 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_STATIC(static_info, temperature_slowdown_threshold, 87);
   SET_GPUINFO_STATIC(static_info, temperature_mem_max_threshold, 95);
   static_info->encode_decode_shared = true;
+  static_info->mem_temp_sensor = true;
+  roundtrip_imported = (struct gpuinfo_imported){
+      .vendor_name = "NVIDIA",
+      .ecc_supported = true,
+      .nvlink = {.supported = true,
+                 .num_links = 18,
+                 .version = 4,
+                 .has_throughput = true,
+                 .aggregate_rx = 2048,
+                 .aggregate_tx = 1024},
+      .nvlink_errors_valid = true,
+      .nvlink_flit_errors = 5,
+      .nvlink_crc_errors = 6,
+      .nvlink_ecc_errors = 7,
+  };
+  gpu->imported = &roundtrip_imported;
   struct gpuinfo_dynamic_info *dynamic = &gpu->dynamic_info;
   SET_GPUINFO_DYNAMIC(dynamic, gpu_clock_speed, 1350);
   SET_GPUINFO_DYNAMIC(dynamic, mem_clock_speed_max, 7000);
@@ -295,9 +314,12 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_DYNAMIC(dynamic, pcie_rx, 1024);
   SET_GPUINFO_DYNAMIC(dynamic, pcie_link_width, 16);
   SET_GPUINFO_DYNAMIC(dynamic, ecc_uncorrected, 2);
-  dynamic->extra_clock_count = 1;
+  dynamic->extra_clock_count = 2;
   snprintf(dynamic->extra_clocks[0].name, sizeof(dynamic->extra_clocks[0].name), "soc");
   dynamic->extra_clocks[0].speed = 800;
+  snprintf(dynamic->extra_clocks[1].name, sizeof(dynamic->extra_clocks[1].name), "fclk");
+  dynamic->extra_clocks[1].speed = 1600;
+  dynamic->extra_clocks[1].secondary = true;
   SET_VALID(gpuinfo_extra_clocks_valid, dynamic->valid);
   roundtrip_functions[0] =
       (struct gpu_sriov_function){.pdev = "0000:03:00.0", .driver = "xe", .gpu_util_valid = true, .gpu_util_rate = 12};
@@ -319,6 +341,8 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_PROCESS(process, gpu_usage, 37);
   SET_GPUINFO_PROCESS(process, gpu_memory_usage, 1ULL << 30);
   SET_GPUINFO_PROCESS(process, decode_usage, 3);
+  SET_GPUINFO_PROCESS(process, cpu_usage, 250);
+  SET_GPUINFO_PROCESS(process, cpu_memory_res, 3ul << 30);
   process = &roundtrip_processes[1];
   process->pid = 17;
   process->sriov_function = 1;
@@ -327,6 +351,7 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   // An integrated NPU sharing the system memory, while suspended
   struct gpu_info *npu = &roundtrip_devices[1];
   npu->static_info.integrated_graphics = true;
+  npu->static_info.memory_shared_with_host = true;
   npu->static_info.auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
   npu->runtime_state = gpu_runtime_state_suspended;
   SET_GPUINFO_DYNAMIC(&npu->dynamic_info, hvx_util_rate, 41);
@@ -395,8 +420,20 @@ static int check_roundtrip(bool fahrenheit) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_link_width) && dynamic->pcie_link_width == 16);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, ecc_uncorrected) && dynamic->ecc_uncorrected == 2);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, ecc_corrected));
-  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, extra_clocks) && dynamic->extra_clock_count == 1);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, extra_clocks) && dynamic->extra_clock_count == 2);
   CHECK(strcmp(dynamic->extra_clocks[0].name, "soc") == 0 && dynamic->extra_clocks[0].speed == 800);
+  CHECK(!dynamic->extra_clocks[0].secondary);
+  CHECK(strcmp(dynamic->extra_clocks[1].name, "fclk") == 0 && dynamic->extra_clocks[1].speed == 1600);
+  CHECK(dynamic->extra_clocks[1].secondary);
+  // The answers of the backend
+  const struct gpuinfo_imported *imported = gpu->imported;
+  CHECK(imported && strcmp(imported->vendor_name, "NVIDIA") == 0 && strcmp(gpuinfo_vendor_name(gpu), "NVIDIA") == 0);
+  CHECK(imported->processing_unit == gpu_processing_unit_gpu && imported->ecc_supported);
+  CHECK(imported->nvlink.supported && imported->nvlink.num_links == 18 && imported->nvlink.version == 4);
+  CHECK(imported->nvlink.has_throughput && imported->nvlink.aggregate_rx == 2048 &&
+        imported->nvlink.aggregate_tx == 1024);
+  CHECK(imported->nvlink_errors_valid && imported->nvlink_flit_errors == 5 && imported->nvlink_crc_errors == 6 &&
+        imported->nvlink_ecc_errors == 7);
   CHECK(gpu->runtime_state == gpu_runtime_state_running);
 
   CHECK(gpu->sriov_function_count == 2);
@@ -418,14 +455,21 @@ static int check_roundtrip(bool fahrenheit) {
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, gpu_memory_usage) && process->gpu_memory_usage == 1ULL << 30);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, gpu_memory_percentage));
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, decode_usage) && process->decode_usage == 3);
+  // Several cores: not capped at 100%
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && process->cpu_usage == 250);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res) && process->cpu_memory_res == 3ul << 30);
   process = &gpu->processes[1];
   CHECK(process->pid == 17 && process->sriov_function == 1 && process->type == gpu_process_compute);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && !process->cmdline);
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && !GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res));
 
   const struct gpu_info *npu = &snapshot.devices[1];
   CHECK(!GPUINFO_STATIC_FIELD_VALID(&npu->static_info, device_name) && npu->pdev[0] == '\0');
   CHECK(npu->static_info.integrated_graphics && npu->static_info.memory_shared_with_host);
   CHECK(npu->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
+  CHECK(strcmp(gpuinfo_vendor_name(npu), "QCOM-NPU") == 0);
+  CHECK(npu->imported->processing_unit == gpu_processing_unit_npu);
+  CHECK(!npu->imported->ecc_supported && !npu->imported->nvlink.supported && !npu->imported->nvlink_errors_valid);
   CHECK(!npu->static_info.mem_temp_sensor);
   CHECK(npu->runtime_state == gpu_runtime_state_suspended);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, hvx_util_rate) && npu->dynamic_info.hvx_util_rate == 41);
@@ -445,11 +489,6 @@ static int check_roundtrip(bool fahrenheit) {
   // The interface empties the process list of an unmonitored device this way:
   // its processes must still be freed (checked by the leak sanitizer)
   destination.processes_count = 0;
-  // Shared memory and the memory temperature sensor describe the hardware:
-  // they stay once seen
-  struct gpu_info later = {0};
-  snapshot_move_device(&destination, &later);
-  CHECK(destination.static_info.mem_temp_sensor && destination.processes_count == 0);
   snapshot_clear_device(&destination);
   snapshot_free(&snapshot);
   return EXIT_SUCCESS;

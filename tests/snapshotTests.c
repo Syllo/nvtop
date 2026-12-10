@@ -216,6 +216,11 @@ int main(int argc, char **argv) {
   }
   CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
   CHECK(strstr(json, "\"mem_util\": \"1%\""));
+  // What the interface takes from the vendor and the backend queries
+  CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));
+  CHECK(strstr(json, "\"memory_shared_with_host\": false,\n") && strstr(json, "\"mem_temp_sensor\": false,\n"));
+  CHECK(strstr(json, "\"ecc_supported\": false,\n") && !strstr(json, "\"nvlink\"") &&
+        !strstr(json, "secondary_clocks"));
   if (video()) {
     CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
     CHECK(strstr(json, "\"gpu_util\": \"45%\""));
