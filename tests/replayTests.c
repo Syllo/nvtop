@@ -1,0 +1,253 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The replay mode of nvtop.c, without a terminal: matching the devices of the
+// updates, and taking the updates from a pipe or a file
+#define main nvtop_main
+#include "../src/nvtop.c"
+#undef main
+
+#include "nvtop/interface_internal_common.h"
+#include "nvtop/interface_ring_buffer.h"
+
+#define CHECK(condition)                                                                                               \
+  do {                                                                                                                 \
+    if (!(condition)) {                                                                                                \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                                                  \
+      return EXIT_FAILURE;                                                                                             \
+    }                                                                                                                  \
+  } while (0)
+
+// An update holding the given list of devices
+#define SNAPSHOT(devices) "{\"nvtop_snapshot_format_version\": 1, \"devices\": " devices "}"
+
+// Parses an update holding the given list of devices
+static bool parse(const char *devices, struct snapshot *update) {
+  static const char format[] = SNAPSHOT("%s");
+  size_t size = strlen(devices) + sizeof(format);
+  char *document = malloc(size);
+  if (!document)
+    return false;
+  snprintf(document, size, format, devices);
+  const char *error;
+  bool parsed = snapshot_parse(document, strlen(document), update, &error);
+  free(document);
+  return parsed;
+}
+
+static unsigned gpu_util(const struct gpu_info *device) {
+  return GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate) ? device->dynamic_info.gpu_util_rate : 1000;
+}
+
+// The devices of the first update, as run_replay_mode sets them
+static bool first_devices(const char *document, struct gpu_info devices[], unsigned count) {
+  struct snapshot update;
+  if (!parse(document, &update) || update.device_count != count)
+    return false;
+  for (unsigned i = 0; i < count; ++i)
+    snapshot_move_device(&devices[i], &update.devices[i]);
+  snapshot_free(&update);
+  return true;
+}
+
+static bool apply(const char *document, struct gpu_info devices[], unsigned count, struct replay_input *input) {
+  struct snapshot update;
+  if (!parse(document, &update))
+    return false;
+  replay_apply_update(devices, count, &update, input);
+  snapshot_free(&update);
+  return true;
+}
+
+static void clear_devices(struct gpu_info devices[], unsigned count) {
+  for (unsigned i = 0; i < count; ++i)
+    snapshot_clear_device(&devices[i]);
+}
+
+// Same PCI address and name, whatever their order in the update
+static int test_match_order(void) {
+  struct gpu_info devices[2] = {0};
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"10%\"},"
+                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"20%\"}]",
+                      devices, 2));
+  CHECK(apply("[{\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"21%\"},"
+              " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"11%\"}]",
+              devices, 2, &input));
+  CHECK(gpu_util(&devices[0]) == 11 && gpu_util(&devices[1]) == 21);
+  CHECK(strcmp(devices[0].static_info.device_name, "A") == 0 && input.unmatched_devices == 0);
+  clear_devices(devices, 2);
+  return EXIT_SUCCESS;
+}
+
+// The GPU% samples a device has in the charts
+static unsigned gpu_samples(const struct nvtop_interface *interface, unsigned device) {
+  return interface_ring_buffer_data_stored(&interface->saved_data_ring, device, 0);
+}
+
+// A device missing from an update has no readings, NVLink ones included, and
+// records no sample, and is back with the next update listing it. The devices
+// that were not in the first update are counted.
+static int test_missing_and_extra(void) {
+  struct gpu_info devices[2] = {0};
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"10%\"},"
+                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"20%\","
+                      " \"nvlink\": {\"version\": 4, \"links\": 18, \"rx\": \"2048KiB/s\", \"tx\": \"1024KiB/s\","
+                      " \"errors\": {\"flit\": \"5\", \"crc\": \"6\", \"ecc\": \"7\"}},"
+                      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"job\"}]}]",
+                      devices, 2));
+  CHECK(devices[1].imported->nvlink.has_throughput && devices[1].imported->nvlink_errors_valid);
+  // Charts drawing the GPU% of both devices
+  LIST_HEAD(shown);
+  for (unsigned i = 0; i < 2; ++i)
+    list_add_tail(&devices[i].list, &shown);
+  nvtop_interface_gpu_opts gpu_opts[2] = {{.to_draw = 1 << plot_gpu_rate}, {.to_draw = 1 << plot_gpu_rate}};
+  struct nvtop_interface interface = {.options = {.gpu_specific_opts = gpu_opts}};
+  interface_alloc_ring_buffer(2, 1, 8, &interface.saved_data_ring);
+  save_current_data_to_ring(&shown, &interface);
+  CHECK(gpu_samples(&interface, 0) == 1 && gpu_samples(&interface, 1) == 1);
+
+  CHECK(apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"11%\"}]", devices, 2, &input));
+  CHECK(gpu_util(&devices[0]) == 11 && !devices[0].imported->missing);
+  CHECK(devices[1].imported && devices[1].imported->missing && gpu_util(&devices[1]) == 1000);
+  CHECK(devices[1].processes_count == 0 && strcmp(devices[1].static_info.device_name, "B") == 0);
+  // What describes its NVLink stays, not its readings
+  const struct gpuinfo_imported *imported = devices[1].imported;
+  CHECK(imported->nvlink.supported && imported->nvlink.num_links == 18 && imported->nvlink.version == 4);
+  CHECK(!imported->nvlink.has_throughput && !imported->nvlink_errors_valid);
+  save_current_data_to_ring(&shown, &interface);
+  CHECK(gpu_samples(&interface, 0) == 2 && gpu_samples(&interface, 1) == 1);
+
+  CHECK(
+      apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\"}, {\"device_name\": \"C\", \"pci\": \"0000:03:00.0\"},"
+            " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"22%\"}]",
+            devices, 2, &input));
+  CHECK(!devices[1].imported->missing && gpu_util(&devices[1]) == 22 && input.unmatched_devices == 1);
+  save_current_data_to_ring(&shown, &interface);
+  CHECK(gpu_samples(&interface, 0) == 3 && gpu_samples(&interface, 1) == 2);
+  interface_free_ring_buffer(&interface.saved_data_ring);
+  clear_devices(devices, 2);
+  return EXIT_SUCCESS;
+}
+
+// Devices without a PCI address are matched by position, and a device at the
+// same position with another PCI address is not taken for it
+static int test_match_position(void) {
+  struct gpu_info devices[2] = {0};
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"NPU\", \"gpu_util\": \"1%\"},"
+                      " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"2%\"}]",
+                      devices, 2));
+  CHECK(apply("[{\"device_name\": \"NPU renamed\", \"gpu_util\": \"3%\"},"
+              " {\"device_name\": \"A\", \"pci\": \"0000:09:00.0\", \"gpu_util\": \"4%\"}]",
+              devices, 2, &input));
+  CHECK(gpu_util(&devices[0]) == 3 && devices[1].imported->missing && input.unmatched_devices == 1);
+  clear_devices(devices, 2);
+  return EXIT_SUCCESS;
+}
+
+// A pipe holding stream, whose writer stays open while *writer is >= 0
+static bool open_pipe_input(const char *stream, struct replay_input *input, int *writer) {
+  int fds[2];
+  if (pipe(fds) != 0)
+    return false;
+  size_t length = strlen(stream);
+  bool written = write(fds[1], stream, length) == (ssize_t)length;
+  if (writer)
+    *writer = fds[1];
+  else
+    close(fds[1]);
+  *input = (struct replay_input){.fd = fds[0], .path = "-"};
+  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
+  return written;
+}
+
+// The first update listing devices sets them, even with an update without
+// devices right after it in the same read. What comes broken is counted. The
+// latest update that came with it is pending, without waiting for more input.
+static int test_wait_first_update(void) {
+  struct replay_input input;
+  struct snapshot first;
+  int writer;
+  static const char stream[] = SNAPSHOT("[]") "\n"                                          // No device
+                                              "{\n \"devices\": [\n  {\"cmdline\": \"cut\n" // Cut in a string
+      SNAPSHOT("[{\"device_name\": \"X\"}]") "\n"                                           // The first one
+      SNAPSHOT("[]") "\n" SNAPSHOT("[{}]") "\n" SNAPSHOT("[{\"gpu_util\": \"5%\"}]") "\n";  // Then the latest
+  CHECK(open_pipe_input(stream, &input, &writer));
+  CHECK(replay_wait_first_update(&input, &first));
+  CHECK(first.device_count == 1 && strcmp(first.devices[0].static_info.device_name, "X") == 0);
+  CHECK(input.cut_short_updates == 1);
+  snapshot_free(&first);
+  CHECK(input.has_pending && input.pending.device_count == 1 && gpu_util(&input.pending.devices[0]) == 5);
+  CHECK(!input.ended);
+  close(writer);
+  replay_read(&input);
+  CHECK(input.ended && !input.read_errno);
+  replay_close(&input);
+  // Without a device, the input ends without a first update
+  CHECK(open_pipe_input(SNAPSHOT("[]") "\n" SNAPSHOT("[]") "\n", &input, NULL));
+  CHECK(!replay_wait_first_update(&input, &first) && input.ended);
+  replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
+// A file is read one update at a time
+static int test_file_updates(void) {
+  char path[] = "/tmp/nvtop-replay-test-XXXXXX";
+  int fd = mkstemp(path);
+  CHECK(fd >= 0);
+  static const char stream[] = SNAPSHOT("[{\"gpu_util\": \"1%\"}]") "\n" SNAPSHOT(
+      "[{\"gpu_util\": \"2%\"}]") "\n" SNAPSHOT("[{\"gpu_util\": \"3%\"}]") "\n";
+  CHECK(write(fd, stream, sizeof(stream) - 1) == (ssize_t)(sizeof(stream) - 1));
+  close(fd);
+  struct replay_input input = {.fd = open(path, O_RDONLY), .path = path, .regular_file = true};
+  unlink(path);
+  CHECK(input.fd >= 0);
+  snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+  for (unsigned expected = 1; expected <= 3; ++expected) {
+    replay_next_file_update(&input);
+    CHECK(input.has_pending && gpu_util(&input.pending.devices[0]) == expected);
+    snapshot_free(&input.pending);
+    input.has_pending = false;
+  }
+  replay_next_file_update(&input);
+  CHECK(!input.has_pending && input.ended);
+  replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
+// Local monitoring starts with processes it may signal, whatever the memory
+// of its options held before
+static int test_local_options(void) {
+  struct gpu_info device = {0};
+  LIST_HEAD(devices);
+  list_add_tail(&device.list, &devices);
+  nvtop_interface_option options;
+  memset(&options, 0xff, sizeof(options));
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  bool imported = options.imported_processes;
+  free(options.gpu_specific_opts);
+  free(options.config_file_location);
+  CHECK(!imported);
+  return EXIT_SUCCESS;
+}
+
+static const struct {
+  const char *name;
+  int (*run)(void);
+} tests[] = {
+    {"match_order", test_match_order},       {"missing_and_extra", test_missing_and_extra},
+    {"match_position", test_match_position}, {"wait_first_update", test_wait_first_update},
+    {"file_updates", test_file_updates},     {"local_options", test_local_options},
+};
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    fprintf(stderr, "Usage: %s TEST\n", argv[0]);
+    return EXIT_FAILURE;
+  }
+  for (size_t i = 0; i < sizeof(tests) / sizeof(*tests); ++i)
+    if (strcmp(argv[1], tests[i].name) == 0)
+      return tests[i].run();
+  fprintf(stderr, "Unknown test %s\n", argv[1]);
+  return EXIT_FAILURE;
+}

@@ -63,6 +63,10 @@ bool interface_is_typing_text(const struct nvtop_interface *interface);
 
 int interface_update_interval(const struct nvtop_interface *interface);
 
+// Replaces the hostname shown at the right end of the shortcut bar; an empty
+// label shows nothing there
+void interface_set_shortcut_bar_label(const char *label);
+
 bool show_information_messages(unsigned num_messages, const char **messages);
 
 // The nvtop_snapshot_format_version that print_snapshot writes. It changes
