@@ -252,6 +252,32 @@ static int test_parse_unexpected(void) {
   return EXIT_SUCCESS;
 }
 
+// The control characters a string can carry through its escapes are replaced:
+// C0, DEL and C1 (here U+009B, a CSI on some terminals)
+static int test_parse_control_characters(void) {
+  static const char document[] = SNAPSHOT(
+      "[{\"device_name\": \"GPU\\u001b[2J\\nA\", \"vendor\": \"V\\b\\t\\u007f\","
+      " \"ai\\u0007_clock\": \"5MHz\", \"secondary_clocks\": [\"ai\\u0007\"],"
+      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"run\\u009b31m \\u00e9\", \"user\": \"\\r\\u0000x\"}]}]");
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
+  CHECK(snapshot.device_count == 1);
+  const struct gpu_info *device = &snapshot.devices[0];
+  CHECK(GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name));
+  CHECK(strcmp(device->static_info.device_name, "GPU?[2J?A") == 0);
+  CHECK(strcmp(device->imported->vendor_name, "V???") == 0);
+  CHECK(device->dynamic_info.extra_clock_count == 1);
+  CHECK(strcmp(device->dynamic_info.extra_clocks[0].name, "ai?") == 0);
+  CHECK(device->dynamic_info.extra_clocks[0].secondary);
+  CHECK(device->processes_count == 1);
+  // The multibyte é is kept; cJSON stops the string at the escaped NUL
+  CHECK(strcmp(device->processes[0].cmdline, "run?31m \xc3\xa9") == 0);
+  CHECK(strcmp(device->processes[0].user_name, "?") == 0);
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
 // The devices written by print_snapshot, read back
 static struct gpu_vendor roundtrip_vendor = {.name = "Round trip"};
 static struct gpu_vendor roundtrip_npu_vendor = {.name = "QCOM-NPU", .processing_unit = gpu_processing_unit_npu};
@@ -449,7 +475,8 @@ static int check_roundtrip(bool fahrenheit) {
   CHECK(gpu->processes_query_succeeded && gpu->processes_count == 2);
   const struct gpu_process *process = &gpu->processes[0];
   CHECK(process->pid == 4242 && process->sriov_function == 0 && process->type == gpu_process_graphical_compute);
-  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && strcmp(process->cmdline, "python3 \"train\".py\t--x") == 0);
+  // The tab is written escaped, and read back as a control character replaced
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && strcmp(process->cmdline, "python3 \"train\".py?--x") == 0);
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, user_name) && strcmp(process->user_name, "alice") == 0);
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, gpu_usage) && process->gpu_usage == 37);
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, gpu_memory_usage) && process->gpu_memory_usage == 1ULL << 30);
@@ -524,6 +551,7 @@ static const struct {
     {"parse_format", test_parse_format},
     {"parse_unexpected", test_parse_unexpected},
     {"parse_no_processes", test_parse_no_processes},
+    {"parse_control_characters", test_parse_control_characters},
     {"roundtrip", test_roundtrip},
     {"roundtrip_fahrenheit", test_roundtrip_fahrenheit},
 };

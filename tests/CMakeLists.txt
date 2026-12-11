@@ -207,7 +207,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotReaderTests)
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
-                    parse_unexpected parse_no_processes roundtrip roundtrip_fahrenheit)
+                    parse_unexpected parse_no_processes parse_control_characters roundtrip roundtrip_fahrenheit)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 
