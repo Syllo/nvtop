@@ -19,6 +19,7 @@
 
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
+#include "nvtop/interface_ring_buffer.h"
 
 #include <locale.h>
 #include <stdio.h>
@@ -258,6 +259,89 @@ static bool check_nvlink_rows(void) {
   memset(text, 0, sizeof(text));
   mvwinnstr(dev->nvlink_errors, 0, 0, text, sizeof(text) - 1);
   CHECK(strncmp(text, "NVL FL:00003 EE:N/A   CR:00000", strlen("NVL FL:00003 EE:N/A   CR:00000")) == 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// Devices added after those monitored: these keep their chart history and the
+// device not monitored keeps its options, after those of the added devices
+static bool check_add_monitored_devices(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[4] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 4; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  for (unsigned i = 0; i < 3; ++i)
+    list_add_tail(&gpus[i].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 3, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < 3; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  options.gpu_specific_opts[2].doNotMonitor = true;
+  unsigned monitored_count = interface_check_and_fix_monitored_gpus(3, &monitored, &not_monitored, &options);
+  CHECK(monitored_count == 2);
+  interface = initialize_curses(3, monitored_count, interface_largest_gpu_name(&monitored), options);
+  interface_ring_buffer *ring = &interface->saved_data_ring;
+  interface_ring_buffer_push(ring, 0, 0, 10);
+  interface_ring_buffer_push(ring, 1, 0, 20);
+  interface_ring_buffer_push(ring, 1, 0, 21);
+  CHECK(interface_can_add_devices(interface));
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[3]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  ring = &interface->saved_data_ring;
+  CHECK(monitored_count == 3 && interface->total_dev_count == 4 && interface->monitored_dev_count == 3);
+  CHECK(list_entry(monitored.prev, struct gpu_info, list) == &gpus[3]);
+  CHECK(list_first_entry(&not_monitored, struct gpu_info, list) == &gpus[2]);
+  const nvtop_interface_gpu_opts *opts = interface->options.gpu_specific_opts;
+  CHECK(opts[0].linkedGpu == &gpus[0] && opts[1].linkedGpu == &gpus[1]);
+  CHECK(opts[2].linkedGpu == &gpus[3] && !opts[2].doNotMonitor);
+  CHECK(opts[3].linkedGpu == &gpus[2] && opts[3].doNotMonitor);
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 1 && interface_ring_buffer_get(ring, 0, 0, 0) == 10);
+  CHECK(interface_ring_buffer_data_stored(ring, 1, 0) == 2 && interface_ring_buffer_get(ring, 1, 0, 1) == 21);
+  CHECK(interface_ring_buffer_data_stored(ring, 2, 0) == 0);
+  draw_gpu_info_ncurses(monitored_count, &monitored, interface);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// After devices are added, the memory chart of a device showing the system
+// memory keeps its history
+static bool check_add_keeps_memory_plot(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[2] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 2; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  gpus[0].static_info.memory_shared_with_host = true;
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_total_memory, 1000);
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_free_memory, 600);
+  list_add_tail(&gpus[0].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_add_draw_info(plot_gpu_mem_rate, 0);
+  options.gpu_specific_opts[0].show_system_memory = true;
+  unsigned monitored_count = 1;
+  interface = initialize_curses(1, monitored_count, interface_largest_gpu_name(&monitored), options);
+  save_current_data_to_ring(&monitored, interface);
+  CHECK(interface_ring_buffer_data_stored(&interface->saved_data_ring, 0, 0) == 1);
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[1]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  CHECK(interface->devices_win[0].memory_plot_system_memory && interface->devices_win[0].memory_plot_system_option);
+  save_current_data_to_ring(&monitored, interface);
+  const interface_ring_buffer *ring = &interface->saved_data_ring;
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 2 && interface_ring_buffer_get(ring, 0, 0, 0) == 40);
 cleanup:
   if (interface)
     clean_ncurses(interface);
@@ -943,6 +1027,14 @@ int main(void) {
         fprintf(stderr, "Merged chart legend check failed: style=%u newest_left=%u: %s\n", styles[s], newest_left, failure);
         return EXIT_FAILURE;
       }
+  if (!check_add_monitored_devices()) {
+    fprintf(stderr, "Added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_add_keeps_memory_plot()) {
+    fprintf(stderr, "Memory chart of added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   if (!check_text_editor()) {
     fprintf(stderr, "Hidden users editor check failed: %s\n", failure);
     return EXIT_FAILURE;

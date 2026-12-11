@@ -63,7 +63,8 @@ static bool apply(const char *document, struct gpu_info devices[], unsigned coun
   struct snapshot update;
   if (!parse(document, &update))
     return false;
-  replay_apply_update(devices, count, &update, input);
+  // The devices that match none are left out
+  replay_apply_update(devices, &count, false, &update, input);
   snapshot_free(&update);
   return true;
 }
@@ -95,8 +96,7 @@ static unsigned gpu_samples(const struct nvtop_interface *interface, unsigned de
 }
 
 // A device missing from an update has no readings, NVLink ones included, and
-// records no sample, and is back with the next update listing it. The devices
-// that were not in the first update are counted.
+// records no sample, and is back with the next update listing it.
 static int test_missing_and_extra(void) {
   struct gpu_info devices[2] = {0};
   struct replay_input input = {0};
@@ -136,7 +136,8 @@ static int test_missing_and_extra(void) {
       apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\"}, {\"device_name\": \"C\", \"pci\": \"0000:03:00.0\"},"
             " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 22}]",
             devices, 2, &input));
-  CHECK(!devices[1].imported->missing && gpu_util(&devices[1]) == 22 && input.unmatched_devices == 1);
+  // Left out, C is not counted: it joins once devices can be added
+  CHECK(!devices[1].imported->missing && gpu_util(&devices[1]) == 22 && input.unmatched_devices == 0);
   save_current_data_to_ring(&shown, &interface);
   CHECK(gpu_samples(&interface, 0) == 3 && gpu_samples(&interface, 1) == 2);
   interface_free_ring_buffer(&interface.saved_data_ring);
@@ -155,7 +156,7 @@ static int test_match_position(void) {
   CHECK(apply("[{\"device_name\": \"NPU renamed\", \"gpu_util\": 3},"
               " {\"device_name\": \"A\", \"pci\": \"0000:09:00.0\", \"gpu_util\": 4}]",
               devices, 2, &input));
-  CHECK(gpu_util(&devices[0]) == 3 && devices[1].imported->missing && input.unmatched_devices == 1);
+  CHECK(gpu_util(&devices[0]) == 3 && devices[1].imported->missing);
   clear_devices(devices, 2);
   return EXIT_SUCCESS;
 }
@@ -268,6 +269,107 @@ static int test_local_options(void) {
   return EXIT_SUCCESS;
 }
 
+// The devices that match none join those shown, in their order of the update,
+// and those past REPLAY_MAX_DEVICES are counted
+static int test_join(void) {
+  static struct gpu_info devices[REPLAY_MAX_DEVICES];
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"A @a\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 10}]", devices, 1));
+  unsigned count = 1;
+  struct snapshot update;
+  // The same GPU at the same address on another host is another device
+  CHECK(parse("[{\"device_name\": \"A @b\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 30},"
+              " {\"device_name\": \"A @a\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 11},"
+              " {\"device_name\": \"C @a\", \"pci\": \"0000:03:00.0\", \"gpu_util\": 40}]",
+              &update));
+  CHECK(replay_apply_update(devices, &count, true, &update, &input) == 2 && count == 3);
+  snapshot_free(&update);
+  CHECK(strcmp(devices[0].static_info.device_name, "A @a") == 0 && gpu_util(&devices[0]) == 11);
+  CHECK(strcmp(devices[1].static_info.device_name, "A @b") == 0 && gpu_util(&devices[1]) == 30);
+  CHECK(strcmp(devices[2].static_info.device_name, "C @a") == 0 && gpu_util(&devices[2]) == 40);
+  CHECK(devices[1].imported && !devices[1].imported->missing && input.unmatched_devices == 0);
+
+  // Up to the limit: an update of 64 new devices has room for 61 of them
+  char document[REPLAY_MAX_DEVICES * 64 + 16] = "[";
+  for (unsigned i = 0; i < REPLAY_MAX_DEVICES; ++i)
+    snprintf(document + strlen(document), sizeof(document) - strlen(document), "%s{\"device_name\": \"N%u\"}",
+             i ? ", " : "", i);
+  strcat(document, "]");
+  CHECK(parse(document, &update) && update.device_count == REPLAY_MAX_DEVICES);
+  CHECK(replay_apply_update(devices, &count, true, &update, &input) == REPLAY_MAX_DEVICES - 3);
+  snapshot_free(&update);
+  CHECK(count == REPLAY_MAX_DEVICES && input.unmatched_devices == 3);
+  // The devices shown before are missing from it
+  CHECK(devices[0].imported->missing && devices[2].imported->missing);
+  CHECK(strcmp(devices[3].static_info.device_name, "N0") == 0);
+  // Past the limit, the new ones are counted also while none may be added,
+  // as while the setup window is open. At a PCI address, they cannot take
+  // the place of the device shown that left.
+  strcpy(document, "[");
+  for (unsigned i = 0; i < REPLAY_MAX_DEVICES; ++i)
+    snprintf(document + strlen(document), sizeof(document) - strlen(document), "%s{\"device_name\": \"%s%u\"%s}",
+             i ? ", " : "", i < REPLAY_MAX_DEVICES - 4 ? "N" : "X", i,
+             i < REPLAY_MAX_DEVICES - 4 ? "" : ", \"pci\": \"0000:09:00.0\"");
+  strcat(document, "]");
+  CHECK(parse(document, &update) && update.device_count == REPLAY_MAX_DEVICES);
+  CHECK(replay_apply_update(devices, &count, false, &update, &input) == 0);
+  snapshot_free(&update);
+  CHECK(count == REPLAY_MAX_DEVICES && input.unmatched_devices == 4);
+  clear_devices(devices, count);
+
+  // Also with room left: of 64 new devices, those past the room are counted
+  struct replay_input room_input = {0};
+  CHECK(first_devices("[{\"device_name\": \"A\"}, {\"device_name\": \"B\"}, {\"device_name\": \"C\"}]", devices, 3));
+  count = 3;
+  strcpy(document, "[");
+  for (unsigned i = 0; i < REPLAY_MAX_DEVICES; ++i)
+    snprintf(document + strlen(document), sizeof(document) - strlen(document),
+             "%s{\"device_name\": \"X%u\", \"pci\": \"0000:09:00.0\"}", i ? ", " : "", i);
+  strcat(document, "]");
+  CHECK(parse(document, &update) && update.device_count == REPLAY_MAX_DEVICES);
+  CHECK(replay_apply_update(devices, &count, false, &update, &room_input) == 0);
+  snapshot_free(&update);
+  CHECK(count == 3 && room_input.unmatched_devices == 3);
+  clear_devices(devices, count);
+  return EXIT_SUCCESS;
+}
+
+// Devices without a PCI address keep their machine when another joins ahead
+// of theirs in the update: they are matched by name before position
+static int test_join_without_pci(void) {
+  struct gpu_info devices[3] = {0};
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"GPU @b\", \"gpu_util\": 20}]", devices, 1));
+  unsigned count = 1;
+  struct snapshot update;
+  CHECK(parse("[{\"device_name\": \"GPU @a\", \"gpu_util\": 10},"
+              " {\"device_name\": \"GPU @b\", \"gpu_util\": 21}]",
+              &update));
+  CHECK(replay_apply_update(devices, &count, true, &update, &input) == 1 && count == 2);
+  snapshot_free(&update);
+  CHECK(strcmp(devices[0].static_info.device_name, "GPU @b") == 0 && gpu_util(&devices[0]) == 21);
+  CHECK(strcmp(devices[1].static_info.device_name, "GPU @a") == 0 && gpu_util(&devices[1]) == 10);
+  clear_devices(devices, count);
+  return EXIT_SUCCESS;
+}
+
+// A device of another machine does not take the place of one missing from
+// the update, even at its position with the same PCI address
+static int test_join_other_machine(void) {
+  struct gpu_info devices[2] = {0};
+  struct replay_input input = {0};
+  CHECK(first_devices("[{\"device_name\": \"GPU @a\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 10}]", devices, 1));
+  unsigned count = 1;
+  struct snapshot update;
+  CHECK(parse("[{\"device_name\": \"GPU @b\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 30}]", &update));
+  CHECK(replay_apply_update(devices, &count, true, &update, &input) == 1 && count == 2);
+  snapshot_free(&update);
+  CHECK(strcmp(devices[0].static_info.device_name, "GPU @a") == 0 && devices[0].imported->missing);
+  CHECK(strcmp(devices[1].static_info.device_name, "GPU @b") == 0 && gpu_util(&devices[1]) == 30);
+  clear_devices(devices, count);
+  return EXIT_SUCCESS;
+}
+
 // The shortcut bar names the host of the updates, or else the input
 static int test_label(void) {
   struct replay_input input = {.path = "rec.json"};
@@ -305,6 +407,9 @@ static const struct {
     {"wait_first_update", test_wait_first_update},
     {"file_updates", test_file_updates},
     {"local_options", test_local_options},
+    {"join", test_join},
+    {"join_without_pci", test_join_without_pci},
+    {"join_other_machine", test_join_other_machine},
     {"label", test_label},
 };
 

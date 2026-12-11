@@ -741,8 +741,10 @@ static int run_interactive_mode(const struct nvtop_cli_options *cli) {
 // malformed or hostile input can take. Longer ones are skipped.
 #define REPLAY_MAX_UPDATE_LENGTH (4u << 20)
 
-// The layout has room for that many devices, the most an update can hold
-_Static_assert(SNAPSHOT_MAX_DEVICES <= MAX_CHARTS, "replayed devices must fit the layout");
+// The layout has room for that many devices, the most an update can hold.
+// They are the most shown over the whole replay, as devices join it.
+#define REPLAY_MAX_DEVICES SNAPSHOT_MAX_DEVICES
+_Static_assert(REPLAY_MAX_DEVICES <= MAX_CHARTS, "replayed devices must fit the layout");
 
 // The name of the vendor of the replayed devices, which have no backend to
 // call. It matches none of the backends, which some helpers test before
@@ -972,30 +974,64 @@ static bool replay_wait_first_update(struct replay_input *input, struct snapshot
 }
 
 // A device of an update is the same as a device shown when both have the same
-// PCI address and name
+// PCI address and name. Devices without a PCI address need a name: the
+// aggregator lists those of each machine in turn, so once one joins, their
+// position in the update is no longer the one they are shown at.
 static bool replay_same_device(const struct gpu_info *shown, const struct gpu_info *update) {
-  if (!shown->pdev[0] || strcmp(shown->pdev, update->pdev) != 0)
+  if (strcmp(shown->pdev, update->pdev) != 0)
     return false;
   bool shown_named = GPUINFO_STATIC_FIELD_VALID(&shown->static_info, device_name);
   bool update_named = GPUINFO_STATIC_FIELD_VALID(&update->static_info, device_name);
+  if (!shown->pdev[0] && !shown_named)
+    return false;
   return shown_named == update_named &&
          (!shown_named || strcmp(shown->static_info.device_name, update->static_info.device_name) == 0);
 }
 
+// The label the aggregator names a device with, after its last " @", or NULL
+static const char *replay_label(const struct gpu_info *device) {
+  if (!GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name))
+    return NULL;
+  const char *name = device->static_info.device_name;
+  const char *label = NULL;
+  for (const char *at = strstr(name, " @"); at; at = strstr(at + 1, " @"))
+    label = at + 2;
+  // A device without a name is named "@label"
+  if (!label && name[0] == '@')
+    label = name + 1;
+  return label;
+}
+
+// Both devices come from the same machine of an aggregated replay, or neither
+// is aggregated: a device of another machine never takes the place of one
+// shown, even at the same position with the same PCI address
+static bool replay_same_label(const struct gpu_info *shown, const struct gpu_info *update) {
+  const char *shown_label = replay_label(shown), *update_label = replay_label(update);
+  if (!shown_label || !update_label)
+    return shown_label == update_label;
+  return strcmp(shown_label, update_label) == 0;
+}
+
 // Gives the devices shown the data of their device in the update: the one
 // with the same PCI address and name, or else the one at the same position
-// with the same PCI address (or none either), for the devices without one.
+// with the same PCI address (or none either) and from the same machine, for
+// the devices without a match, such as one renamed.
 // A device missing from the update shows no readings rather than old ones.
-// The devices of the update that match none are counted, not shown.
-static void replay_apply_update(struct gpu_info *devices, unsigned count, struct snapshot *update,
-                                struct replay_input *input) {
+//
+// The devices of the update that match none join those shown, in their order
+// of the update, when may_add allows it: devices[] has room for
+// REPLAY_MAX_DEVICES. They are added at its end, and *count grows. Those past
+// the limit are counted, not shown. Returns the number of devices added.
+static unsigned replay_apply_update(struct gpu_info *devices, unsigned *shown_count, bool may_add,
+                                    struct snapshot *update, struct replay_input *input) {
+  unsigned count = *shown_count;
   unsigned update_count = update->device_count;
   bool *taken = calloc(update_count ? update_count : 1, sizeof(*taken));
   unsigned *source = malloc(count * sizeof(*source));
   if (!taken || !source) {
     free(taken);
     free(source);
-    return;
+    return 0;
   }
   for (unsigned i = 0; i < count; ++i) {
     source[i] = update_count;
@@ -1009,16 +1045,14 @@ static void replay_apply_update(struct gpu_info *devices, unsigned count, struct
   }
   for (unsigned i = 0; i < count; ++i) {
     if (source[i] == update_count && i < update_count && !taken[i] &&
-        strcmp(devices[i].pdev, update->devices[i].pdev) == 0) {
+        strcmp(devices[i].pdev, update->devices[i].pdev) == 0 && replay_same_label(&devices[i], &update->devices[i])) {
       source[i] = i;
       taken[i] = true;
     }
   }
-  unsigned matched = 0;
   for (unsigned i = 0; i < count; ++i) {
     if (source[i] < update_count) {
       snapshot_move_device(&devices[i], &update->devices[source[i]]);
-      matched++;
     } else {
       // What the vendor answered describes the device: keep it
       struct gpuinfo_imported *imported = devices[i].imported;
@@ -1031,10 +1065,29 @@ static void replay_apply_update(struct gpu_info *devices, unsigned count, struct
       devices[i].processes_query_succeeded = false;
     }
   }
-  if (update_count - matched > input->unmatched_devices)
-    input->unmatched_devices = update_count - matched;
+  // Past the limit, the new devices are counted, also while may_add puts
+  // off the others: they would join first
+  unsigned added = 0, unmatched = 0, joining = 0;
+  for (unsigned j = 0; j < update_count; ++j) {
+    if (taken[j])
+      continue;
+    if (count + joining == REPLAY_MAX_DEVICES) {
+      unmatched++;
+      continue;
+    }
+    joining++;
+    if (!may_add)
+      continue;
+    devices[count + added] = (struct gpu_info){0};
+    snapshot_move_device(&devices[count + added], &update->devices[j]);
+    added++;
+  }
+  if (unmatched > input->unmatched_devices)
+    input->unmatched_devices = unmatched;
+  *shown_count = count + added;
   free(taken);
   free(source);
+  return added;
 }
 
 static const char *replay_source_name(const struct replay_input *input) {
@@ -1066,8 +1119,8 @@ static void replay_report(const struct replay_input *input) {
     fprintf(stderr, "%u update(s) of the replay longer than %u MiB were skipped\n", input->oversized_updates,
             REPLAY_MAX_UPDATE_LENGTH >> 20);
   if (input->unmatched_devices)
-    fprintf(stderr, "%u device(s) that were not in the first update of the replay were not shown\n",
-            input->unmatched_devices);
+    fprintf(stderr, "%u device(s) past the first %u shown in the replay were not shown\n", input->unmatched_devices,
+            REPLAY_MAX_DEVICES);
   if (input->dropped_devices)
     fprintf(stderr, "%u device(s) past the first %u of an update were not shown\n", input->dropped_devices,
             SNAPSHOT_MAX_DEVICES);
@@ -1084,6 +1137,34 @@ static void replay_report(const struct replay_input *input) {
         input->newest_format_version, NVTOP_SNAPSHOT_FORMAT_VERSION);
   if (input->read_errno)
     fprintf(stderr, "Reading the replay failed: %s\n", strerror(input->read_errno));
+}
+
+// The default options of a device that joins the replay: those of nvtop
+// without a configuration for it
+static nvtop_interface_gpu_opts replay_default_gpu_opts(const struct nvtop_cli_options *cli, struct gpu_info *device) {
+  return (nvtop_interface_gpu_opts){
+      .to_draw =
+          vendor_uses_npu_plots(gpuinfo_vendor_name(device)) ? plot_npu_default_draw_info() : plot_default_draw_info(),
+      .show_system_memory = device->static_info.memory_shared_with_host && cli->show_system_memory,
+      .linkedGpu = device,
+  };
+}
+
+// Shows the devices from first to count, which joined the replay. They are
+// monitored after those already monitored, so that these keep their charts.
+static bool replay_add_devices(const struct nvtop_cli_options *cli, struct gpu_info *devices,
+                               struct gpu_vendor *vendors, unsigned first, unsigned count,
+                               struct nvtop_interface **interface, unsigned *numMonitoredGpus,
+                               struct list_head *monitoredGpus, struct list_head *nonMonitoredGpus) {
+  nvtop_interface_gpu_opts added_opts[REPLAY_MAX_DEVICES];
+  for (unsigned i = first; i < count; ++i) {
+    vendors[i] =
+        (struct gpu_vendor){.name = replay_vendor_name, .processing_unit = devices[i].imported->processing_unit};
+    devices[i].vendor = &vendors[i];
+    added_opts[i - first] = replay_default_gpu_opts(cli, &devices[i]);
+  }
+  return interface_add_monitored_devices(interface, added_opts, count - first, numMonitoredGpus, monitoredGpus,
+                                         nonMonitoredGpus);
 }
 
 // The interface, showing the devices of the snapshots read from a file, a
@@ -1104,11 +1185,13 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
     return status;
   }
 
-  // The first update sets the devices shown. Each has a vendor of its own,
-  // for the kind of processing unit the interface reads from it.
+  // The first update sets the devices shown, and the others join them. Each
+  // has a vendor of its own, for the kind of processing unit the interface
+  // reads from it. The room for all of them keeps their place in memory, which
+  // the lists and options point to.
   unsigned allDevCount = first.device_count;
-  struct gpu_info *devices = calloc(allDevCount, sizeof(*devices));
-  struct gpu_vendor *vendors = calloc(allDevCount, sizeof(*vendors));
+  struct gpu_info *devices = calloc(REPLAY_MAX_DEVICES, sizeof(*devices));
+  struct gpu_vendor *vendors = calloc(REPLAY_MAX_DEVICES, sizeof(*vendors));
   if (!devices || !vendors) {
     perror("Cannot allocate the replayed devices");
     free(devices);
@@ -1146,7 +1229,7 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
 
   nvtop_time last_update;
   nvtop_get_current_time(&last_update);
-  bool ended = false;
+  bool ended = false, out_of_memory = false;
   bool redraw = true;
   while (!signal_exit) {
     if (signal_resize_win || signal_cont_received)
@@ -1170,7 +1253,14 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
         replay_next_file_update(&input);
       bool updated = input.has_pending;
       if (updated) {
-        replay_apply_update(devices, allDevCount, &input.pending, &input);
+        unsigned shown = allDevCount;
+        bool may_add = interface_can_add_devices(interface);
+        if (replay_apply_update(devices, &allDevCount, may_add, &input.pending, &input) &&
+            !replay_add_devices(cli, devices, vendors, shown, allDevCount, &interface, &numMonitoredGpus,
+                                &monitoredGpus, &nonMonitoredGpus)) {
+          out_of_memory = true;
+          break;
+        }
         replay_set_label(&input, &input.pending, false);
         snapshot_free(&input.pending);
         input.has_pending = false;
@@ -1220,8 +1310,10 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
   clean_ncurses(interface);
   if (ended)
     fprintf(stderr, "The replay of %s ended\n", replay_source_name(&input));
+  if (out_of_memory)
+    fprintf(stderr, "Cannot allocate the devices that joined the replay\n");
   replay_report(&input);
-  int status = input.read_errno ? EXIT_FAILURE : EXIT_SUCCESS;
+  int status = input.read_errno || out_of_memory ? EXIT_FAILURE : EXIT_SUCCESS;
   for (unsigned i = 0; i < allDevCount; ++i)
     snapshot_clear_device(&devices[i]);
   free(devices);
