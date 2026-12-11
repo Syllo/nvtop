@@ -107,8 +107,8 @@ int gpuinfo_intel_xe_has_device_memory(struct gpu_info_intel *gpu_info) {
 // wall time scaled by the function's scheduling share
 // (xe_guc_engine_activity.c), so active/total is the load on the function's
 // own share. Utilisation is instead active ticks over wall-clock ticks: the
-// active ticks count at the GT reference clock, so a VF reports its share of
-// the whole GPU and the PF row reports every function combined.
+// active ticks count at the GT reference clock, so each function reports its
+// share of the whole GPU, and the PF device every function combined.
 //
 // The engine percentages are combined like gputop (igt-gpu-tools) does for
 // fdinfo: the load of an engine class is the busy time of its engines divided
@@ -119,8 +119,8 @@ int gpuinfo_intel_xe_has_device_memory(struct gpu_info_intel *gpu_info) {
 // ENC/DEC meter shows the video decode (VCS) class.
 //
 // Each open engine counter holds GT forcewake (xe_pmu.c), so the PF's GTs do
-// not enter RC6 while an SR-IOV device is monitored. The counters are closed
-// when the device stops being monitored.
+// not enter RC6 while a PF with VFs is monitored. The counters are closed
+// when the PF stops being monitored.
 #define XE_PMU_EVENT_ACTIVE 0x02
 
 // Reads an SR-IOV count of a PF: sriov_numvfs (VFs enabled) or sriov_totalvfs
@@ -137,75 +137,101 @@ static bool xe_sriov_read_count(const char *pdev, const char *attribute, unsigne
   return ok;
 }
 
-// Number of VFs enabled on a PF, 0 if the device is no PF or it cannot be read.
-static unsigned xe_sriov_numvfs(const char *pdev) {
-  unsigned numvfs;
-  return xe_sriov_read_count(pdev, "sriov_numvfs", &numvfs) ? numvfs : 0;
+// The VRAM the PF set aside for VF n (its LMEM quota), which newer kernels
+// expose in the SR-IOV admin tree of the PF, for the VFs passed to a VM too
+static bool xe_sriov_read_vram_quota(const char *pf_pdev, unsigned vf, unsigned long long *quota) {
+  char path[256];
+  snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/sriov_admin/vf%u/profile/vram_quota", pf_pdev, vf);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return false;
+  bool ok = fscanf(f, "%llu", quota) == 1 && *quota > 0;
+  fclose(f);
+  return ok;
+}
+
+// The last component of the target of a sysfs link of a PCI device (e.g. the
+// PCI address of virtfn0, or the name of the bound driver)
+static bool xe_sriov_read_link(const char *pdev, const char *link, char *name, size_t size) {
+  char path[256], target[256];
+  snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/%s", pdev, link);
+  ssize_t n = readlink(path, target, sizeof(target) - 1);
+  if (n < 0)
+    return false;
+  target[n] = '\0';
+  snprintf(name, size, "%s", basename(target));
+  return true;
 }
 
 void gpuinfo_intel_xe_detect_sriov(struct gpu_info_intel *intel_info) {
   struct gpu_info *gpu_info = &intel_info->base;
-  gpu_info->sriov_pf = gpu_info->sriov_vf = false;
-  char path[256], target[256];
-  snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/physfn", gpu_info->pdev);
-  ssize_t n = readlink(path, target, sizeof(target) - 1);
-  if (n < 0) {
-    // Not a VF: a PF if it has VFs enabled. One that supports VFs is still
-    // watched, as nvtop exits if VFs are enabled later.
-    // A count that cannot be read leaves the device unwatched: comparing later
-    // reads against an unknown count would see a change that never happened.
-    unsigned totalvfs;
-    intel_info->sriov_capable = xe_sriov_read_count(gpu_info->pdev, "sriov_totalvfs", &totalvfs) && totalvfs > 0 &&
-                                xe_sriov_read_count(gpu_info->pdev, "sriov_numvfs", &intel_info->sriov_numvfs);
-    if (!intel_info->sriov_capable)
-      intel_info->sriov_numvfs = 0;
-    gpu_info->sriov_pf = intel_info->sriov_numvfs > 0;
+  char pf_pdev[PDEV_LEN];
+  if (xe_sriov_read_link(gpu_info->pdev, "physfn", pf_pdev, sizeof(pf_pdev))) {
+    // A VF: find its index among the virtfnN links of its PF (VF N is virtfnN-1)
+    for (unsigned i = 0; i < 256; i++) {
+      char vf_pdev[PDEV_LEN];
+      char link[24];
+      snprintf(link, sizeof(link), "virtfn%u", i);
+      if (!xe_sriov_read_link(pf_pdev, link, vf_pdev, sizeof(vf_pdev)))
+        break;
+      if (!strcmp(vf_pdev, gpu_info->pdev)) {
+        intel_info->sriov_vf_index = i + 1;
+        snprintf(intel_info->sriov_pf_pdev, sizeof(intel_info->sriov_pf_pdev), "%s", pf_pdev);
+        return;
+      }
+    }
     return;
   }
-  // A VF: find its index among the virtfnN links of its PF (VF N is virtfnN-1)
-  target[n] = 0;
-  char pf_pdev[PDEV_LEN];
-  snprintf(pf_pdev, sizeof(pf_pdev), "%s", basename(target));
-  for (unsigned i = 0; i < 256; i++) {
-    snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/virtfn%u", pf_pdev, i);
-    n = readlink(path, target, sizeof(target) - 1);
-    if (n < 0)
-      break;
-    target[n] = 0;
-    if (!strcmp(basename(target), gpu_info->pdev)) {
-      gpu_info->sriov_vf = true;
-      gpu_info->sriov_vf_index = i + 1;
-      snprintf(gpu_info->sriov_pf_pdev, sizeof(gpu_info->sriov_pf_pdev), "%s", pf_pdev);
-      // Without the VF count of its PF, a VF keeps its identity but is not
-      // measured, as for a PF above
-      intel_info->sriov_capable = xe_sriov_read_count(pf_pdev, "sriov_numvfs", &intel_info->sriov_numvfs);
-      return;
-    }
+  // Not a VF: a PF if it has VFs enabled. One that supports VFs is still
+  // watched, as nvtop exits if VFs are enabled later.
+  // A count that cannot be read leaves the device unwatched: comparing later
+  // reads against an unknown count would see a change that never happened.
+  unsigned totalvfs;
+  intel_info->sriov_capable = xe_sriov_read_count(gpu_info->pdev, "sriov_totalvfs", &totalvfs) && totalvfs > 0 &&
+                              xe_sriov_read_count(gpu_info->pdev, "sriov_numvfs", &intel_info->sriov_numvfs);
+  if (!intel_info->sriov_capable)
+    intel_info->sriov_numvfs = 0;
+  if (!intel_info->sriov_numvfs)
+    return;
+  unsigned num_functions = intel_info->sriov_numvfs + 1;
+  gpu_info->sriov_functions = calloc(num_functions, sizeof(*gpu_info->sriov_functions));
+  intel_info->sriov_host_vfs = calloc(intel_info->sriov_numvfs, sizeof(*intel_info->sriov_host_vfs));
+  if (!gpu_info->sriov_functions || !intel_info->sriov_host_vfs) {
+    perror("Cannot allocate memory: ");
+    exit(EXIT_FAILURE);
+  }
+  gpu_info->sriov_function_count = num_functions;
+  snprintf(gpu_info->sriov_functions[0].pdev, sizeof(gpu_info->sriov_functions[0].pdev), "%s", gpu_info->pdev);
+  snprintf(gpu_info->sriov_functions[0].driver, sizeof(gpu_info->sriov_functions[0].driver), "xe");
+  // A VF whose link cannot be read keeps an empty address
+  for (unsigned fn = 1; fn < num_functions; fn++) {
+    char link[24];
+    snprintf(link, sizeof(link), "virtfn%u", fn - 1);
+    xe_sriov_read_link(gpu_info->pdev, link, gpu_info->sriov_functions[fn].pdev,
+                       sizeof(gpu_info->sriov_functions[fn].pdev));
   }
 }
 
+void gpuinfo_intel_xe_free_sriov(struct gpu_info_intel *gpu_info) {
+  free(gpu_info->base.sriov_functions);
+  gpu_info->base.sriov_functions = NULL;
+  gpu_info->base.sriov_function_count = 0;
+  free(gpu_info->sriov_host_vfs);
+  gpu_info->sriov_host_vfs = NULL;
+}
+
 // Discovers the engines through the DRM engine query rather than assuming a
-// topology, then opens the active-ticks counter for each on the PF's PMU: the
-// device's own function for a VF, every function for the PF.
+// topology, then opens the active-ticks counter of each engine for every
+// function on the PF's PMU.
 static void xe_fn_pmu_init(struct gpu_info_intel *gpu_info) {
   gpu_info->xe_fn_pmu.state = XE_FN_PMU_UNAVAILABLE;
   if (!gpu_info->card_fd)
     return;
-
-  const char *pf_pdev;
-  unsigned first_fn, last_fn;
-  if (gpu_info->base.sriov_vf) {
-    pf_pdev = gpu_info->base.sriov_pf_pdev;
-    first_fn = last_fn = gpu_info->base.sriov_vf_index;
-  } else {
-    pf_pdev = gpu_info->base.pdev;
-    first_fn = 0;
-    last_fn = xe_sriov_numvfs(pf_pdev);
-  }
+  unsigned num_functions = gpu_info->base.sriov_function_count;
 
   char pmu_name[64];
   uint32_t type;
-  gpuinfo_intel_pmu_name(true, pf_pdev, pmu_name, sizeof(pmu_name));
+  gpuinfo_intel_pmu_name(true, gpu_info->base.pdev, pmu_name, sizeof(pmu_name));
   if (!gpuinfo_intel_pmu_type(pmu_name, &type))
     return;
   // Kernels before 6.16 have no function field and ignore its bits: every
@@ -220,6 +246,12 @@ static void xe_fn_pmu_init(struct gpu_info_intel *gpu_info) {
       xe_device_query_alloc_fetch(gpu_info->card_fd, DRM_XE_DEVICE_QUERY_ENGINES, &length);
   if (!engines)
     return;
+  gpu_info->xe_fn_pmu.class_complete = calloc(num_functions, sizeof(*gpu_info->xe_fn_pmu.class_complete));
+  if (!gpu_info->xe_fn_pmu.class_complete) {
+    free(engines);
+    return;
+  }
+  gpu_info->xe_fn_pmu.num_functions = num_functions;
 
   // Per-GT timestamp frequency, to turn wall time into ticks
   uint32_t ref_clock[8] = {0};
@@ -249,28 +281,33 @@ static void xe_fn_pmu_init(struct gpu_info_intel *gpu_info) {
     if (inst.gt_id >= 8 || !ref_clock[inst.gt_id])
       continue;
     unsigned slot = gpu_info->xe_fn_pmu.num_engines;
-    int *fds = malloc((last_fn - first_fn + 1) * sizeof(*fds));
-    if (!fds)
+    int *fds = malloc(num_functions * sizeof(*fds));
+    uint64_t *prev_active = calloc(num_functions, sizeof(*prev_active));
+    if (!fds || !prev_active) {
+      free(fds);
+      free(prev_active);
       continue;
-    unsigned nfd = 0;
-    for (unsigned fn = first_fn; fn <= last_fn; fn++) {
+    }
+    unsigned opened = 0;
+    for (unsigned fn = 0; fn < num_functions; fn++) {
       uint64_t cfg = XE_PMU_EVENT_ACTIVE | ((uint64_t)inst.engine_instance << 12) |
                      ((uint64_t)inst.engine_class << 20) | ((uint64_t)fn << 44) | ((uint64_t)inst.gt_id << 60);
-      int fd;
-      // A function whose counter cannot be opened is left out of the sum
-      if (!gpuinfo_intel_open_perf_event(type, cfg, &fd))
+      // A function whose counter cannot be opened counts as idle on this engine
+      if (!gpuinfo_intel_open_perf_event(type, cfg, &fds[fn])) {
+        fds[fn] = -1;
         continue;
-      ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
-      fds[nfd++] = fd;
+      }
+      ioctl(fds[fn], PERF_EVENT_IOC_ENABLE, 0);
+      gpu_info->xe_fn_pmu.class_complete[fn][inst.engine_class]++;
+      opened++;
     }
-    if (!nfd) {
+    if (!opened) {
       free(fds);
+      free(prev_active);
       continue;
     }
-    if (nfd == last_fn - first_fn + 1)
-      gpu_info->xe_fn_pmu.class_complete[inst.engine_class]++;
     gpu_info->xe_fn_pmu.engine[slot].fd = fds;
-    gpu_info->xe_fn_pmu.engine[slot].num_fd = nfd;
+    gpu_info->xe_fn_pmu.engine[slot].prev_active = prev_active;
     gpu_info->xe_fn_pmu.engine[slot].engine_class = inst.engine_class;
     gpu_info->xe_fn_pmu.engine[slot].ref_clock = ref_clock[inst.gt_id];
     gpu_info->xe_fn_pmu.num_engines++;
@@ -282,12 +319,111 @@ static void xe_fn_pmu_init(struct gpu_info_intel *gpu_info) {
 
 void gpuinfo_intel_xe_close_fn_pmu(struct gpu_info_intel *gpu_info) {
   for (unsigned e = 0; e < gpu_info->xe_fn_pmu.num_engines; e++) {
-    for (unsigned k = 0; k < gpu_info->xe_fn_pmu.engine[e].num_fd; k++)
-      close(gpu_info->xe_fn_pmu.engine[e].fd[k]);
+    for (unsigned fn = 0; fn < gpu_info->xe_fn_pmu.num_functions; fn++)
+      if (gpu_info->xe_fn_pmu.engine[e].fd[fn] >= 0)
+        close(gpu_info->xe_fn_pmu.engine[e].fd[fn]);
     free(gpu_info->xe_fn_pmu.engine[e].fd);
+    free(gpu_info->xe_fn_pmu.engine[e].prev_active);
   }
+  free(gpu_info->xe_fn_pmu.class_complete);
   memset(&gpu_info->xe_fn_pmu, 0, sizeof(gpu_info->xe_fn_pmu));
   gpu_info->xe_fn_pmu.state = XE_FN_PMU_UNINIT;
+}
+
+// The load of the functions [first_fn, last_fn] over the last interval
+struct xe_fn_load {
+  double gpu, video, video_busiest;
+  // Whether the counters of every render and compute engine, or of every video
+  // engine, opened for each of the functions. Otherwise the load is a lower bound.
+  bool gpu_complete, video_complete;
+};
+
+// cur holds the counters read this refresh, num_functions per engine
+static struct xe_fn_load xe_fn_compute_load(const struct gpu_info_intel *gpu_info, const uint64_t *cur, double elapsed,
+                                            unsigned first_fn, unsigned last_fn) {
+  unsigned num_functions = gpu_info->xe_fn_pmu.num_functions;
+  // Busy percentage of each engine, added up per class
+  double class_busy[XE_FN_NUM_ENGINE_CLASSES] = {0};
+  struct xe_fn_load load = {0};
+  for (unsigned e = 0; e < gpu_info->xe_fn_pmu.num_engines; e++) {
+    uint64_t active = 0;
+    for (unsigned fn = first_fn; fn <= last_fn; fn++)
+      active += cur[e * num_functions + fn] - gpu_info->xe_fn_pmu.engine[e].prev_active[fn];
+    double wall_ticks = elapsed * gpu_info->xe_fn_pmu.engine[e].ref_clock;
+    double pct = 100.0 * (double)active / wall_ticks;
+    if (pct > 100.0)
+      pct = 100.0;
+    class_busy[gpu_info->xe_fn_pmu.engine[e].engine_class] += pct;
+    if (gpu_info->xe_fn_pmu.engine[e].engine_class == DRM_XE_ENGINE_CLASS_VIDEO_DECODE && pct > load.video_busiest)
+      load.video_busiest = pct;
+  }
+  const unsigned *capacity = gpu_info->xe_fn_pmu.class_capacity;
+  double class_pct[XE_FN_NUM_ENGINE_CLASSES] = {0};
+  for (unsigned c = 0; c < XE_FN_NUM_ENGINE_CLASSES; c++) {
+    if (capacity[c])
+      class_pct[c] = class_busy[c] / capacity[c];
+  }
+  load.gpu = class_pct[DRM_XE_ENGINE_CLASS_RENDER] > class_pct[DRM_XE_ENGINE_CLASS_COMPUTE]
+                 ? class_pct[DRM_XE_ENGINE_CLASS_RENDER]
+                 : class_pct[DRM_XE_ENGINE_CLASS_COMPUTE];
+  load.video = class_pct[DRM_XE_ENGINE_CLASS_VIDEO_DECODE];
+  load.gpu_complete = load.video_complete = true;
+  for (unsigned fn = first_fn; fn <= last_fn; fn++) {
+    const unsigned *complete = gpu_info->xe_fn_pmu.class_complete[fn];
+    load.gpu_complete = load.gpu_complete &&
+                        complete[DRM_XE_ENGINE_CLASS_RENDER] == capacity[DRM_XE_ENGINE_CLASS_RENDER] &&
+                        complete[DRM_XE_ENGINE_CLASS_COMPUTE] == capacity[DRM_XE_ENGINE_CLASS_COMPUTE];
+    load.video_complete =
+        load.video_complete && complete[DRM_XE_ENGINE_CLASS_VIDEO_DECODE] == capacity[DRM_XE_ENGINE_CLASS_VIDEO_DECODE];
+  }
+  return load;
+}
+
+// The driver of each VF, and the memory of those xe drives on the host. The
+// memory of a VF passed to a VM is not known on the host.
+//
+// Reading a VF does not keep a sleeping device awake: while VFs are enabled,
+// xe holds a runtime PM reference that keeps the PF in D0, as its VFs have no
+// PM capability, and the VFs then behave as in D0 too (pf_enable_vfs() in
+// drivers/gpu/drm/xe/xe_pci_sriov.c). So unlike the devices without VFs, the
+// VFs need no check of the runtime PM status before they are read.
+static void xe_sriov_refresh_vfs(struct gpu_info_intel *gpu_info) {
+  for (unsigned fn = 1; fn < gpu_info->base.sriov_function_count; fn++) {
+    struct gpu_sriov_function *function = &gpu_info->base.sriov_functions[fn];
+    function->memory_valid = function->total_memory_valid = false;
+    if (!function->pdev[0] || !xe_sriov_read_link(function->pdev, "driver", function->driver, sizeof(function->driver)))
+      function->driver[0] = '\0';
+    // The device opened at startup is only queried while xe still drives the
+    // VF. Otherwise, the quota of the VF gives the size of its memory alone.
+    struct gpu_info_intel *vf = gpu_info->sriov_host_vfs[fn - 1];
+    if (!vf || !vf->card_fd || strcmp(function->driver, "xe")) {
+      function->total_memory_valid = xe_sriov_read_vram_quota(gpu_info->base.pdev, fn, &function->total_memory);
+      continue;
+    }
+    struct gpuinfo_dynamic_info *vf_info = &vf->base.dynamic_info;
+    RESET_ALL(vf_info->valid);
+    gpuinfo_intel_xe_refresh_dynamic_info(&vf->base);
+    // Without the used memory, the processes of the VF give it later (see
+    // gpuinfo_fix_dynamic_info_from_process_info()). Without its size, the
+    // quota of the VF gives it.
+    if (!GPUINFO_DYNAMIC_FIELD_VALID(vf_info, total_memory)) {
+      function->total_memory_valid = xe_sriov_read_vram_quota(gpu_info->base.pdev, fn, &function->total_memory);
+      continue;
+    }
+    function->total_memory = vf_info->total_memory;
+    function->total_memory_valid = true;
+    if (GPUINFO_DYNAMIC_FIELD_VALID(vf_info, used_memory)) {
+      function->used_memory = vf_info->used_memory;
+      function->memory_valid = true;
+    }
+  }
+}
+
+void gpuinfo_intel_xe_invalidate_sriov_load(struct gpu_info_intel *gpu_info) {
+  for (unsigned fn = 0; fn < gpu_info->base.sriov_function_count; fn++) {
+    struct gpu_sriov_function *function = &gpu_info->base.sriov_functions[fn];
+    function->gpu_util_valid = function->encoder_valid = function->decoder_valid = false;
+  }
 }
 
 void gpuinfo_intel_xe_refresh_sriov(struct gpu_info_intel *gpu_info) {
@@ -299,21 +435,22 @@ void gpuinfo_intel_xe_refresh_sriov(struct gpu_info_intel *gpu_info) {
   // VFs are usually set up once, when the host starts. Changing their number
   // removes all of them first and creates new devices, which nvtop does not
   // follow: the counters would then read the activity of other functions.
-  const char *pf_pdev = gpu_info->base.sriov_vf ? gpu_info->base.sriov_pf_pdev : gpu_info->base.pdev;
   unsigned numvfs;
   // A failed read says nothing about the VFs: check again on the next refresh
-  if (xe_sriov_read_count(pf_pdev, "sriov_numvfs", &numvfs) && numvfs != gpu_info->sriov_numvfs) {
+  if (xe_sriov_read_count(gpu_info->base.pdev, "sriov_numvfs", &numvfs) && numvfs != gpu_info->sriov_numvfs) {
     char message[200];
     snprintf(message, sizeof(message),
              "The SR-IOV virtual functions of %s changed (%u enabled, %u when nvtop started). "
              "Restart nvtop to monitor them.",
-             pf_pdev, numvfs, gpu_info->sriov_numvfs);
+             gpu_info->base.pdev, numvfs, gpu_info->sriov_numvfs);
     gpuinfo_request_exit(message);
     return;
   }
   // A PF without VFs keeps the utilisation computed from fdinfo
-  if (!gpu_info->base.sriov_vf && !gpu_info->base.sriov_pf)
+  if (!gpu_info->base.sriov_function_count)
     return;
+  gpuinfo_intel_xe_invalidate_sriov_load(gpu_info);
+  xe_sriov_refresh_vfs(gpu_info);
   if (gpu_info->xe_fn_pmu.state == XE_FN_PMU_UNINIT)
     xe_fn_pmu_init(gpu_info);
   if (gpu_info->xe_fn_pmu.state != XE_FN_PMU_READY)
@@ -328,73 +465,67 @@ void gpuinfo_intel_xe_refresh_sriov(struct gpu_info_intel *gpu_info) {
   bool valid = gpu_info->xe_fn_pmu.have_prev && elapsed > 0 &&
                !(gpu_info->xe_fn_pmu.prev_interval > 0 && elapsed > 4 * gpu_info->xe_fn_pmu.prev_interval);
 
-  uint64_t cur[XE_FN_MAX_ENGINES];
+  unsigned num_functions = gpu_info->xe_fn_pmu.num_functions;
+  uint64_t *cur = calloc((size_t)gpu_info->xe_fn_pmu.num_engines * num_functions, sizeof(*cur));
+  if (!cur)
+    return;
   for (unsigned e = 0; e < gpu_info->xe_fn_pmu.num_engines; e++) {
-    cur[e] = 0;
-    for (unsigned k = 0; k < gpu_info->xe_fn_pmu.engine[e].num_fd; k++) {
-      uint64_t v;
-      if (read(gpu_info->xe_fn_pmu.engine[e].fd[k], &v, sizeof(v)) != sizeof(v)) {
+    for (unsigned fn = 0; fn < num_functions; fn++) {
+      int fd = gpu_info->xe_fn_pmu.engine[e].fd[fn];
+      uint64_t v = 0;
+      if (fd >= 0 && read(fd, &v, sizeof(v)) != sizeof(v)) {
         // The ticks of this sample are incomplete: start a new capture
         gpu_info->xe_fn_pmu.have_prev = false;
         gpu_info->xe_fn_pmu.prev_interval = 0;
+        free(cur);
         return;
       }
-      cur[e] += v;
+      cur[e * num_functions + fn] = v;
+      // A counter going backwards was reset: start a new capture from here
+      if (v < gpu_info->xe_fn_pmu.engine[e].prev_active[fn])
+        valid = false;
     }
-    // A counter going backwards was reset: start a new capture from here
-    if (cur[e] < gpu_info->xe_fn_pmu.engine[e].prev_active)
-      valid = false;
   }
 
   if (valid) {
-    // Busy percentage of each engine, added up per class
-    double class_busy[XE_FN_NUM_ENGINE_CLASSES] = {0};
-    double video_busiest = 0;
-    for (unsigned e = 0; e < gpu_info->xe_fn_pmu.num_engines; e++) {
-      double wall_ticks = elapsed * gpu_info->xe_fn_pmu.engine[e].ref_clock;
-      double pct = 100.0 * (double)(cur[e] - gpu_info->xe_fn_pmu.engine[e].prev_active) / wall_ticks;
-      if (pct > 100.0)
-        pct = 100.0;
-      class_busy[gpu_info->xe_fn_pmu.engine[e].engine_class] += pct;
-      if (gpu_info->xe_fn_pmu.engine[e].engine_class == DRM_XE_ENGINE_CLASS_VIDEO_DECODE && pct > video_busiest)
-        video_busiest = pct;
-    }
-    double class_pct[XE_FN_NUM_ENGINE_CLASSES] = {0};
-    for (unsigned c = 0; c < XE_FN_NUM_ENGINE_CLASSES; c++) {
-      if (gpu_info->xe_fn_pmu.class_capacity[c])
-        class_pct[c] = class_busy[c] / gpu_info->xe_fn_pmu.class_capacity[c];
-    }
-    double gpu = class_pct[DRM_XE_ENGINE_CLASS_RENDER] > class_pct[DRM_XE_ENGINE_CLASS_COMPUTE]
-                     ? class_pct[DRM_XE_ENGINE_CLASS_RENDER]
-                     : class_pct[DRM_XE_ENGINE_CLASS_COMPUTE];
-    double video = class_pct[DRM_XE_ENGINE_CLASS_VIDEO_DECODE];
-    // A class is only fully measured if the counters of all its engines opened
-    // for every function. Otherwise its load is a lower bound.
-    const unsigned *complete = gpu_info->xe_fn_pmu.class_complete;
-    const unsigned *capacity = gpu_info->xe_fn_pmu.class_capacity;
-    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, (unsigned)(gpu + 0.5));
+    // The whole GPU: every function combined
+    struct xe_fn_load load = xe_fn_compute_load(gpu_info, cur, elapsed, 0, num_functions - 1);
+    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, (unsigned)(load.gpu + 0.5));
     // Keep the GPU load as is only when it covers every render and compute
     // engine; a partial one is still raised to the sum of the processes
-    gpu_info->base.gpu_util_rate_measured =
-        complete[DRM_XE_ENGINE_CLASS_RENDER] == capacity[DRM_XE_ENGINE_CLASS_RENDER] &&
-        complete[DRM_XE_ENGINE_CLASS_COMPUTE] == capacity[DRM_XE_ENGINE_CLASS_COMPUTE];
+    gpu_info->base.gpu_util_rate_measured = load.gpu_complete;
     // Intel shares one ENC/DEC meter (decoder_rate) for the video (VCS) engines,
     // which do both decode and encode. Video enhance (VECS) is not part of it.
     // A reported value replaces the estimate from the processes, so only
     // report a complete one.
-    if (complete[DRM_XE_ENGINE_CLASS_VIDEO_DECODE] == capacity[DRM_XE_ENGINE_CLASS_VIDEO_DECODE]) {
-      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, (unsigned)(video + 0.5));
-      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, (unsigned)(video + 0.5));
+    if (load.video_complete) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate, (unsigned)(load.video + 0.5));
+      SET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate, (unsigned)(load.video + 0.5));
       // The average hides a single saturated engine, as a stream runs on one
       // engine: also give the busiest one when there are several
-      if (capacity[DRM_XE_ENGINE_CLASS_VIDEO_DECODE] > 1) {
-        SET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate, (unsigned)(video_busiest + 0.5));
-        SET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate, (unsigned)(video_busiest + 0.5));
+      if (gpu_info->xe_fn_pmu.class_capacity[DRM_XE_ENGINE_CLASS_VIDEO_DECODE] > 1) {
+        SET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate, (unsigned)(load.video_busiest + 0.5));
+        SET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate, (unsigned)(load.video_busiest + 0.5));
+      }
+    }
+    // Each function on its own. No process sum completes a partial load here,
+    // so only report complete ones.
+    for (unsigned fn = 0; fn < num_functions && fn < gpu_info->base.sriov_function_count; fn++) {
+      struct gpu_sriov_function *function = &gpu_info->base.sriov_functions[fn];
+      load = xe_fn_compute_load(gpu_info, cur, elapsed, fn, fn);
+      if (load.gpu_complete) {
+        function->gpu_util_rate = (unsigned)(load.gpu + 0.5);
+        function->gpu_util_valid = true;
+      }
+      if (load.video_complete) {
+        function->encoder_rate = function->decoder_rate = (unsigned)(load.video + 0.5);
+        function->encoder_valid = function->decoder_valid = true;
       }
     }
   }
   for (unsigned e = 0; e < gpu_info->xe_fn_pmu.num_engines; e++)
-    gpu_info->xe_fn_pmu.engine[e].prev_active = cur[e];
+    memcpy(gpu_info->xe_fn_pmu.engine[e].prev_active, &cur[e * num_functions], num_functions * sizeof(*cur));
+  free(cur);
   gpu_info->xe_fn_pmu.prev_interval = valid ? elapsed : 0;
   gpu_info->xe_fn_pmu.prev_time = now;
   gpu_info->xe_fn_pmu.have_prev = true;

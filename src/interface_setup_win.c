@@ -76,6 +76,9 @@ enum setup_header_options {
   setup_header_options_count
 };
 
+static const char *setup_header_sriov_details_description =
+    "SR-IOV virtual functions in the headers (less when too small)";
+
 static const char *setup_header_system_memory_all_description =
     "Show system RAM instead of device memory (shared-memory devices)";
 
@@ -131,6 +134,7 @@ enum setup_proc_list_options {
   setup_proc_list_hide_process_list,
   setup_proc_list_hide_nvtop_process,
   setup_proc_list_dynamic_memory_units,
+  setup_proc_list_process_tree,
   setup_proc_list_show_graphical,
   setup_proc_list_show_compute,
   setup_proc_list_hide_users,
@@ -145,6 +149,7 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Don't display the process list",
     "Hide nvtop in the process list",
     "Dynamic memory units",
+    "Process tree (Auto: only with SR-IOV virtual functions)",
     "Show graphical processes",
     "Show compute processes",
     "Hide users",
@@ -154,8 +159,8 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Field Displayed"};
 
 static const char *setup_proc_list_value_descriptions[process_field_count] = {
-    "Process Id",    "User name",        "Device Id", "Workload type",    "GPU usage", "Encoder usage",
-    "Decoder usage", "GPU memory usage", "CPU usage", "CPU memory usage", "Command"};
+    "Process Id",    "User name",           "Device Id", "Workload type",    "Device usage", "Encoder usage",
+    "Decoder usage", "Device memory usage", "CPU usage", "Host memory usage", "Command"};
 
 static unsigned int sizeof_setup_windows[setup_window_type_count] = {[setup_window_type_setup] = 11,
                                                                      [setup_window_type_single] = 0,
@@ -179,6 +184,26 @@ static unsigned shared_memory_device_count(const struct nvtop_interface *interfa
   for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
     count += interface->options.gpu_specific_opts[i].linkedGpu->static_info.memory_shared_with_host;
   return count;
+}
+
+// The rows after the options always shown, each only when it applies: the
+// SR-IOV virtual functions when a monitored device has some, then the system
+// RAM when a monitored device shares its memory with the host.
+static bool setup_header_offers_sriov(const struct nvtop_interface *interface) {
+  for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
+    if (interface->options.gpu_specific_opts[i].linkedGpu->sriov_function_count)
+      return true;
+  return false;
+}
+
+static unsigned setup_header_sriov_option(void) { return setup_header_options_count; }
+
+static unsigned setup_header_system_memory_option(const struct nvtop_interface *interface) {
+  return setup_header_options_count + setup_header_offers_sriov(interface);
+}
+
+static unsigned setup_header_last_option(const struct nvtop_interface *interface) {
+  return setup_header_system_memory_option(interface) + (shared_memory_device_count(interface) > 0) - 1;
 }
 
 // Whether the Chart section of the gpu-th monitored device offers to show the
@@ -364,7 +389,7 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
        !setup_header_is_meter_level(interface->setup_win.options_selected[0])))
     interface->setup_win.indentation_level = 1;
   bool has_shared_memory = shared_memory_device_count(interface) > 0;
-  unsigned last_option = has_shared_memory ? setup_header_options_count : setup_header_options_count - 1;
+  unsigned last_option = setup_header_last_option(interface);
   if (interface->setup_win.options_selected[0] > last_option)
     interface->setup_win.options_selected[0] = last_option;
 
@@ -471,15 +496,25 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     }
   }
 
+  // SR-IOV virtual functions in the headers, when a monitored device has some
+  if (setup_header_offers_sriov(interface)) {
+    static const char *sriov_details_names[nvtop_sriov_details_count] = {"full", "compact", "off"};
+    unsigned option = setup_header_sriov_option();
+    mvwprintw(options_win, option + 1, 0, "[%-7s] %s", sriov_details_names[interface->options.sriov_details],
+              setup_header_sriov_details_description);
+    if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+      mvwchgat(options_win, option + 1, 0, 9, A_STANDOUT, cyan_color, NULL);
+  }
+
   // System RAM instead of the device memory, for every device sharing it. The
   // row is only meaningful, and only shown, when a monitored device shares
   // its memory with the host.
   if (has_shared_memory) {
-    mvwprintw(options_win, setup_header_options_count + 1, 0, "[%c] %s",
-              option_state_char(shared_memory_all_state(interface)), setup_header_system_memory_all_description);
-    if (interface->setup_win.indentation_level == 1 &&
-        interface->setup_win.options_selected[0] == setup_header_options_count)
-      mvwchgat(options_win, setup_header_options_count + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    unsigned option = setup_header_system_memory_option(interface);
+    mvwprintw(options_win, option + 1, 0, "[%c] %s", option_state_char(shared_memory_all_state(interface)),
+              setup_header_system_memory_all_description);
+    if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
+      mvwchgat(options_win, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
   wnoutrefresh(options_win);
 }
@@ -791,6 +826,14 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
     mvwchgat(option_list_win, setup_proc_list_dynamic_memory_units + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
+  static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
+  mvwprintw(option_list_win, setup_proc_list_process_tree + 1, 0, "[%-6s] %s",
+            process_tree_names[interface->options.process_tree],
+            setup_proc_list_option_description[setup_proc_list_process_tree]);
+  if (interface->setup_win.indentation_level == 1 &&
+      interface->setup_win.options_selected[0] == setup_proc_list_process_tree) {
+    mvwchgat(option_list_win, setup_proc_list_process_tree + 1, 0, 8, A_STANDOUT, cyan_color, NULL);
+  }
   option_state = interface->options.show_graphical_processes;
   mvwprintw(option_list_win, setup_proc_list_show_graphical + 1, 0, "[%c] %s", option_state_char(option_state),
             setup_proc_list_option_description[setup_proc_list_show_graphical]);
@@ -921,17 +964,11 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
              gpu->static_info.device_name);
     wmove(interface->setup_win.single, devId + 1, 0);
     waddnstr(interface->setup_win.single, row, row_width);
-    // The SR-IOV details with the PCI addresses, which tell identical cards apart.
-    // The negative number of a PF that is not monitored matches the device
-    // headers and the PF column of the process list.
+    // The SR-IOV details with the PCI address, which tells identical cards apart
     int used = (int)strlen(row);
-    if ((gpu->sriov_vf || gpu->sriov_pf) && used < row_width) {
+    if (gpu->sriov_function_count && used < row_width) {
       char sriov[64];
-      int len = gpu->sriov_vf ? snprintf(sriov, sizeof(sriov), " VF%u of %s", gpu->sriov_vf_index, gpu->sriov_pf_pdev)
-                              : snprintf(sriov, sizeof(sriov), " PF %s", gpu->pdev);
-      int root = interface_sriov_root(interface, devId);
-      if (root < 0 && root != SRIOV_ROOT_NONE && len < (int)sizeof(sriov))
-        snprintf(sriov + len, sizeof(sriov) - len, " (%d)", root);
+      snprintf(sriov, sizeof(sriov), " PF+%uVF %s", gpu->sriov_function_count - 1, gpu->pdev);
       wcolor_set(interface->setup_win.single, magenta_color, NULL);
       waddnstr(interface->setup_win.single, sriov, row_width - used);
       wstandend(interface->setup_win.single);
@@ -1120,8 +1157,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           wnoutrefresh(interface->setup_win.single);
         }
       } else if (setup_header_level_field_selected(interface)) {
-        unsigned last_option =
-            shared_memory_device_count(interface) > 0 ? setup_header_options_count : setup_header_options_count - 1;
+        unsigned last_option = setup_header_last_option(interface);
         if (interface->setup_win.options_selected[0] < last_option)
           setup_header_select_from_level_field(interface, interface->setup_win.options_selected[0] + 1);
       } else {
@@ -1235,6 +1271,10 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_all_info_bar) {
             interface->options.has_all_info_bar = !interface->options.has_all_info_bar;
           }
+          if (setup_header_offers_sriov(interface) &&
+              interface->setup_win.options_selected[0] == setup_header_sriov_option())
+            interface->options.sriov_details =
+                (enum nvtop_sriov_details)((interface->options.sriov_details + 1) % nvtop_sriov_details_count);
           if (interface->setup_win.options_selected[0] == setup_header_meter_style) {
             interface->options.meter_style = interface->options.meter_style == nvtop_meter_style_graphical
                                                  ? nvtop_meter_style_legacy
@@ -1243,7 +1283,7 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           if (interface->setup_win.options_selected[0] == setup_header_meter_effective_load)
             interface->options.meter_effective_load = !interface->options.meter_effective_load;
           if (shared_memory_device_count(interface) > 0 &&
-              interface->setup_win.options_selected[0] == setup_header_options_count) {
+              interface->setup_win.options_selected[0] == setup_header_system_memory_option(interface)) {
             // Set it for every monitored device sharing its memory with the
             // host, unless all of them already have it.
             bool enable = shared_memory_all_state(interface) != option_on;
@@ -1338,6 +1378,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.hide_processes_list = !interface->options.hide_processes_list;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
             interface->options.dynamic_memory_units = !interface->options.dynamic_memory_units;
+          } else if (interface->setup_win.options_selected[0] == setup_proc_list_process_tree) {
+            interface->options.process_tree =
+                (enum nvtop_process_tree)((interface->options.process_tree + 1) % nvtop_process_tree_count);
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
             interface->options.show_graphical_processes = !interface->options.show_graphical_processes;
             interface->options.saved_process_filters.show_graphical_processes =

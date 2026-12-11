@@ -138,6 +138,12 @@ class LayoutPreviewTests(unittest.TestCase):
             ["--metrics", ""],
             ["--metrics", "1,2,3,4,5"],
             ["--extra-rows", "4"],
+            ["--sriov-vfs", "64"],
+            ["--sriov-vfs", "-1"],
+            ["--sriov-vfs", "1,"],
+            ["--sriov-vfs", "1,,2"],
+            ["--sriov-vfs", "4,x"],
+            ["--sriov-vfs", ""],
             ["unexpected"],
         ):
             with self.subTest(arguments=arguments):
@@ -263,7 +269,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"General Options")
             session.send(b"jjjl")
             session.wait_for(b"Process List Options")
-            session.send(b"jjjjj\n")
+            session.send(b"jjjjjj\n")
             session.wait_for(b"Ctrl+U: Clear")
 
         try:
@@ -394,7 +400,9 @@ class LayoutPreviewTests(unittest.TestCase):
                 continue
             bounds = header["bounds"]
             self.assert_rectangle_inside(bounds, terminal)
-            self.assertEqual(bounds["height"], 3 + report["extra_header_rows"])
+            # Headers without SR-IOV functions leave the rows of the others blank
+            sriov_rows = report["sriov_header_rows"] if "sriov" in header["fields"] else 0
+            self.assertEqual(bounds["height"], 3 + report["extra_header_rows"] + sriov_rows)
             for field in [*header["fields"].values(), *header["extra_info"]]:
                 self.assert_rectangle_inside(field, bounds)
             headers[device["id"]] = bounds
@@ -482,6 +490,39 @@ class LayoutPreviewTests(unittest.TestCase):
                     self.assertEqual(report["processes_hidden"], "--no-processes" in extra_arguments)
                     if "--no-processes" in extra_arguments:
                         self.assertIsNone(report["processes"])
+                finally:
+                    self.assertEqual(session.close(), 0)
+
+    def test_sriov_cells_fill_their_rows(self):
+        # The headers take only the rows their cells need, at the width the
+        # layout stretches them to, also when it stacks several GPUs. With
+        # several PFs, every header takes the rows of the one needing the most.
+        for rows, cols, gpus, metrics, vfs in ((40, 120, 1, "2", "4"), (40, 95, 1, "2", "8"), (40, 120, 1, "2", "63"),
+                                               (40, 180, 1, "2", "4"), (40, 190, 2, "4,1", "3"), (40, 260, 2, "2", "3"),
+                                               (40, 260, 3, "2", "7"), (52, 200, 3, "2", "4,0,8"),
+                                               (52, 120, 4, "1", "0,3,0,5")):
+            with self.subTest(rows=rows, cols=cols, gpus=gpus, metrics=metrics, vfs=vfs):
+                session = PreviewSession(["--gpus", str(gpus), "--metrics", metrics, "--sriov-vfs", vfs], rows, cols)
+                try:
+                    session.wait_for(b"SIMULATED")
+                    report = session.dump_report()
+                    self.assert_report_geometry(report, rows, cols)
+                    counts = [int(count) for count in vfs.split(",")]
+                    needed = 0
+                    for device, count in zip(report["devices"], counts):
+                        header = device["header"]
+                        sriov = header["fields"].get("sriov")
+                        if not count:
+                            self.assertIsNone(sriov)
+                            continue
+                        self.assertIsNotNone(sriov)
+                        per_row = header["sriov_cells_per_row"]
+                        needed = max(needed, -(-(count + 1) // per_row))
+                        self.assertEqual(sriov["width"], header["bounds"]["width"])
+                        self.assertEqual(sriov["height"], report["sriov_header_rows"])
+                        self.assertEqual(sriov["y"] + sriov["height"],
+                                         header["bounds"]["y"] + header["bounds"]["height"])
+                    self.assertEqual(report["sriov_header_rows"], needed)
                 finally:
                     self.assertEqual(session.close(), 0)
 

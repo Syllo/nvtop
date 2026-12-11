@@ -211,8 +211,8 @@ static bool band_geometry(const struct band_unit *units, unsigned first_unit, un
       unsigned chart_x = geometry->chart_x[i];
       unsigned chart_end =
           chart_x + geometry->chart_slot[i] - (geometry->chart_slot[i] - cols_needed_box_drawing) % metrics;
-      unsigned column = geometry->unit_column[i];
-      if (column_x(cols, columns, column) >= chart_end || chart_x >= column_x(cols, columns, column + 1))
+      unsigned unit_column = geometry->unit_column[i];
+      if (column_x(cols, columns, unit_column) >= chart_end || chart_x >= column_x(cols, columns, unit_column + 1))
         return false;
     }
   }

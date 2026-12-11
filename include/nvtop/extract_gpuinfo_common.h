@@ -283,6 +283,9 @@ struct gpu_process {
   unsigned cpu_usage;
   unsigned long cpu_memory_virt;
   unsigned long cpu_memory_res;
+  // SR-IOV function the process runs on: 0 for the device itself (or its PF),
+  // N for VF N (see gpu_info.sriov_functions)
+  unsigned sriov_function;
   unsigned char valid[(gpuinfo_process_info_count + CHAR_BIT - 1) / CHAR_BIT];
 };
 
@@ -334,6 +337,20 @@ enum gpu_runtime_state {
 };
 
 #define PDEV_LEN 16
+
+// One SR-IOV function of a PF (see gpu_info.sriov_functions). A value is only
+// shown when its valid flag is set: the activity of a function needs counters
+// the PF may not expose, and the memory of a VF is only known when its driver
+// runs on the host. memory_valid means both the total and the used memory
+// are known; total_memory_valid, the total alone.
+struct gpu_sriov_function {
+  char pdev[PDEV_LEN];
+  char driver[16]; // Driver bound to the function (e.g. "xe", "vfio-pci"), empty if none
+  bool gpu_util_valid, encoder_valid, decoder_valid, memory_valid, total_memory_valid;
+  unsigned gpu_util_rate, encoder_rate, decoder_rate;
+  unsigned long long total_memory, used_memory;
+};
+
 struct gpu_info {
   struct list_head list;
   struct gpu_vendor *vendor;
@@ -347,14 +364,13 @@ struct gpu_info {
   struct gpu_process *processes;
   unsigned processes_array_size;
   char pdev[PDEV_LEN];
-  // SR-IOV identity, filled in by the backend. A virtual function (VF) sets
-  // sriov_vf, its 1-based index under its physical function (PF) and the PCI
-  // address of that PF. A PF with enabled VFs sets sriov_pf. The device name is
-  // left as the driver reports it; the interface adds the SR-IOV details.
-  bool sriov_pf;
-  bool sriov_vf;
-  unsigned sriov_vf_index;
-  char sriov_pf_pdev[PDEV_LEN];
+  // SR-IOV functions of a physical function (PF) with virtual functions (VFs)
+  // enabled, filled in by the backend: entry 0 is the PF's own work, entry N is
+  // VF N. The device itself reports the whole GPU. Its VFs are not devices of
+  // their own; their processes are listed with the PF's (see
+  // gpu_process.sriov_function). 0 and NULL for any other device.
+  unsigned sriov_function_count;
+  struct gpu_sriov_function *sriov_functions;
   // Set by the backend when this refresh measured gpu_util_rate for the whole
   // device (e.g. from hardware counters): the value is then kept as is rather
   // than raised to the sum of the processes, which can count the time of

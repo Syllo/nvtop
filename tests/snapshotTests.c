@@ -33,6 +33,11 @@ static bool sampling;
 static bool mode(const char *name) { return strcmp(test_case, name) == 0; }
 static bool continuous(void) { return mode("loop") || mode("logging_loop"); }
 static bool logging(void) { return mode("logging") || mode("logging_loop"); }
+// A PF with two VFs, sharing its video engines like Intel GPUs
+static bool sriov(void) { return mode("sriov"); }
+static bool shared_video(void) { return mode("shared") || sriov(); }
+static bool video(void) { return mode("video") || shared_video(); }
+static struct gpu_sriov_function test_functions[3];
 
 static void backend_log(const char *message) {
   if (logging())
@@ -61,9 +66,9 @@ static void static_info(struct gpu_info *device) {
   device->static_info.auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
   // Compute bars take precedence over this flag and unrelated video counters.
   device->static_info.encode_decode_shared = true;
-  if (mode("video") || mode("shared")) {
+  if (video()) {
     device->static_info.auxiliary_utilization = gpuinfo_auxiliary_utilization_encode_decode;
-    device->static_info.encode_decode_shared = mode("shared");
+    device->static_info.encode_decode_shared = shared_video();
   }
 }
 
@@ -77,7 +82,7 @@ static void refresh_device(struct gpu_info *device) {
   SET_GPUINFO_DYNAMIC(dynamic, free_memory, (16ULL << 30) - (160ULL << 20));
   SET_GPUINFO_DYNAMIC(dynamic, encoder_rate, 16);
   SET_GPUINFO_DYNAMIC(dynamic, decoder_rate, 27);
-  if (mode("video") || mode("shared")) {
+  if (video()) {
     SET_GPUINFO_DYNAMIC(dynamic, gpu_util_rate, 45);
     return;
   }
@@ -130,6 +135,26 @@ static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
     test_devices[i].vendor = &test_vendor;
     list_add_tail(&test_devices[i].list, devices);
   }
+  if (sriov()) {
+    // The PF's own work, a VF driven by xe on the host and a VF passed to a VM
+    test_functions[0] = (struct gpu_sriov_function){
+        .pdev = "0000:03:00.0", .driver = "xe", .gpu_util_valid = true, .gpu_util_rate = 12};
+    test_functions[1] = (struct gpu_sriov_function){.pdev = "0000:03:00.1",
+                                                    .driver = "xe",
+                                                    .gpu_util_valid = true,
+                                                    .gpu_util_rate = 23,
+                                                    .decoder_valid = true,
+                                                    .decoder_rate = 4,
+                                                    .memory_valid = true,
+                                                    .total_memory_valid = true,
+                                                    .total_memory = 4ULL << 30,
+                                                    .used_memory = 1ULL << 30};
+    // Of the VF passed to a VM, only the size of its quota is known
+    test_functions[2] = (struct gpu_sriov_function){
+        .pdev = "0000:03:00.2", .driver = "vfio-pci", .total_memory_valid = true, .total_memory = 2ULL << 30};
+    test_devices[0].sriov_function_count = 3;
+    test_devices[0].sriov_functions = test_functions;
+  }
   return true;
 }
 
@@ -181,10 +206,22 @@ int main(int argc, char **argv) {
   }
   CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
   CHECK(strstr(json, "\"mem_util\": \"1%\""));
-  if (mode("video") || mode("shared")) {
+  if (video()) {
     CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
     CHECK(strstr(json, "\"gpu_util\": \"45%\""));
-    if (mode("shared")) {
+    if (sriov()) {
+      CHECK(strstr(json, "{\"function\": 0, \"kind\": \"pf\", \"pci\": \"0000:03:00.0\", \"driver\": \"xe\", "
+                         "\"gpu_util\": \"12%\", \"encode_decode\": null, \"mem_total\": null, \"mem_used\": null},"));
+      CHECK(strstr(json, "{\"function\": 1, \"kind\": \"vf\", \"pci\": \"0000:03:00.1\", \"driver\": \"xe\", "
+                         "\"gpu_util\": \"23%\", \"encode_decode\": \"4%\", \"mem_total\": \"4294967296\", "
+                         "\"mem_used\": \"1073741824\"},"));
+      CHECK(strstr(
+          json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
+                "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": \"2147483648\", \"mem_used\": null}\n"));
+    } else {
+      CHECK(!strstr(json, "sriov"));
+    }
+    if (shared_video()) {
       CHECK(strstr(json, "\"encode_decode\": \"27%\""));
       CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
     } else {

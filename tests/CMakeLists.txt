@@ -48,7 +48,10 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
   target_include_directories(intelTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
   target_compile_definitions(intelTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION}
-    clock_gettime=intel_test_clock_gettime fopen=intel_test_fopen ioctl=intel_test_ioctl)
+    clock_gettime=intel_test_clock_gettime fopen=intel_test_fopen ioctl=intel_test_ioctl
+    readlink=intel_test_readlink)
+  # A fortified readlink is an inline wrapper that would call the real one
+  target_compile_options(intelTests PRIVATE -U_FORTIFY_SOURCE)
   if (HAS_REALLOCARRAY)
     target_compile_definitions(intelTests PRIVATE HAS_REALLOCARRAY)
   endif()
@@ -57,7 +60,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelTests)
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
-                    baseline_required busy_clients grace_process_values energy_long_pause display_active)
+                    baseline_required busy_clients grace_process_values energy_long_pause display_active
+                    sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
@@ -74,6 +78,25 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelDisplayTests)
   add_test(NAME Intel.display COMMAND intelDisplayTests)
   set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_executable(sriovInterfaceTests sriovInterfaceTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/meter.c ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c ${PROJECT_SOURCE_DIR}/src/time.c
+    ${PROJECT_SOURCE_DIR}/src/interface_options.c)
+  target_include_directories(sriovInterfaceTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(sriovInterfaceTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(sriovInterfaceTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET sriovInterfaceTests PROPERTY C_STANDARD 11)
+  target_compile_options(sriovInterfaceTests PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(sriovInterfaceTests PRIVATE -Wl,--gc-sections)
+  target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
+  add_sanitizers(sriovInterfaceTests)
+  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
+                    device_row_like_header line_columns header_rows header_room sriov_memory_width draw_header_cells
+                    process_memory_of_vf pf_memory_counts_vf_quotas)
+    add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
+  endforeach()
 endif()
 
 if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
@@ -148,7 +171,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET snapshotTests PROPERTY C_STANDARD 11)
   target_link_libraries(snapshotTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotTests)
-  foreach(test_case ready dual idle missing partial video shared loop logging logging_loop)
+  foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop)
     add_test(NAME Snapshot.${test_case} COMMAND snapshotTests ${test_case})
   endforeach()
 endif()

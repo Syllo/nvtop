@@ -87,6 +87,15 @@ struct device_window {
   // Generic grid of extra GPU information (clock domains and static specs); each
   // cell holds one "NAME value" field. Unused slots are NULL.
   WINDOW *extra_info[MAX_EXTRA_INFO_ITEMS];
+  // The SR-IOV functions of the device, below the rest of the header: one
+  // cell per function, sriov_cells_per_row per row. In the full mode, each
+  // cell has a utilization and a memory meter, windows within the block.
+  WINDOW *sriov_block;
+  unsigned sriov_cells_per_row, sriov_cell_cols;
+  unsigned sriov_cell_count;
+  struct sriov_cell_meters {
+    WINDOW *gpu, *mem;
+  } *sriov_cell_meters;
   bool enc_was_visible;
   bool dec_was_visible;
   // Kind of memory shown by the memory graph (system RAM fallback or GPU
@@ -186,23 +195,17 @@ struct nvtop_interface {
   WINDOW *shortcut_window;
   unsigned num_plots;
   unsigned extra_info_rows;            // Rows the current layout reserves for the extra GPU info bar
+  // The SR-IOV functions shown in the device headers by the current layout,
+  // the most it could fit up to the chosen option, and the rows they take
+  enum nvtop_sriov_details sriov_details_shown;
+  unsigned sriov_rows;
   unsigned char extra_info_option_sig; // Options the current extra info layout was built for
   bool relayout_pending;               // Lay the windows out again on the next draw (set when setup closes)
   struct plot_window *plots;
   interface_ring_buffer saved_data_ring;
   struct setup_window setup_win;
   bool colors_initialized; // Colors were set up at startup (changing the option needs a restart)
-  // SR-IOV root device number of each device, indexed like
-  // options.gpu_specific_opts (see interface_compute_sriov_roots()).
-  // NULL when there is no SR-IOV VF.
-  int *sriov_root;
-  bool has_monitored_sriov_vf; // At least one monitored device is an SR-IOV VF
 };
-
-// SR-IOV root device number of the device gpu_specific_opts[opts_idx]
-static inline int interface_sriov_root(const struct nvtop_interface *interface, unsigned opts_idx) {
-  return interface->sriov_root ? interface->sriov_root[opts_idx] : SRIOV_ROOT_NONE;
-}
 
 // Whether the graphical meter style can actually be drawn. The meters only use
 // the 8 ANSI colors, so they need the colors set up at startup, at least 8

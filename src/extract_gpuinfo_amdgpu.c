@@ -661,7 +661,7 @@ static unsigned findHwmonTempSensor(nvtop_device *hwmon_device, const char *labe
 }
 
 static FILE *openHwmonTempInput(int hwmonFD, unsigned sensor) {
-  char attribute[16];
+  char attribute[32]; // Room for "temp<UINT_MAX>_input"
   snprintf(attribute, sizeof(attribute), "temp%u_input", sensor);
   int fd = openat(hwmonFD, attribute, O_RDONLY);
   if (fd < 0)
@@ -768,7 +768,8 @@ static const char *amdgpu_architecture_from_gfx_target(unsigned int gfx_target) 
 // Returns NULL if the node is unreadable, the property is absent, or the target is unknown.
 static const char *gpuinfo_amdgpu_kfd_architecture(const char *node_path) {
   char properties_path[PATH_MAX];
-  snprintf(properties_path, sizeof(properties_path), "%s/properties", node_path);
+  if (snprintf(properties_path, sizeof(properties_path), "%s/properties", node_path) >= (int)sizeof(properties_path))
+    return NULL;
 
   FILE *properties = fopen(properties_path, "r");
   if (!properties)
@@ -805,12 +806,13 @@ static bool readUnsignedFromFile(const char *path, unsigned int *value) {
 // convert the KFD value into a percentage.
 static bool gpuinfo_amdgpu_kfd_usage_info(const char *node_path, unsigned int *gpu_id, unsigned int *cu_count) {
   char gpu_id_path[PATH_MAX];
-  snprintf(gpu_id_path, sizeof(gpu_id_path), "%s/gpu_id", node_path);
-  if (!readUnsignedFromFile(gpu_id_path, gpu_id))
+  if (snprintf(gpu_id_path, sizeof(gpu_id_path), "%s/gpu_id", node_path) >= (int)sizeof(gpu_id_path) ||
+      !readUnsignedFromFile(gpu_id_path, gpu_id))
     return false;
 
   char properties_path[PATH_MAX];
-  snprintf(properties_path, sizeof(properties_path), "%s/properties", node_path);
+  if (snprintf(properties_path, sizeof(properties_path), "%s/properties", node_path) >= (int)sizeof(properties_path))
+    return false;
 
   FILE *properties = fopen(properties_path, "r");
   if (!properties)

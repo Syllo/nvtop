@@ -69,7 +69,8 @@ static bool read_sysfs_long(const char *path, long *value) {
 
 static bool find_hwmon_path(const char *pci_path, char *hwmon_path, size_t size) {
   char hwmon_dir[PATH_MAX];
-  snprintf(hwmon_dir, sizeof(hwmon_dir), "%s/hwmon", pci_path);
+  if (snprintf(hwmon_dir, sizeof(hwmon_dir), "%s/hwmon", pci_path) >= (int)sizeof(hwmon_dir))
+    return false;
 
   DIR *dir = opendir(hwmon_dir);
   if (!dir)
@@ -78,9 +79,16 @@ static bool find_hwmon_path(const char *pci_path, char *hwmon_path, size_t size)
   struct dirent *entry;
   while ((entry = readdir(dir)) != NULL) {
     if (strncmp(entry->d_name, "hwmon", 5) == 0 && entry->d_name[5] != '\0') {
-      snprintf(hwmon_path, size, "%s/%s", hwmon_dir, entry->d_name);
+      // A path too long for hwmon_path would point elsewhere
+      size_t dir_length = strlen(hwmon_dir), name_length = strlen(entry->d_name);
+      bool fits = dir_length + 1 + name_length < size;
+      if (fits) {
+        memcpy(hwmon_path, hwmon_dir, dir_length);
+        hwmon_path[dir_length] = '/';
+        memcpy(hwmon_path + dir_length + 1, entry->d_name, name_length + 1);
+      }
       closedir(dir);
-      return true;
+      return fits;
     }
   }
   closedir(dir);

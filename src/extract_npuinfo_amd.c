@@ -117,7 +117,8 @@ static bool read_str(const char *dir, const char *file, char *buf, size_t len) {
 // The accel device belongs to AMD's NPU driver if its driver symlink ends in "amdxdna".
 static bool is_amdxdna(const char *sysfs_dev) {
   char link[PATH_MAX], target[PATH_MAX];
-  snprintf(link, sizeof(link), "%s/driver", sysfs_dev);
+  if (snprintf(link, sizeof(link), "%s/driver", sysfs_dev) >= (int)sizeof(link))
+    return false;
   ssize_t n = readlink(link, target, sizeof(target) - 1);
   if (n <= 0)
     return false;

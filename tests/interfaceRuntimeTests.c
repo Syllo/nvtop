@@ -292,7 +292,7 @@ static bool check_hidden_users_view(struct nvtop_interface *interface, struct li
   draw_gpu_info_ncurses(1, devices, interface);
   WINDOW *window = interface->setup_win.single;
   char line[256] = {0};
-  unsigned row = 6; // Hide users follows the five process toggles.
+  unsigned row = 7; // Hide users follows the six process toggles.
   mvwinnstr(window, row, 0, line, sizeof(line) - 1);
   const char *label = strstr(line, "Hide users: ");
   CHECK(label);
@@ -323,8 +323,8 @@ static bool check_text_editor(void) {
   for (unsigned i = 0; i < 3; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key(KEY_RIGHT, interface);
-  // Hide users follows the five process-list toggle options.
-  for (unsigned i = 0; i < 5; ++i)
+  // Hide users follows the six process-list toggle options.
+  for (unsigned i = 0; i < 6; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key('\n', interface);
   CHECK(interface_is_typing_text(interface));
@@ -760,7 +760,7 @@ static bool check_process_sorting(void) {
   for (unsigned i = 0; i < 3; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key(KEY_RIGHT, interface);
-  for (unsigned i = 0; i < 8; ++i) // Sort by
+  for (unsigned i = 0; i < 9; ++i) // Sort by
     interface_key(KEY_DOWN, interface);
   interface_key(KEY_RIGHT, interface);
   interface_key(KEY_DOWN, interface);
@@ -771,7 +771,7 @@ static bool check_process_sorting(void) {
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
   CHECK(strstr(label, "[2] Device Id"));
   for (unsigned i = 0; i < 3; ++i)
-    interface_key(KEY_DOWN, interface); // GPU memory usage
+    interface_key(KEY_DOWN, interface); // Device memory usage
   interface_key('\n', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
@@ -779,14 +779,14 @@ static bool check_process_sorting(void) {
   interface_key('\n', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
-  CHECK(strstr(label, "[2] GPU memory usage"));
+  CHECK(strstr(label, "[2] Device memory usage"));
 
   // + raises the key under the cursor, - lowers it, and the ends stay put.
   interface_key('+', interface);
   interface_key('+', interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   mvwinnstr(interface->setup_win.split[1], 6, 0, label, sizeof(label) - 1);
-  CHECK(strstr(label, "[1] GPU memory usage"));
+  CHECK(strstr(label, "[1] Device memory usage"));
   mvwinnstr(interface->setup_win.split[1], 3, 0, label, sizeof(label) - 1);
   CHECK(strstr(label, "[2] Device Id"));
   char bar[256] = {0};

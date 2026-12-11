@@ -39,6 +39,8 @@ static nvtop_device pci_device = {0}, card_device = {1}, hwmon_device = {2};
 static struct gpu_info_intel gpu;
 static nvtop_time sample_time;
 static const char *runtime_status, *pm_control, *pm_delay, *meminfo;
+static unsigned long long vram_used = MiB(2048);
+static bool vram_region = true;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
@@ -48,6 +50,26 @@ static char card_syspath[PATH_MAX] = "/nvtop-test-card";
 static struct {
   const char *name, *enabled, *dpms;
 } connectors[] = {{"card1-DP-1", NULL, NULL}, {"card1-HDMI-A-1", NULL, NULL}, {"card10-DP-1", NULL, NULL}};
+
+// SR-IOV sysfs attributes and links of the PCI devices, by path
+static struct {
+  const char *path, *value;
+} sysfs_files[8], sysfs_links[8];
+static unsigned sysfs_file_count, sysfs_link_count;
+
+ssize_t intel_test_readlink(const char *path, char *buf, size_t size) {
+  for (unsigned i = 0; i < sysfs_link_count; i++) {
+    if (strcmp(path, sysfs_links[i].path))
+      continue;
+    size_t len = strlen(sysfs_links[i].value);
+    if (len > size)
+      len = size;
+    memcpy(buf, sysfs_links[i].value, len);
+    return (ssize_t)len;
+  }
+  errno = ENOENT;
+  return -1;
+}
 
 int intel_test_clock_gettime(clockid_t clock_id, struct timespec *out) {
   (void)clock_id;
@@ -70,6 +92,9 @@ FILE *intel_test_fopen(const char *path, const char *mode) {
     ++meminfo_reads;
     value = meminfo;
   }
+  for (unsigned i = 0; i < sysfs_file_count; i++)
+    if (!strcmp(path, sysfs_files[i].path))
+      value = sysfs_files[i].value;
   size_t card_len = strlen(card_syspath);
   if (!strncmp(path, card_syspath, card_len) && path[card_len] == '/') {
     for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++) {
@@ -167,10 +192,10 @@ int intel_test_ioctl(int fd, unsigned long request, ...) {
   }
   struct drm_xe_query_mem_regions *regions = (void *)(uintptr_t)query->data;
   memset(regions, 0, size);
-  regions->num_mem_regions = 2;
+  regions->num_mem_regions = vram_region ? 2 : 1;
   regions->mem_regions[0].mem_class = DRM_XE_MEM_REGION_CLASS_SYSMEM;
   regions->mem_regions[1] =
-      (struct drm_xe_mem_region){.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = MiB(8192), .used = MiB(2048)};
+      (struct drm_xe_mem_region){.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = MiB(8192), .used = vram_used};
   return 0;
 }
 
@@ -194,6 +219,8 @@ static void init_gpu(void) {
   clock_mhz = 900;
   energy_uj = 1000000;
   sensor_reads = ioctl_reads = link_reads = accounting_reads = meminfo_reads = sensor_delay_ms = 0;
+  vram_used = MiB(2048);
+  vram_region = true;
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed, 900);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed_max, 1800);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate, 50);
@@ -743,6 +770,253 @@ static bool energy_long_pause(void) {
   return true;
 }
 
+// ---- SR-IOV ------------------------------------------------------------------
+
+static void sriov_sysfs(void) {
+  sysfs_file_count = sysfs_link_count = 0;
+#define FILE_(p, v)                                                                                                    \
+  sysfs_files[sysfs_file_count++] = (typeof(sysfs_files[0])) { "/sys/bus/pci/devices/" p, v }
+#define LINK_(p, v)                                                                                                    \
+  sysfs_links[sysfs_link_count++] = (typeof(sysfs_links[0])) { "/sys/bus/pci/devices/" p, v }
+  FILE_("0000:03:00.0/sriov_totalvfs", "4\n");
+  FILE_("0000:03:00.0/sriov_numvfs", "2\n");
+  FILE_("0000:03:00.0/sriov_admin/vf2/profile/vram_quota", "2147483648\n");
+  LINK_("0000:03:00.0/virtfn0", "../0000:03:00.1");
+  LINK_("0000:03:00.0/virtfn1", "../0000:03:00.2");
+  LINK_("0000:03:00.1/physfn", "../0000:03:00.0");
+  LINK_("0000:03:00.2/physfn", "../0000:03:00.0");
+  LINK_("0000:03:00.1/driver", "../../../../bus/pci/drivers/xe");
+  LINK_("0000:03:00.2/driver", "../../../../bus/pci/drivers/vfio-pci");
+#undef FILE_
+#undef LINK_
+}
+
+// A PF, the VF xe drives on the host and a regular GPU, as discovered
+static void sriov_devices(struct list_head *devices, unsigned *count) {
+  sriov_sysfs();
+  intel_gpu_count = 3;
+  gpu_infos = calloc(intel_gpu_count, sizeof(*gpu_infos));
+  const char *pdevs[] = {"0000:01:00.0", "0000:03:00.0", "0000:03:00.1"};
+  INIT_LIST_HEAD(devices);
+  for (unsigned i = 0; i < intel_gpu_count; i++) {
+    struct gpu_info_intel *dev = &gpu_infos[i];
+    dev->base.vendor = &gpu_vendor_intel;
+    dev->driver = DRIVER_XE;
+    snprintf(dev->base.pdev, sizeof(dev->base.pdev), "%s", pdevs[i]);
+    gpuinfo_intel_xe_detect_sriov(dev);
+    list_add_tail(&dev->base.list, devices);
+  }
+  *count = intel_gpu_count;
+  link_sriov_vfs(count);
+}
+
+static void free_sriov_devices(void) {
+  for (unsigned i = 0; i < intel_gpu_count; i++) {
+    gpuinfo_intel_xe_close_fn_pmu(&gpu_infos[i]);
+    gpuinfo_intel_xe_free_sriov(&gpu_infos[i]);
+    free(gpu_infos[i].base.processes);
+    free(gpu_infos[i].retained_processes);
+    clear_process_cache(&gpu_infos[i].last_update_process_cache);
+    clear_process_cache(&gpu_infos[i].current_update_process_cache);
+  }
+  free(gpu_infos);
+  gpu_infos = NULL;
+  intel_gpu_count = 0;
+  sysfs_file_count = sysfs_link_count = 0;
+}
+
+// The PF lists its functions; the VF xe drives on the host leaves the device list
+static bool sriov_discovery(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *regular = &gpu_infos[0], *pf = &gpu_infos[1], *vf = &gpu_infos[2];
+  CHECK(count == 2);
+  CHECK(devices.next == &regular->base.list && regular->base.list.next == &pf->base.list &&
+        pf->base.list.next == &devices);
+  CHECK(regular->base.sriov_function_count == 0 && !regular->sriov_capable);
+  CHECK(pf->sriov_capable && pf->sriov_numvfs == 2 && pf->base.sriov_function_count == 3);
+  CHECK(!strcmp(pf->base.sriov_functions[0].pdev, "0000:03:00.0"));
+  CHECK(!strcmp(pf->base.sriov_functions[1].pdev, "0000:03:00.1"));
+  CHECK(!strcmp(pf->base.sriov_functions[2].pdev, "0000:03:00.2"));
+  CHECK(pf->sriov_host_vfs[0] == vf && pf->sriov_host_vfs[1] == NULL);
+  CHECK(vf->sriov_pf == pf && vf->sriov_vf_index == 1 && !strcmp(vf->sriov_pf_pdev, "0000:03:00.0"));
+  CHECK(vf->base.sriov_function_count == 0);
+  free_sriov_devices();
+  return true;
+}
+
+// The driver of each VF, and the memory of the one xe drives on the host
+static bool sriov_vf_memory(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *pf = &gpu_infos[1], *vf = &gpu_infos[2];
+  vf->card_fd = 17;
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  const struct gpu_sriov_function *functions = pf->base.sriov_functions;
+  CHECK(!strcmp(functions[1].driver, "xe") && !strcmp(functions[2].driver, "vfio-pci"));
+  CHECK(functions[1].memory_valid && functions[1].total_memory == MiB(8192) && functions[1].used_memory == MiB(2048));
+  // The VF passed to a VM only has the size of its quota
+  CHECK(!functions[2].memory_valid && functions[2].total_memory_valid && functions[2].total_memory == MiB(2048));
+  // No PMU: the load of the functions stays unknown
+  CHECK(pf->xe_fn_pmu.state == XE_FN_PMU_UNAVAILABLE);
+  for (unsigned fn = 0; fn < 3; fn++)
+    CHECK(!functions[fn].gpu_util_valid && !functions[fn].decoder_valid);
+  // A host VF that reports no VRAM region gets its size from its quota
+  vram_region = false;
+  sysfs_files[sysfs_file_count++] =
+      (typeof(sysfs_files[0])){"/sys/bus/pci/devices/0000:03:00.0/sriov_admin/vf1/profile/vram_quota", "4294967296\n"};
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  CHECK(!functions[1].memory_valid && functions[1].total_memory_valid && functions[1].total_memory == MiB(4096));
+  vram_region = true;
+  // A VF that left xe is no longer queried
+  sysfs_links[4].value = "../../../../bus/pci/drivers/vfio-pci";
+  ioctl_reads = 0;
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  CHECK(!functions[1].memory_valid && ioctl_reads == 0 && !strcmp(functions[1].driver, "vfio-pci"));
+  free_sriov_devices();
+  return true;
+}
+
+// A VF that reports its capacity but not its usage, like a kernel that needs
+// CAP_PERFMON for it, gets the usage from its processes
+static bool sriov_vf_memory_from_processes(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *pf = &gpu_infos[1], *vf = &gpu_infos[2];
+  vf->card_fd = 17;
+  vram_used = 0;
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  struct gpu_sriov_function *functions = pf->base.sriov_functions;
+  CHECK(functions[1].total_memory_valid && functions[1].total_memory == MiB(8192) && !functions[1].memory_valid);
+  CHECK(functions[2].total_memory_valid);
+  struct gpu_process processes[2] = {{.pid = 10}, {.pid = 20, .sriov_function = 1}};
+  SET_GPUINFO_PROCESS(&processes[0], gpu_memory_usage, MiB(512));
+  SET_GPUINFO_PROCESS(&processes[1], gpu_memory_usage, MiB(1024));
+  struct gpu_process *own_processes = pf->base.processes;
+  pf->base.processes = processes;
+  pf->base.processes_count = 2;
+  gpuinfo_fix_dynamic_info_from_process_info(&devices);
+  CHECK(functions[1].memory_valid && functions[1].used_memory == MiB(1024));
+  // No process shows what VF2 uses of its quota
+  CHECK(!functions[2].memory_valid);
+  pf->base.processes = own_processes;
+  pf->base.processes_count = 0;
+  free_sriov_devices();
+  return true;
+}
+
+static FILE *pmu_counters[2][3];
+
+static void set_counter(unsigned engine, unsigned fn, uint64_t value) {
+  FILE *file = pmu_counters[engine][fn];
+  rewind(file);
+  fwrite(&value, sizeof(value), 1, file);
+  fflush(file);
+  lseek(fileno(file), 0, SEEK_SET);
+}
+
+// The load of each function and of the whole GPU, from the per-function counters
+static bool sriov_function_load(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *pf = &gpu_infos[1];
+  // A render and a video decode engine, counting at 1 kHz, for the 3 functions
+  pf->xe_fn_pmu.state = XE_FN_PMU_READY;
+  pf->xe_fn_pmu.num_functions = 3;
+  pf->xe_fn_pmu.num_engines = 2;
+  pf->xe_fn_pmu.class_capacity[DRM_XE_ENGINE_CLASS_RENDER] = 1;
+  pf->xe_fn_pmu.class_capacity[DRM_XE_ENGINE_CLASS_VIDEO_DECODE] = 1;
+  pf->xe_fn_pmu.class_complete = calloc(3, sizeof(*pf->xe_fn_pmu.class_complete));
+  const unsigned classes[2] = {DRM_XE_ENGINE_CLASS_RENDER, DRM_XE_ENGINE_CLASS_VIDEO_DECODE};
+  for (unsigned e = 0; e < 2; e++) {
+    pf->xe_fn_pmu.engine[e].engine_class = classes[e];
+    pf->xe_fn_pmu.engine[e].ref_clock = 1000;
+    pf->xe_fn_pmu.engine[e].fd = malloc(3 * sizeof(int));
+    pf->xe_fn_pmu.engine[e].prev_active = calloc(3, sizeof(uint64_t));
+    for (unsigned fn = 0; fn < 3; fn++) {
+      // The video counter of VF2 did not open
+      if (e == 1 && fn == 2) {
+        pf->xe_fn_pmu.engine[e].fd[fn] = -1;
+        continue;
+      }
+      pmu_counters[e][fn] = tmpfile();
+      CHECK(pmu_counters[e][fn]);
+      pf->xe_fn_pmu.engine[e].fd[fn] = dup(fileno(pmu_counters[e][fn]));
+      pf->xe_fn_pmu.class_complete[fn][classes[e]]++;
+      set_counter(e, fn, 1000);
+    }
+  }
+  sample_time = (nvtop_time){100, 0};
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  CHECK(pf->xe_fn_pmu.have_prev && !GPUINFO_DYNAMIC_FIELD_VALID(&pf->base.dynamic_info, gpu_util_rate));
+  // One second later: the PF 10% busy on render, VF1 30% on render and 40% on video
+  sample_time.tv_sec++;
+  set_counter(0, 0, 1100);
+  set_counter(0, 1, 1300);
+  set_counter(0, 2, 1000);
+  set_counter(1, 0, 1000);
+  set_counter(1, 1, 1400);
+  for (unsigned e = 0; e < 2; e++)
+    for (unsigned fn = 0; fn < 3; fn++)
+      if (pf->xe_fn_pmu.engine[e].fd[fn] >= 0)
+        lseek(pf->xe_fn_pmu.engine[e].fd[fn], 0, SEEK_SET);
+  gpuinfo_intel_xe_refresh_sriov(pf);
+  const struct gpuinfo_dynamic_info *info = &pf->base.dynamic_info;
+  const struct gpu_sriov_function *functions = pf->base.sriov_functions;
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, gpu_util_rate) && info->gpu_util_rate == 40);
+  CHECK(pf->base.gpu_util_rate_measured);
+  // A video counter is missing: neither the device nor VF2 report the video load
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, decoder_rate));
+  CHECK(functions[0].gpu_util_valid && functions[0].gpu_util_rate == 10);
+  CHECK(functions[1].gpu_util_valid && functions[1].gpu_util_rate == 30);
+  CHECK(functions[2].gpu_util_valid && functions[2].gpu_util_rate == 0);
+  CHECK(functions[0].decoder_valid && functions[0].decoder_rate == 0);
+  CHECK(functions[1].decoder_valid && functions[1].decoder_rate == 40 && functions[1].encoder_rate == 40);
+  CHECK(!functions[2].decoder_valid);
+  free_sriov_devices();
+  for (unsigned e = 0; e < 2; e++)
+    for (unsigned fn = 0; fn < 3; fn++)
+      if (pmu_counters[e][fn])
+        fclose(pmu_counters[e][fn]);
+  memset(pmu_counters, 0, sizeof(pmu_counters));
+  return true;
+}
+
+// The processes of the VF xe drives on the host are listed with the PF's
+static bool sriov_vf_processes(void) {
+  struct list_head devices;
+  unsigned count;
+  sriov_devices(&devices, &count);
+  struct gpu_info_intel *pf = &gpu_infos[1], *vf = &gpu_infos[2];
+  struct gpu_info *devs[2] = {&pf->base, &vf->base};
+  pid_t pids[2] = {10, 20};
+  for (unsigned i = 0; i < 2; i++) {
+    devs[i]->processes = calloc(1, sizeof(*devs[i]->processes));
+    devs[i]->processes_array_size = 1;
+    devs[i]->processes_count = 1;
+    devs[i]->processes[0].pid = pids[i];
+    devs[i]->processes_query_succeeded = true;
+  }
+  sample_time = (nvtop_time){100, 0};
+  gpuinfo_intel_get_running_processes(&pf->base);
+  CHECK(pf->base.processes_count == 2 && pf->base.processes_query_succeeded);
+  CHECK(pf->base.processes[0].pid == 10 && pf->base.processes[0].sriov_function == 0);
+  CHECK(pf->base.processes[1].pid == 20 && pf->base.processes[1].sriov_function == 1);
+  CHECK(vf->base.processes_count == 0);
+  // A failed scan of the VF fails the list of the PF
+  pf->base.processes_count = 0;
+  vf->base.processes_count = 1;
+  vf->base.processes_query_succeeded = false;
+  gpuinfo_intel_get_running_processes(&pf->base);
+  CHECK(pf->base.processes_count == 1 && !pf->base.processes_query_succeeded);
+  free_sriov_devices();
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -761,7 +1035,12 @@ int main(int argc, char **argv) {
                {"busy_clients", busy_clients},
                {"grace_process_values", grace_process_values},
                {"energy_long_pause", energy_long_pause},
-               {"display_active", display_active}};
+               {"display_active", display_active},
+               {"sriov_discovery", sriov_discovery},
+               {"sriov_vf_memory", sriov_vf_memory},
+               {"sriov_vf_memory_from_processes", sriov_vf_memory_from_processes},
+               {"sriov_function_load", sriov_function_load},
+               {"sriov_vf_processes", sriov_vf_processes}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)

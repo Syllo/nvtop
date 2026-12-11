@@ -326,11 +326,24 @@ With `xe`, discrete Arc A and B series GPUs show their memory temperature since
 Linux 6.15. On Arc B series, since Linux 7.0, the GPU and memory temperatures
 turn yellow and red as they near their limits.
 
-With `xe`, SR-IOV physical and virtual functions are listed as separate devices.
-Their utilization requires `CAP_PERFMON` and a recent kernel. Configure virtual
-functions before starting NVTOP; changing their number while monitoring causes
-NVTOP to exit. Monitoring keeps these devices from entering their deepest idle
-power state; deselect them in setup to allow that state.
+With `xe`, the SR-IOV virtual functions of a GPU are shown under its physical
+function, including those passed to a virtual machine. The device header shows
+the utilization and memory of each function, with bars, compactly or not at all
+(F2, Devices); a smaller terminal shows less. The process list becomes a tree:
+each device has a row with its own values and its processes below it, followed
+by a row for each virtual function with its processes below it. The other GPUs
+take the same tree. **Process tree** in F2 → Processes is **Auto** by default,
+the tree only with virtual functions; **Always** shows it without them too. The
+utilization of the virtual functions requires `CAP_PERFMON` and Linux 6.16 or
+newer. Their memory use and processes are only shown for virtual functions that
+the `xe` driver runs on the host. Configure virtual functions and bind their
+drivers before starting NVTOP: a virtual
+function bound to `xe` later shows its new driver, but its memory and processes
+only after a restart, and changing the number of virtual functions while
+monitoring causes NVTOP to exit. When their utilization is measured, monitoring
+a GPU with virtual functions keeps its engines out of their idle power state
+(RC6); deselect it in setup to allow that state. The `xe` driver itself keeps
+such a GPU out of runtime suspend while virtual functions are enabled.
 
 ### Intel NPU
 
@@ -706,6 +719,8 @@ Match the settings to the NVTOP layout you want to report:
 | `--metrics N` | Number of metrics plotted per GPU, from 0 (no plot) to 4 (default: 2) |
 | `--metrics 1,2,3,4` | Separate metric counts for GPUs 0, 1, 2 and 3; the list repeats if there are more GPUs |
 | `--extra-rows N` | Extra rows below each standard three-row header, from 0 to 3 (default: 0) |
+| `--sriov-vfs N` | Make GPU 0 an SR-IOV physical function with N virtual functions, from 0 to 63 (default: 0) |
+| `--sriov-vfs 4,0,8` | Separate virtual function counts for GPUs 0, 1 and 2; the GPUs after the list have none |
 | `--legacy-layout` | Start with all headers above all plots |
 | `--no-headers` | Hide the device headers |
 | `-p`, `--no-plot` | Hide all plots while preserving the selected metrics |

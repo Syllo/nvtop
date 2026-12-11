@@ -145,6 +145,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
+  options->process_tree = nvtop_process_tree_auto;
   options->plot_legend_values = false;
   options->gpu_plot_color_idx[0] = 1;  // Cyan
   options->gpu_plot_color_idx[1] = 3;  // Yellow
@@ -153,6 +154,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->plot_style = nvtop_plot_style_braille;
   options->meter_style = nvtop_meter_style_graphical;
   options->meter_effective_load = true;
+  options->sriov_details = nvtop_sriov_details_full;
   options->meter_levels = (struct nvtop_meter_levels){.yellow = true, .red = true, .yellow_from = 75, .red_from = 90};
   if (config_location) {
     options->config_file_location = malloc(strlen(config_location) + 1);
@@ -326,6 +328,8 @@ static const char header_value_meter_yellow[] = "MeterYellow";
 static const char header_value_meter_yellow_from[] = "MeterYellowFrom";
 static const char header_value_meter_red[] = "MeterRed";
 static const char header_value_meter_red_from[] = "MeterRedFrom";
+static const char header_value_sriov_details[] = "SriovDetails";
+static const char *header_sriov_details_names[nvtop_sriov_details_count] = {"full", "compact", "off"};
 
 static const char chart_section[] = "ChartOption";
 static const char chart_value_reverse[] = "ReverseChart";
@@ -343,6 +347,8 @@ static const char process_list_section[] = "ProcessListOption";
 static const char process_hide_nvtop_process_list[] = "HideNvtopProcessList";
 static const char process_hide_nvtop_process[] = "HideNvtopProcess";
 static const char process_value_dynamic_memory_units[] = "DynamicMemoryUnits";
+static const char process_tree[] = "ProcessTree";
+static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
 static const char process_show_graphical[] = "ShowGraphicalProcesses";
 static const char process_show_compute[] = "ShowComputeProcesses";
 static const char process_filter_user[] = "FilterUser";
@@ -458,6 +464,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     if (strcmp(name, header_value_meter_effective_load) == 0) {
       parse_boolean_value(value, &ini_data->options->meter_effective_load);
     }
+    if (strcmp(name, header_value_sriov_details) == 0) {
+      for (unsigned i = 0; i < nvtop_sriov_details_count; ++i) {
+        if (strcmp(value, header_sriov_details_names[i]) == 0)
+          ini_data->options->sriov_details = (enum nvtop_sriov_details)i;
+      }
+    }
     if (strcmp(name, header_value_meter_yellow) == 0 || strcmp(name, header_value_meter_red) == 0) {
       bool *enabled = strcmp(name, header_value_meter_yellow) == 0 ? &ini_data->options->meter_levels.yellow
                                                                    : &ini_data->options->meter_levels.red;
@@ -504,6 +516,12 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, process_value_dynamic_memory_units) == 0) {
       parse_boolean_value(value, &ini_data->options->dynamic_memory_units);
+    }
+    if (strcmp(name, process_tree) == 0) {
+      for (unsigned i = 0; i < nvtop_process_tree_count; ++i) {
+        if (strcmp(value, process_tree_names[i]) == 0)
+          ini_data->options->process_tree = (enum nvtop_process_tree)i;
+      }
     }
     if (strcmp(name, process_show_graphical) == 0) {
       if (strcmp(value, "true") == 0) {
@@ -583,61 +601,6 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
   }
   return 1;
-}
-
-static int compare_pdev(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-bool interface_compute_sriov_roots(unsigned num_devices, unsigned num_monitored,
-                                   const nvtop_interface_gpu_opts *gpu_opts, int *roots) {
-  bool has_monitored_vf = false;
-  const char **missing_pf = malloc(num_devices * sizeof(*missing_pf));
-  if (num_devices && !missing_pf) {
-    perror("Cannot allocate memory: ");
-    exit(EXIT_FAILURE);
-  }
-
-  // A VF points to its PF when that PF is monitored; collect the PFs that are not
-  unsigned num_missing = 0;
-  for (unsigned i = 0; i < num_devices; ++i) {
-    const struct gpu_info *gpu = gpu_opts[i].linkedGpu;
-    roots[i] = i < num_monitored && !gpu->sriov_vf ? (int)i : SRIOV_ROOT_NONE;
-    if (!gpu->sriov_vf)
-      continue;
-    has_monitored_vf = has_monitored_vf || i < num_monitored;
-    for (unsigned pf = 0; pf < num_monitored; ++pf) {
-      if (!strcmp(gpu_opts[pf].linkedGpu->pdev, gpu->sriov_pf_pdev)) {
-        roots[i] = (int)pf;
-        break;
-      }
-    }
-    if (roots[i] == SRIOV_ROOT_NONE)
-      missing_pf[num_missing++] = gpu->sriov_pf_pdev;
-  }
-
-  // Number the missing PFs -1, -2, ... in PCI address order
-  if (num_missing)
-    qsort(missing_pf, num_missing, sizeof(*missing_pf), compare_pdev);
-  unsigned num_unique = 0;
-  for (unsigned i = 0; i < num_missing; ++i)
-    if (!num_unique || strcmp(missing_pf[num_unique - 1], missing_pf[i]))
-      missing_pf[num_unique++] = missing_pf[i];
-  for (unsigned i = 0; i < num_devices; ++i) {
-    if (roots[i] != SRIOV_ROOT_NONE)
-      continue;
-    // An unmonitored VF uses the number of its PF; an unmonitored PF is found by its own address
-    const struct gpu_info *gpu = gpu_opts[i].linkedGpu;
-    const char *pf_pdev = gpu->sriov_vf ? gpu->sriov_pf_pdev : gpu->pdev;
-    for (unsigned k = 0; k < num_unique; ++k) {
-      if (!strcmp(missing_pf[k], pf_pdev)) {
-        roots[i] = -(int)k - 1;
-        break;
-      }
-    }
-  }
-  free(missing_pf);
-  return has_monitored_vf;
 }
 
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options) {
@@ -723,6 +686,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %u\n", header_value_meter_yellow_from, options->meter_levels.yellow_from);
   fprintf(config_file, "%s = %s\n", header_value_meter_red, boolean_string(options->meter_levels.red));
   fprintf(config_file, "%s = %u\n", header_value_meter_red_from, options->meter_levels.red_from);
+  fprintf(config_file, "%s = %s\n", header_value_sriov_details, header_sriov_details_names[options->sriov_details]);
 
   // Chart Options
   fprintf(config_file, "\n[%s]\n", chart_section);
@@ -738,6 +702,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process_list, boolean_string(options->hide_processes_list));
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
+  fprintf(config_file, "%s = %s\n", process_tree, process_tree_names[options->process_tree]);
   // Save the configured filters, not those the command line set for this run.
   fprintf(config_file, "%s = %s\n", process_show_graphical,
           boolean_string(options->saved_process_filters.show_graphical_processes));

@@ -38,6 +38,24 @@ typedef struct {
   struct gpu_info *linkedGpu; // The gpu to which this option apply
 } nvtop_interface_gpu_opts;
 
+// When the process list is a tree, each device with a row of its own and its
+// processes below it
+enum nvtop_process_tree {
+  nvtop_process_tree_auto = 0, // Only when a monitored device has SR-IOV virtual functions
+  nvtop_process_tree_always,   // Also without virtual functions, in the same display
+  nvtop_process_tree_count,
+};
+
+// How much of its SR-IOV virtual functions a device header shows, from the
+// most to the least. The interface falls back to less when the terminal is too
+// small for the chosen one.
+enum nvtop_sriov_details {
+  nvtop_sriov_details_full = 0, // A cell with utilization and memory bars per function
+  nvtop_sriov_details_compact,  // A short cell with the utilization and memory values per function
+  nvtop_sriov_details_off,      // Only the header of the physical function
+  nvtop_sriov_details_count,
+};
+
 typedef struct nvtop_interface_option_struct {
   bool
       plot_left_to_right; // true to reverse the plot refresh direction defines inactivity (0 use rate) before hiding it
@@ -77,11 +95,13 @@ typedef struct nvtop_interface_option_struct {
   bool plot_legend_values;                          // Append the latest value to each plot legend
   bool hide_processes_list;                         // Hide processes list
   bool dynamic_memory_units;                        // Scale process memory units automatically
+  enum nvtop_process_tree process_tree;             // When the process list is a tree
   unsigned char gpu_plot_color_idx[MAX_LINES_PER_PLOT]; // index into plot_color_names[] per plot slot
   enum nvtop_plot_style plot_style;                     // How the graph lines are rendered
   enum nvtop_meter_style meter_style;                   // How the utilization meters are rendered
   struct nvtop_meter_levels meter_levels;               // Where the graphical meters turn yellow, then red
   bool meter_effective_load;                            // Overlay the effective load on the utilization meter
+  enum nvtop_sriov_details sriov_details;               // SR-IOV virtual functions in the device headers
 } nvtop_interface_option;
 
 inline bool plot_isset_draw_info(enum plot_information check_info, plot_info_to_draw to_draw) {
@@ -123,22 +143,6 @@ void alloc_interface_options_internals(char *config_file_location, unsigned num_
 
 unsigned interface_check_and_fix_monitored_gpus(unsigned num_devices, struct list_head *monitoredGpus,
                                                 struct list_head *nonMonitoredGpus, nvtop_interface_option *options);
-
-// Marks a device that has no SR-IOV root number
-#define SRIOV_ROOT_NONE INT_MIN
-
-// Computes the SR-IOV root device number of every device of gpu_opts (all
-// num_devices of them, the first num_monitored being the monitored devices in
-// device number order) into roots, indexed like gpu_opts:
-//  - a monitored device that is no VF is its own root (its device number);
-//  - a VF has the device number of its PF if that PF is monitored;
-//  - a PF that is not monitored, and that a VF in the device list points to,
-//    gets a negative number, -1, -2, ... in PCI address order, as do its VFs,
-//    so it can still be told apart in the interface;
-//  - other unmonitored devices get SRIOV_ROOT_NONE.
-// Returns true if a monitored device is a VF.
-bool interface_compute_sriov_roots(unsigned num_devices, unsigned num_monitored,
-                                   const nvtop_interface_gpu_opts *gpu_opts, int *roots);
 
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
 
