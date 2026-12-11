@@ -336,3 +336,41 @@ include(${PROJECT_SOURCE_DIR}/cmake/optimization_flags.cmake)
 
 add_compiler_option_to_target_type(nvtop Debug PRIVATE ${ADDITIONAL_DEBUG_COMPILE_OPTIONS})
 add_linker_option_to_all_but_target_type(nvtop dummy PRIVATE ${ADDITIONAL_RELEASE_LINK_OPTIONS})
+
+# nvtop-aggregate merges the snapshots of several sources for nvtop --replay.
+# It reuses the reader and the writer of the snapshots, without ncurses or the
+# GPU backends.
+set(NVTOP_AGGREGATOR_BUILT OFF PARENT_SCOPE)
+if(NVTOP_BUILD_AGGREGATOR AND UNIX)
+  find_package(Threads)
+  if(Threads_FOUND AND "cxx_std_17" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    set(nvtop_aggregator_core_sources
+      aggregator_core.c
+      ${nvtop_snapshot_reader_sources}
+      snapshot_writer.c
+      process_filter.c
+      nvlink_nvidia_disabled.c)
+    list(TRANSFORM nvtop_aggregator_core_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    set(nvtop_aggregator_core_sources ${nvtop_aggregator_core_sources} PARENT_SCOPE)
+    add_executable(nvtop-aggregate nvtop_aggregate.cpp aggregator_source.cpp ${nvtop_aggregator_core_sources})
+    target_include_directories(nvtop-aggregate PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    target_compile_definitions(nvtop-aggregate PRIVATE _GNU_SOURCE)
+    if(HAS_REALLOCARRAY)
+      target_compile_definitions(nvtop-aggregate PRIVATE HAS_REALLOCARRAY)
+    endif()
+    set_property(TARGET nvtop-aggregate PROPERTY C_STANDARD 11)
+    target_compile_features(nvtop-aggregate PRIVATE cxx_std_17)
+    target_link_libraries(nvtop-aggregate PRIVATE Threads::Threads m)
+    add_sanitizers(nvtop-aggregate)
+    foreach(option ${ADDITIONAL_DEBUG_COMPILE_OPTIONS})
+      target_compile_options(nvtop-aggregate PRIVATE $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C>>:${option}>)
+    endforeach()
+    target_compile_options(nvtop-aggregate PRIVATE
+      $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CXX>>:-Wall -Wextra -Wshadow -Wformat-security>)
+    install(TARGETS nvtop-aggregate RUNTIME DESTINATION bin)
+    set(NVTOP_AGGREGATOR_BUILT ON PARENT_SCOPE)
+    message(STATUS "Building nvtop-aggregate")
+  else()
+    message(STATUS "Not building nvtop-aggregate: it needs C++17 and threads")
+  endif()
+endif()

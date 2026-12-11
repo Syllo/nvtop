@@ -8,6 +8,7 @@ project(nvtop VERSION 3.4.0
   LANGUAGES C CXX)
 
 option(NVTOP_BUILD_LAYOUT_PREVIEW "Build the interactive layout preview with simulated GPUs" OFF)
+option(NVTOP_BUILD_AGGREGATOR "Build nvtop-aggregate when the C++ compiler has C++17 and threads are available" ON)
 
 set(default_build_type "Release")
 # Default build type
