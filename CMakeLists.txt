@@ -247,6 +247,17 @@ install(FILES
   DESTINATION share/man/man1/
   PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
   RENAME nvtop.1)
+if(NVTOP_AGGREGATOR_BUILT)
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/manpage/nvtop-aggregate.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/manpage/nvtop-aggregate"
+    IMMEDIATE @ONLY)
+  install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/manpage/nvtop-aggregate"
+    DESTINATION share/man/man1/
+    PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    RENAME nvtop-aggregate.1)
+endif()
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/desktop/nvtop.svg"
   DESTINATION share/icons/hicolor/scalable/apps

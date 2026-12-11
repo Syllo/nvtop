@@ -259,6 +259,21 @@ Run `ssh` with `-n`, or it reads the keys meant for nvtop. `-l` writes every
 `-d` to replay a recording at its pace. The processes of a replay belong to the
 other machine and cannot be killed.
 
+`nvtop-aggregate` merges the snapshots of several machines, so that one nvtop
+shows all their devices, each named after its machine (`GPU @host`):
+
+```bash
+nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+```
+
+Each source is a command, started again when it exits, or `@path` for a file or
+a named pipe: `nvtop-aggregate @a.json @b.json | nvtop -R -` shows two
+recordings together, and redirecting the output instead of piping it records
+the merged stream. A machine that stops answering keeps its devices, without
+readings, and the others keep updating. Use `--log`: messages written to the
+terminal would draw over nvtop. The commands cannot ask for a password, so use
+SSH keys. See `man nvtop-aggregate` for the options.
+
 ### Reading the Display
 
 Devices without memory of their own (integrated GPUs and NPUs, and

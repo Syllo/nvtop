@@ -1,0 +1,71 @@
+.\" Manpage for nvtop-aggregate
+.\" Contact maxime.schmitt91@gmail.com
+
+.TH nvtop-aggregate 1 "@TODAY_MANPAGE@" "Version @nvtop_VERSION_MAJOR@.@nvtop_VERSION_MINOR@.@nvtop_VERSION_PATCH@" "nvtop-aggregate command"
+
+.SH NAME
+nvtop-aggregate \- merge the GPU stats of several machines for nvtop
+
+.SH SYNOPSIS
+.B nvtop-aggregate
+\fR[\fB\-hv\fR]
+\fR[\fB\-d\fR \fIdelay\fR]
+\fR[\fB\-t\fR \fIseconds\fR]
+\fR[\fB\-\-retry\-for\fR \fIseconds\fR]
+\fR[\fB\-\-max\-failures\fR \fIn\fR]
+\fR[\fB\-\-log\fR \fIfile\fR]
+\fIsource\fR...
+
+.SH DESCRIPTION
+nvtop-aggregate reads the snapshots written by \fBnvtop \-s\fR or \fBnvtop \-l\fR from several sources and writes them as one stream, for \fBnvtop \-\-replay\fR to show all their devices together.
+
+A \fIsource\fR is a command, run with \fBsh \-c\fR, such as \fB'ssh host nvtop \-l'\fR, or \fB@\fR\fIpath\fR for a file or a named pipe holding snapshots. A command reads /dev/null rather than the terminal, and is started again when it exits.
+
+The devices are named after the machine of their source: \fIname\fR \fB@\fR\fIhost\fR, the host shortened to 24 characters, or \fB@aggregator\fR \fIN\fR for a source that does not say. Sources of the same host are told apart by their place on the command line, as \fB@\fR\fIhost\fR\fB#\fR\fIN\fR. The first snapshot waits for all sources, up to the timeout, so that the names are chosen together; a source that comes later never renames a device already shown.
+
+A source that went silent for the timeout, or ended, keeps its devices, shown without readings. A slow or silent source never holds up the others.
+
+nvtop-aggregate exits once all its sources ended, or when nvtop exits, stopping the commands it started. It refuses to run setuid or setgid: it runs the commands it is given, as the user who runs it. Do not build these commands from text you do not trust.
+
+.SH COMMAND\-LINE OPTIONS
+.TP
+.BR \-d ", " \-\-delay =\fIdelay\fR
+Write the merged snapshot at most every \fIdelay\fR tenths of a second, when a source updates. Default: 10.
+.TP
+.BR \-t ", " \-\-timeout =\fIseconds\fR
+Show the devices of a source without readings once it sent no valid snapshot for \fIseconds\fR. Default: 5.
+.TP
+.BR \-\-retry\-for =\fIseconds\fR
+Start a command that exits again, after 1 second, then twice as long each time up to 30 seconds, until it went \fIseconds\fR without a valid snapshot. 0 retries forever. Default: 300.
+.TP
+.BR \-\-max\-failures =\fIn\fR
+Stop reading a source after it sends \fIn\fR invalid snapshots in a row: not JSON, not an nvtop snapshot, or too large. Its command is stopped if it still runs. A source sending a snapshot format version this nvtop-aggregate does not read is stopped right away. A source that is slow or silent is never stopped for it. Default: 5.
+.TP
+.BR \-\-log =\fIfile\fR
+Write the messages of nvtop-aggregate and of the commands to \fIfile\fR rather than to stderr, where nvtop would draw over them.
+.TP
+.BR \-h ", " \-\-help
+Print the help and exit.
+.TP
+.BR \-v ", " \-\-version
+Print the version and exit.
+
+.SH EXAMPLES
+.TP
+Watch the devices of two machines:
+.B nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+.TP
+Show recordings of two machines together:
+.B nvtop-aggregate --log aggregate.log @a.json @b.json | nvtop -R -
+.TP
+Record the merged stream, to replay it later with nvtop -R merged.json:
+.B nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' > merged.json
+
+.SH NOTES
+The commands cannot ask for a password: use SSH keys or an SSH agent.
+
+.SH SEE ALSO
+.BR nvtop (1)
+
+.SH AUTHOR
+Written by Maxime Schmitt.
