@@ -174,18 +174,45 @@ static bool read_number(const cJSON *object, const char *key, unsigned *value) {
 
 static bool read_bool(const cJSON *object, const char *key) { return cJSON_IsTrue(member(object, key)); }
 
+/*
+ * The strings of a snapshot end up on the terminal, and a snapshot can come
+ * from another machine. JSON escapes let a string carry any control
+ * character: ncurses shows most of them as ^X, but carries out a newline, a
+ * tab or a backspace, and some terminals take the C1 controls (U+0080 to
+ * U+009F) as the start of an escape sequence. Each of them becomes a '?'.
+ */
+static void replace_control_characters(char *string) {
+  char *write = string;
+  for (const unsigned char *read = (const unsigned char *)string; *read;) {
+    if (*read < 0x20 || *read == 0x7f) {
+      *write++ = '?';
+      read++;
+    } else if (read[0] == 0xc2 && read[1] >= 0x80 && read[1] <= 0x9f) {
+      *write++ = '?';
+      read += 2;
+    } else {
+      *write++ = (char)*read++;
+    }
+  }
+  *write = '\0';
+}
+
 // Copies a string value, truncated to the destination
 static bool read_string(const cJSON *object, const char *key, char *destination, size_t size) {
   const cJSON *item = member(object, key);
   if (!cJSON_IsString(item))
     return false;
   snprintf(destination, size, "%s", item->valuestring);
+  replace_control_characters(destination);
   return true;
 }
 
 static char *read_string_copy(const cJSON *object, const char *key) {
   const cJSON *item = member(object, key);
-  return cJSON_IsString(item) ? strdup(item->valuestring) : NULL;
+  char *copy = cJSON_IsString(item) ? strdup(item->valuestring) : NULL;
+  if (copy)
+    replace_control_characters(copy);
+  return copy;
 }
 
 // Percentages above 100 are not something the meters can show
@@ -298,6 +325,7 @@ static void read_extra_clocks(const cJSON *object, struct gpuinfo_dynamic_info *
     struct gpuinfo_extra_clock *clock = &dynamic_info->extra_clocks[dynamic_info->extra_clock_count++];
     memcpy(clock->name, key, name_length);
     clock->name[name_length] = '\0';
+    replace_control_characters(clock->name);
     clock->speed = (unsigned)speed;
     clock->secondary = false;
     SET_VALID(gpuinfo_extra_clocks_valid, dynamic_info->valid);
@@ -311,10 +339,14 @@ static void read_secondary_clocks(const cJSON *object, struct gpuinfo_dynamic_in
     return;
   const cJSON *name;
   cJSON_ArrayForEach(name, names) {
-    if (!cJSON_IsString(name))
+    if (!cJSON_IsString(name) || strlen(name->valuestring) >= EXTRA_CLOCK_NAME_LEN)
       continue;
+    // Compared to the names of the domains, which had their control characters replaced
+    char replaced[EXTRA_CLOCK_NAME_LEN];
+    snprintf(replaced, sizeof(replaced), "%s", name->valuestring);
+    replace_control_characters(replaced);
     for (unsigned i = 0; i < dynamic_info->extra_clock_count; ++i)
-      if (strcmp(dynamic_info->extra_clocks[i].name, name->valuestring) == 0)
+      if (strcmp(dynamic_info->extra_clocks[i].name, replaced) == 0)
         dynamic_info->extra_clocks[i].secondary = true;
   }
 }
