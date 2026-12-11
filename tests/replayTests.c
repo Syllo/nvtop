@@ -16,6 +16,15 @@
     }                                                                                                                  \
   } while (0)
 
+// The label of the shortcut bar last set, and how many times it was
+static char shortcut_bar_label[512];
+static unsigned shortcut_bar_label_sets;
+void __wrap_interface_set_shortcut_bar_label(const char *label);
+void __wrap_interface_set_shortcut_bar_label(const char *label) {
+  snprintf(shortcut_bar_label, sizeof(shortcut_bar_label), "%s", label);
+  shortcut_bar_label_sets++;
+}
+
 // An update holding the given list of devices
 #define SNAPSHOT(devices) "{\"nvtop_snapshot_format_version\": 1, \"devices\": " devices "}"
 
@@ -231,13 +240,44 @@ static int test_local_options(void) {
   return EXIT_SUCCESS;
 }
 
+// The shortcut bar names the host of the updates, or else the input
+static int test_label(void) {
+  struct replay_input input = {.path = "rec.json"};
+  struct snapshot update;
+  const char *error;
+  static const char server_a[] = "{\"nvtop_snapshot_format_version\": 1, \"host\": \"server-a\", \"devices\": []}";
+  CHECK(snapshot_parse(server_a, sizeof(server_a) - 1, &update, &error));
+  replay_set_label(&input, &update, true);
+  CHECK(strcmp(shortcut_bar_label, "replaying @server-a") == 0 && shortcut_bar_label_sets == 1);
+  // Only a change of host sets it again
+  replay_set_label(&input, &update, false);
+  CHECK(shortcut_bar_label_sets == 1);
+  snapshot_free(&update);
+  static const char no_host[] = "{\"nvtop_snapshot_format_version\": 1, \"host\": null, \"devices\": []}";
+  CHECK(snapshot_parse(no_host, sizeof(no_host) - 1, &update, &error));
+  replay_set_label(&input, &update, false);
+  CHECK(strcmp(shortcut_bar_label, "replay rec.json") == 0 && shortcut_bar_label_sets == 2);
+  snapshot_free(&update);
+  // Without a host from the start, as from the aggregator, and from stdin
+  input = (struct replay_input){.path = "-"};
+  CHECK(parse("[]", &update));
+  replay_set_label(&input, &update, true);
+  CHECK(strcmp(shortcut_bar_label, "replay stdin") == 0 && shortcut_bar_label_sets == 3);
+  snapshot_free(&update);
+  return EXIT_SUCCESS;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
 } tests[] = {
-    {"match_order", test_match_order},       {"missing_and_extra", test_missing_and_extra},
-    {"match_position", test_match_position}, {"wait_first_update", test_wait_first_update},
-    {"file_updates", test_file_updates},     {"local_options", test_local_options},
+    {"match_order", test_match_order},
+    {"missing_and_extra", test_missing_and_extra},
+    {"match_position", test_match_position},
+    {"wait_first_update", test_wait_first_update},
+    {"file_updates", test_file_updates},
+    {"local_options", test_local_options},
+    {"label", test_label},
 };
 
 int main(int argc, char **argv) {

@@ -764,6 +764,8 @@ struct replay_input {
   unsigned dropped_devices, dropped_processes, dropped_functions;
   // The newest nvtop_snapshot_format_version received
   unsigned newest_format_version;
+  // The host of the latest update shown, empty for none
+  char shown_host[sizeof(((struct snapshot *)0)->host)];
 };
 
 // Reads the keys from the terminal when stdin is something else, e.g. the
@@ -1030,10 +1032,17 @@ static const char *replay_source_name(const struct replay_input *input) {
   return strcmp(input->path, "-") == 0 ? "stdin" : input->path;
 }
 
-// Shown in place of the hostname in the shortcut bar
-static void replay_set_label(const struct replay_input *input) {
-  char label[256];
-  snprintf(label, sizeof(label), "replay %s", replay_source_name(input));
+// The shortcut bar shows the host of the devices, or else where they are read
+// from. An aggregated snapshot has no host: its devices name theirs.
+static void replay_set_label(struct replay_input *input, const struct snapshot *update, bool force) {
+  if (!force && strcmp(input->shown_host, update->host) == 0)
+    return;
+  snprintf(input->shown_host, sizeof(input->shown_host), "%s", update->host);
+  char label[sizeof(input->shown_host) + 32];
+  if (input->shown_host[0])
+    snprintf(label, sizeof(label), "replaying @%s", input->shown_host);
+  else
+    snprintf(label, sizeof(label), "replay %s", replay_source_name(input));
   interface_set_shortcut_bar_label(label);
 }
 
@@ -1110,7 +1119,6 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
     devices[i].vendor = &vendors[i];
     list_add_tail(&devices[i].list, &monitoredGpus);
   }
-  snapshot_free(&first);
 
   // The startup messages are about the local drivers: none here
   nvtop_interface_option allDevicesOptions;
@@ -1125,7 +1133,8 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
 
   struct nvtop_interface *interface =
       initialize_curses(allDevCount, numMonitoredGpus, interface_largest_gpu_name(&monitoredGpus), allDevicesOptions);
-  replay_set_label(&input);
+  replay_set_label(&input, &first, true);
+  snapshot_free(&first);
   save_current_data_to_ring(&monitoredGpus, interface);
 
   nvtop_time last_update;
@@ -1155,6 +1164,7 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
       bool updated = input.has_pending;
       if (updated) {
         replay_apply_update(devices, allDevCount, &input.pending, &input);
+        replay_set_label(&input, &input.pending, false);
         snapshot_free(&input.pending);
         input.has_pending = false;
         save_current_data_to_ring(&monitoredGpus, interface);
