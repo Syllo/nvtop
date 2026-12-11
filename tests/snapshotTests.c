@@ -182,6 +182,8 @@ int main(int argc, char **argv) {
   int original_stderr = dup(STDERR_FILENO);
   CHECK(original_stdout >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
   CHECK(original_stderr >= 0 && dup2(fileno(diagnostics), STDERR_FILENO) >= 0);
+  // The host written is the one the shortcut bar would show
+  CHECK(setenv("NVTOP_HOSTNAME", "snapshot-host", 1) == 0);
   char *args[] = {"nvtop", continuous() ? "-l" : "-s", "-P", NULL};
   int result = nvtop_snapshot_main(3, args);
   fflush(stdout);
@@ -201,10 +203,12 @@ int main(int argc, char **argv) {
   CHECK(!ferror(diagnostics) && feof(diagnostics));
   fclose(diagnostics);
   CHECK(!strstr(json, "SDK "));
+  CHECK(strstr(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"host\": \"snapshot-host\",\n"));
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none")) {
-    CHECK(result == EXIT_SUCCESS &&
-          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": [\n ]\n}\n") == 0);
+    static const char empty[] =
+        "{\n \"nvtop_snapshot_format_version\": 1,\n \"host\": \"snapshot-host\",\n \"devices\": [\n ]\n}\n";
+    CHECK(result == EXIT_SUCCESS && strcmp(json, empty) == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }

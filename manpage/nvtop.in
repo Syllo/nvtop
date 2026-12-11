@@ -76,7 +76,7 @@ Output the current GPU stats without ncurses, then exit (useful for scripting). 
 .BR \-l ", " \-\-loop
 Keep outputting the current GPU stats without ncurses in a loop, one snapshot after the other.
 .IP
-Each snapshot is a JSON object holding \fBnvtop_snapshot_format_version\fR, an integer, and \fBdevices\fR, the list of the devices and their stats. \fBnvtop_snapshot_format_version\fR changes only when the meaning of the output changes in a way a program reading it cannot detect on its own: a key removed or renamed, or a value given in another unit or with another meaning. Keys can be added without changing it, since a program can see whether a key is there.
+Each snapshot is a JSON object holding \fBnvtop_snapshot_format_version\fR, an integer, \fBhost\fR, the name of the machine as shown in the interface (null when \fBNVTOP_HOSTNAME\fR is set empty), and \fBdevices\fR, the list of the devices and their stats. \fBnvtop_snapshot_format_version\fR changes only when the meaning of the output changes in a way a program reading it cannot detect on its own: a key removed or renamed, or a value given in another unit or with another meaning. Keys can be added without changing it, since a program can see whether a key is there.
 .TP
 .BR \-R ", " \-\-replay =\fIpath\fR
 Show the GPU stats written by \fB\-s\fR or \fB\-l\fR instead of those of the local devices. \fIpath\fR is a file, a named pipe, or \fB\-\fR to read stdin, in which case the keyboard is read from the terminal. A file is shown one update per refresh interval; from anything else, each refresh shows the latest update received. The devices are those of the first update, and nvtop exits once the input ends. The processes belong to the system that wrote the stats, so they cannot be killed.

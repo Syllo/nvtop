@@ -251,14 +251,16 @@ static int test_parse_unexpected(void) {
 // The control characters a string can carry through its escapes are replaced:
 // C0, DEL and C1 (here U+009B, a CSI on some terminals)
 static int test_parse_control_characters(void) {
-  static const char document[] = SNAPSHOT(
+  static const char document[] =
+      "{\"nvtop_snapshot_format_version\": 1, \"host\": \"evil\\u001b]0;x\\u0007\", \"devices\": "
       "[{\"device_name\": \"GPU\\u001b[2J\\nA\", \"vendor\": \"V\\b\\t\\u007f\","
       " \"ai\\u0007_clock\": \"5MHz\", \"secondary_clocks\": [\"ai\\u0007\"],"
-      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"run\\u009b31m \\u00e9\", \"user\": \"\\r\\u0000x\"}]}]");
+      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"run\\u009b31m \\u00e9\", \"user\": \"\\r\\u0000x\"}]}]}";
   struct snapshot snapshot;
   const char *error = NULL;
   CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
   CHECK(snapshot.device_count == 1);
+  CHECK(strcmp(snapshot.host, "evil?]0;x?") == 0);
   const struct gpu_info *device = &snapshot.devices[0];
   CHECK(GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name));
   CHECK(strcmp(device->static_info.device_name, "GPU?[2J?A") == 0);
@@ -389,7 +391,9 @@ static int check_roundtrip(bool fahrenheit) {
   size_t text_length = 0;
   FILE *output = open_memstream(&text, &text_length);
   CHECK(output);
-  print_snapshot(output, &devices, fahrenheit, false, &filter);
+  // A host with a quote to escape, and none, which is written as null
+  const char *host = fahrenheit ? NULL : "server \"a\"";
+  print_snapshot(output, host, &devices, fahrenheit, false, &filter);
   CHECK(fclose(output) == 0);
 
   struct snapshot_framer framer;
@@ -404,6 +408,7 @@ static int check_roundtrip(bool fahrenheit) {
   snapshot_framer_free(&framer);
   free(text);
   CHECK(snapshot.format_version == NVTOP_SNAPSHOT_FORMAT_VERSION && snapshot.device_count == 2);
+  CHECK(strcmp(snapshot.host, host ? host : "") == 0);
 
   const struct gpu_info *gpu = &snapshot.devices[0];
   const struct gpuinfo_static_info *static_info = &gpu->static_info;

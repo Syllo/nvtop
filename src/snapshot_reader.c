@@ -604,6 +604,7 @@ bool snapshot_parse(const char *document, size_t length, struct snapshot *snapsh
     *error = "the update is not a snapshot object with its nvtop_snapshot_format_version";
     goto done;
   }
+  read_string(root, "host", snapshot->host, sizeof(snapshot->host));
   const cJSON *devices = member(root, "devices");
   if (!cJSON_IsArray(devices)) {
     *error = "the update has no list of devices";

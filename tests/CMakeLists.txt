@@ -154,6 +154,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -188,6 +189,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -223,6 +225,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c

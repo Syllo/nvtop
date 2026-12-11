@@ -33,9 +33,10 @@
 #define NVTOP_SNAPSHOT_FORMAT_VERSION 1
 
 // Writes the devices as one JSON object,
-// {"nvtop_snapshot_format_version": ..., "devices": [...]}, starting with a '{'
-// at the beginning of a line and indenting the rest
-void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
-                    const nvtop_interface_option *process_filter_options);
+// {"nvtop_snapshot_format_version": ..., "host": ..., "devices": [...]},
+// starting with a '{' at the beginning of a line and indenting the rest. The
+// host is the machine of the devices, null when NULL or empty.
+void print_snapshot(FILE *output, const char *host, struct list_head *devices, bool use_fahrenheit_option,
+                    bool hide_processes_option, const nvtop_interface_option *process_filter_options);
 
 #endif // NVTOP_SNAPSHOT_WRITER_H__

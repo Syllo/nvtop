@@ -2,6 +2,7 @@
 
 // Check the real power/memory-clock renderers and JSON output. Unused interface functions
 // are removed at link time, so this needs neither GPU backends nor a terminal.
+#include "../src/hostname.c"
 #include "../src/interface.c"
 #include "../src/process_filter.c"
 #include "../src/snapshot_writer.c"
@@ -18,7 +19,7 @@ static char *snapshot(struct list_head *devices) {
   FILE *out = tmpfile();
   if (!out)
     return NULL;
-  print_snapshot(out, devices, false, true, NULL);
+  print_snapshot(out, NULL, devices, false, true, NULL);
   fflush(out);
   long size = ftell(out);
   char *text = size >= 0 ? calloc((size_t)size + 1, 1) : NULL;

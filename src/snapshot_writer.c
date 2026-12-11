@@ -154,11 +154,16 @@ static void print_json_string(FILE *output, const char *string) {
   fputc('"', output);
 }
 
-void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
-                    const nvtop_interface_option *process_filter_options) {
+void print_snapshot(FILE *output, const char *host, struct list_head *devices, bool use_fahrenheit_option,
+                    bool hide_processes_option, const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
 
-  fprintf(output, "{\n \"nvtop_snapshot_format_version\": %d,\n \"devices\": [\n", NVTOP_SNAPSHOT_FORMAT_VERSION);
+  fprintf(output, "{\n \"nvtop_snapshot_format_version\": %d,\n \"host\": ", NVTOP_SNAPSHOT_FORMAT_VERSION);
+  if (host && host[0])
+    print_json_string(output, host);
+  else
+    fputs("null", output);
+  fputs(",\n \"devices\": [\n", output);
   list_for_each_entry(device, devices, list) {
     const char *indent_level_two = "  ";
     const char *indent_level_four = "   ";

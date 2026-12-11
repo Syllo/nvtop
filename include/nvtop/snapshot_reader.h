@@ -84,6 +84,7 @@ bool snapshot_framer_has_partial(const struct snapshot_framer *framer);
 // left unset.
 struct snapshot {
   unsigned format_version; // nvtop_snapshot_format_version
+  char host[256];          // The machine of the devices, empty when null
   unsigned device_count;
   struct gpu_info *devices;
   // Left out past the limits: devices of the update, and the most processes

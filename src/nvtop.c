@@ -20,6 +20,7 @@
  */
 
 #include "nvtop/extract_gpuinfo.h"
+#include "nvtop/hostname.h"
 #include "nvtop/info_messages.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
@@ -418,7 +419,8 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   }
   if (allDevCount == 0) {
     // Keep the output valid JSON: a snapshot without devices
-    print_snapshot(snapshot_output, &monitoredGpus, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    print_snapshot(snapshot_output, local_hostname(), &monitoredGpus, cli->use_fahrenheit, cli->hide_processes,
+                   &cli->process_filter);
     fprintf(stderr, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
@@ -450,7 +452,8 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     gpuinfo_refresh_processes(&monitoredGpus);
     gpuinfo_utilisation_rate(&monitoredGpus);
     gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-    print_snapshot(snapshot_output, &monitoredGpus, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    print_snapshot(snapshot_output, local_hostname(), &monitoredGpus, cli->use_fahrenheit, cli->hide_processes,
+                   &cli->process_filter);
     // Deliver JSON to pipes before waiting for SDK workers during shutdown.
     fflush(snapshot_output);
   } while (cli->loop_snapshot && !signal_exit);

@@ -21,6 +21,7 @@
 
 #include "nvtop/common.h"
 #include "nvtop/extract_gpuinfo_common.h"
+#include "nvtop/hostname.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
 #include "nvtop/interface_internal_common.h"
@@ -152,8 +153,8 @@ bool nvtop_probe_mem_temp_list(struct list_head *devices) {
   return any_device_has_mem_temp;
 }
 
-// Hostname shown at the right end of the shortcut bar, '@' prefixed. Resolved once, on first draw.
-// NVTOP_HOSTNAME overrides it; setting it empty hides the hostname altogether.
+// Hostname shown at the right end of the shortcut bar, '@' prefixed (see local_hostname). Resolved
+// once, on first draw.
 static char nvtop_hostname[257];
 static bool nvtop_hostname_resolved = false;
 // The label changed since the shortcut bar was last drawn
@@ -167,16 +168,11 @@ void interface_set_shortcut_bar_label(const char *label) {
 
 void draw_shortcut_bar_hostname(WINDOW *win) {
   if (!nvtop_hostname_resolved) {
-    const char *hostname_override = getenv("NVTOP_HOSTNAME");
-    nvtop_hostname[0] = '@';
-    if (hostname_override)
-      snprintf(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1, "%s", hostname_override);
-    else if (gethostname(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1) != 0)
-      nvtop_hostname[1] = '\0';
-    // gethostname is allowed to truncate without terminating the string
-    nvtop_hostname[sizeof(nvtop_hostname) - 1] = '\0';
-    // A lone '@' is no hostname
-    if (nvtop_hostname[1] == '\0')
+    const char *hostname = local_hostname();
+    // No hostname shows nothing, not a lone '@'
+    if (hostname[0])
+      snprintf(nvtop_hostname, sizeof(nvtop_hostname), "@%s", hostname);
+    else
       nvtop_hostname[0] = '\0';
     nvtop_hostname_resolved = true;
   }

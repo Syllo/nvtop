@@ -9,6 +9,7 @@ configure_file(
 set(nvtop_interface_sources
   interface.c
   process_filter.c
+  hostname.c
   snapshot_writer.c
   interface_layout_selection.c
   interface_options.c
