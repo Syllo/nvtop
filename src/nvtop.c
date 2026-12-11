@@ -29,6 +29,7 @@
 
 #include <fcntl.h>
 #include <getopt.h>
+#include <math.h>
 #include <ncurses.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -261,7 +262,9 @@ int main(int argc, char **argv) {
       show_all_info_bar = true;
       break;
     case 'E': {
-      if (sscanf(optarg, "%lf", &encode_decode_hide_time) == EOF) {
+      char *endptr;
+      encode_decode_hide_time = strtod(optarg, &endptr);
+      if (endptr == optarg || *endptr != '\0' || !isfinite(encode_decode_hide_time)) {
         fprintf(stderr, "Invalid format for encode/decode hide time: %s\n", optarg);
         exit(EXIT_FAILURE);
       }

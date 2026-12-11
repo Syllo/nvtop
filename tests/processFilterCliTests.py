@@ -25,6 +25,20 @@ class ProcessFilterCliTests(unittest.TestCase):
                 for device in snapshot for process in device["processes"]]
         self.assertEqual(pids, expected)
 
+    def test_encode_hide_requires_a_finite_number(self):
+        for value in ("abc", "2seconds", "nan", "inf", "1e999"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [NVTOP, "--encode-hide", value, "--version"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Invalid format for encode/decode hide time", result.stderr)
+
+        for value in ("-1", "0", "0.25"):
+            with self.subTest(value=value):
+                self.assertEqual(len(self.snapshot("--encode-hide", value)), 2)
+
     def test_type_and_repeated_type_options(self):
         for arguments, expected in (
             ([], list(range(8))),
