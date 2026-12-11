@@ -3,6 +3,8 @@
 // Check the real power/memory-clock renderers and JSON output. Unused interface functions
 // are removed at link time, so this needs neither GPU backends nor a terminal.
 #include "../src/interface.c"
+#include "../src/process_filter.c"
+#include "../src/snapshot_writer.c"
 
 #define CHECK(condition)                                                                                               \
   do {                                                                                                                 \

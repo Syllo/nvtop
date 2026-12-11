@@ -26,6 +26,7 @@
 #include "nvtop/interface_layout_selection.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/snapshot_reader.h"
+#include "nvtop/snapshot_writer.h"
 #include "nvtop/time.h"
 #include "nvtop/version.h"
 
@@ -402,15 +403,12 @@ static void install_signal_handlers(void) {
   }
 }
 
-// -s writes one JSON text. -l writes a JSON text sequence (RFC 7464), each
-// snapshot between two RS: the RS after it tells a reader that it is whole
-// without waiting for the next one.
+// -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
 static void write_snapshot(FILE *output, struct list_head *devices, const struct nvtop_cli_options *cli) {
   if (cli->loop_snapshot)
-    fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
-  print_snapshot(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
-  if (cli->loop_snapshot)
-    fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
+    print_snapshot_record(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+  else
+    print_snapshot(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
 }
 
 // Print the stats of the devices as JSON, once (-s) or at every interval (-l)

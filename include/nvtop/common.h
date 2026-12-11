@@ -72,6 +72,13 @@ struct nvtop_meter_levels {
   unsigned yellow_from, red_from;
 };
 
+/*
+ * Temperatures are kept in degrees Celsius and only converted for display.
+ * (9 / 5 = 1.8, and adding 2 before dividing by 5 rounds to the nearest degree
+ * without going through floating point.)
+ */
+static inline unsigned int celsius_to_fahrenheit(unsigned int celsius) { return (celsius * 9 + 2) / 5 + 32; }
+
 // Helper macro to stringify an integer
 #define QUOTE(x) #x
 #define EXPAND_AND_QUOTE(x) QUOTE(x)

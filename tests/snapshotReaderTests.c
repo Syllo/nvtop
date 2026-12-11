@@ -2,6 +2,7 @@
 #include "nvtop/interface.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/snapshot_reader.h"
+#include "nvtop/snapshot_writer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -393,9 +394,7 @@ static int check_roundtrip(bool fahrenheit) {
   size_t text_length = 0;
   FILE *output = open_memstream(&text, &text_length);
   CHECK(output);
-  fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
-  print_snapshot(output, &devices, fahrenheit, false, &filter);
-  fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
+  print_snapshot_record(output, &devices, fahrenheit, false, &filter);
   CHECK(fclose(output) == 0);
 
   struct snapshot_framer framer;

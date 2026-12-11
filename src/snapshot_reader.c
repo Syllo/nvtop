@@ -18,7 +18,7 @@
  */
 
 #include "nvtop/snapshot_reader.h"
-#include "nvtop/interface.h"
+#include "nvtop/snapshot_writer.h"
 
 #include "cJSON.h"
 
