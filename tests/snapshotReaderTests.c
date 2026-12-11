@@ -2,6 +2,7 @@
 #include "nvtop/interface.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/snapshot_reader.h"
+#include "nvtop/snapshot_writer.h"
 
 #include <stdio.h>
 #include <stdlib.h>

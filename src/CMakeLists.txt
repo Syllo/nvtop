@@ -8,6 +8,8 @@ configure_file(
 # The interface and the process information, shared with the layout preview
 set(nvtop_interface_sources
   interface.c
+  process_filter.c
+  snapshot_writer.c
   interface_layout_selection.c
   interface_options.c
   interface_setup_win.c

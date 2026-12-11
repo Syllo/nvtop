@@ -500,6 +500,31 @@ void nvtop_reset_nvlink_cache(struct gpu_info *gpu_info);
 // (professional/datacenter GPUs). Consumer GPUs report NVML_ERROR_NOT_SUPPORTED.
 bool nvtop_get_ecc_support(struct gpu_info *gpu_info);
 
+// The NVLink and ECC answers of the backend of a device, or those read back
+// with it from a snapshot
+static inline unsigned gpuinfo_nvlink_info(struct gpu_info *device, struct nvlink_info *info) {
+  if (device->imported) {
+    *info = device->imported->nvlink;
+    return info->num_links;
+  }
+  return nvtop_get_nvlink_info(device, info);
+}
+
+static inline bool gpuinfo_nvlink_error_counts(struct gpu_info *device, unsigned long long *errors,
+                                               unsigned long long *corrections, unsigned long long *ecc) {
+  if (device->imported) {
+    *errors = device->imported->nvlink_flit_errors;
+    *corrections = device->imported->nvlink_crc_errors;
+    *ecc = device->imported->nvlink_ecc_errors;
+    return device->imported->nvlink_errors_valid;
+  }
+  return nvtop_get_nvlink_error_counts(device, errors, corrections, ecc);
+}
+
+static inline bool gpuinfo_ecc_support(struct gpu_info *device) {
+  return device->imported ? device->imported->ecc_supported : nvtop_get_ecc_support(device);
+}
+
 // ECC probe — call before initialize_curses so the layout only reserves room for
 // the ECC field when a monitored GPU actually supports ECC.
 bool nvtop_probe_ecc_list(struct list_head *devices);
