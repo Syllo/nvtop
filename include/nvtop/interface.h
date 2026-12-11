@@ -34,6 +34,17 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned num_d
 
 void clean_ncurses(struct nvtop_interface *interface);
 
+// Whether the interface can take more devices now: not while the setup
+// window, which lists them, is open
+bool interface_can_add_devices(const struct nvtop_interface *interface);
+
+// Monitors the devices of added_opts (their linkedGpu), with these options,
+// after those monitored, which keep the history of their charts. Returns
+// false, leaving the interface and the lists as they were, when out of memory.
+bool interface_add_monitored_devices(struct nvtop_interface **interface, const nvtop_interface_gpu_opts *added_opts,
+                                     unsigned added, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                                     struct list_head *nonMonitoredGpus);
+
 void interface_check_monitored_gpu_change(struct nvtop_interface **interface, unsigned allDevCount,
                                           unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
                                           struct list_head *nonMonitoredGpus);

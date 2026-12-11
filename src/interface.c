@@ -3490,51 +3490,102 @@ unsigned interface_largest_gpu_name(struct list_head *devices) {
   return max_size;
 }
 
+// Lays the interface out again with the options, which it takes, for the
+// devices they monitor. With blank_screen, the screen is cleared first: the
+// gaps between the new windows would otherwise keep what the old layout drew
+// there, which no window covers.
+static void rebuild_interface(struct nvtop_interface **interface, nvtop_interface_option options_copy,
+                              unsigned allDevCount, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                              struct list_head *nonMonitoredGpus, bool blank_screen) {
+  memset(&(*interface)->options, 0, sizeof(options_copy));
+  // Reset NVLink probe cache when monitored device set changes — the user
+  // may have switched from an NVLink GPU to a non-NVLink one (or vice versa).
+  // The cache will be repopulated on the next refresh cycle.
+  any_device_has_nvlink = false;
+  any_device_has_nvlink_active = false;
+  // Reset fan field to default width — it may have been compacted to 8 for
+  // NVLink-active layout. Without this, initialize_curses() below would
+  // allocate fan_speed windows at stale width 8.
+  sizeof_device_field[device_fan_speed] = 11;
+  *num_monitored_gpus =
+      interface_check_and_fix_monitored_gpus(allDevCount, monitoredGpus, nonMonitoredGpus, &options_copy);
+  // Probe the newly monitored devices before the windows are allocated: the main loop
+  // probes before this call, on the previous monitored set, so a device brought back
+  // would only be accounted for after the layout was built without it.
+  // Reset the probes first so they get probed fresh, so that the any_device_has_*
+  // flags are correct when initialize_curses() calls initialize_all_windows() for
+  // layout decisions: the ECC and memory temperature probes only ever set their flag,
+  // which would keep room reserved for a device that is no longer monitored.
+  any_device_has_ecc = false;
+  any_device_has_mem_temp = false;
+  {
+    struct gpu_info *g;
+    list_for_each_entry(g, monitoredGpus, list) nvtop_reset_nvlink_cache(g);
+  }
+  nvtop_probe_nvlink_list(monitoredGpus);
+  nvtop_probe_ecc_list(monitoredGpus);
+  nvtop_probe_mem_temp_list(monitoredGpus);
+  // The applied process filter is not an option: carry it into the new interface.
+  char filter[sizeof((*interface)->process.filter)];
+  memcpy(filter, (*interface)->process.filter, sizeof(filter));
+  struct text_entry_position filter_position = (*interface)->process.filter_position;
+  clean_ncurses(*interface);
+  // Taken by the refresh of initialize_curses, before the windows are drawn
+  if (blank_screen)
+    clear();
+  *interface =
+      initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
+  memcpy((*interface)->process.filter, filter, sizeof(filter));
+  (*interface)->process.filter_position = filter_position;
+  timeout(interface_update_interval(*interface));
+}
+
 void interface_check_monitored_gpu_change(struct nvtop_interface **interface, unsigned allDevCount,
                                           unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
                                           struct list_head *nonMonitoredGpus) {
   if (!(*interface)->setup_win.visible && (*interface)->options.has_monitored_set_changed) {
     nvtop_interface_option options_copy = (*interface)->options;
     options_copy.has_monitored_set_changed = false;
-    memset(&(*interface)->options, 0, sizeof(options_copy));
-    // Reset NVLink probe cache when monitored device set changes — the user
-    // may have switched from an NVLink GPU to a non-NVLink one (or vice versa).
-    // The cache will be repopulated on the next refresh cycle.
-    any_device_has_nvlink = false;
-    any_device_has_nvlink_active = false;
-    // Reset fan field to default width — it may have been compacted to 8 for
-    // NVLink-active layout. Without this, initialize_curses() below would
-    // allocate fan_speed windows at stale width 8.
-    sizeof_device_field[device_fan_speed] = 11;
-    *num_monitored_gpus =
-        interface_check_and_fix_monitored_gpus(allDevCount, monitoredGpus, nonMonitoredGpus, &options_copy);
-    // Probe the newly monitored devices before the windows are allocated: the main loop
-    // probes before this call, on the previous monitored set, so a device brought back
-    // would only be accounted for after the layout was built without it.
-    // Reset the probes first so they get probed fresh, so that the any_device_has_*
-    // flags are correct when initialize_curses() calls initialize_all_windows() for
-    // layout decisions: the ECC and memory temperature probes only ever set their flag,
-    // which would keep room reserved for a device that is no longer monitored.
-    any_device_has_ecc = false;
-    any_device_has_mem_temp = false;
-    {
-      struct gpu_info *g;
-      list_for_each_entry(g, monitoredGpus, list) nvtop_reset_nvlink_cache(g);
-    }
-    nvtop_probe_nvlink_list(monitoredGpus);
-    nvtop_probe_ecc_list(monitoredGpus);
-    nvtop_probe_mem_temp_list(monitoredGpus);
-    // The applied process filter is not an option: carry it into the new interface.
-    char filter[sizeof((*interface)->process.filter)];
-    memcpy(filter, (*interface)->process.filter, sizeof(filter));
-    struct text_entry_position filter_position = (*interface)->process.filter_position;
-    clean_ncurses(*interface);
-    *interface =
-        initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
-    memcpy((*interface)->process.filter, filter, sizeof(filter));
-    (*interface)->process.filter_position = filter_position;
-    timeout(interface_update_interval(*interface));
+    rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, false);
   }
+}
+
+bool interface_can_add_devices(const struct nvtop_interface *interface) { return !interface->setup_win.visible; }
+
+bool interface_add_monitored_devices(struct nvtop_interface **interface, const nvtop_interface_gpu_opts *added_opts,
+                                     unsigned added, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                                     struct list_head *nonMonitoredGpus) {
+  // The options follow the order of the lists: the devices monitored, those
+  // added, then those not monitored
+  unsigned old_count = (*interface)->total_dev_count, monitored = *num_monitored_gpus;
+  unsigned allDevCount = old_count + added;
+  nvtop_interface_gpu_opts *gpu_opts = calloc(allDevCount, sizeof(*gpu_opts));
+  if (!gpu_opts)
+    return false;
+  nvtop_interface_option options_copy = (*interface)->options;
+  memcpy(gpu_opts, options_copy.gpu_specific_opts, monitored * sizeof(*gpu_opts));
+  memcpy(gpu_opts + monitored, added_opts, added * sizeof(*gpu_opts));
+  memcpy(gpu_opts + monitored + added, options_copy.gpu_specific_opts + monitored,
+         (old_count - monitored) * sizeof(*gpu_opts));
+  free(options_copy.gpu_specific_opts);
+  options_copy.gpu_specific_opts = gpu_opts;
+  for (unsigned i = 0; i < added; ++i)
+    list_add_tail(&added_opts[i].linkedGpu->list, monitoredGpus);
+  // The history of the charts is kept per monitored device, in the order of
+  // the list. The devices added follow those monitored, which keep their
+  // place: the history of the new interface starts with the old one.
+  interface_ring_buffer history = (*interface)->saved_data_ring;
+  (*interface)->saved_data_ring.ring_buffer[0] = (*interface)->saved_data_ring.ring_buffer[1] = NULL;
+  rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, true);
+  interface_ring_buffer *ring = &(*interface)->saved_data_ring;
+  assert(ring->per_device_data_saved == history.per_device_data_saved && ring->buffer_size == history.buffer_size);
+  unsigned kept =
+      history.monitored_dev_count < ring->monitored_dev_count ? history.monitored_dev_count : ring->monitored_dev_count;
+  memcpy(ring->ring_buffer[0], history.ring_buffer[0], sizeof(unsigned[kept][history.per_device_data_saved][2]));
+  memcpy(ring->ring_buffer[1], history.ring_buffer[1],
+         sizeof(unsigned[kept][history.per_device_data_saved][history.buffer_size]));
+  interface_free_ring_buffer(&history);
+  return true;
 }
 
 static char dontShowAgain[] = "<Don't Show Again>";

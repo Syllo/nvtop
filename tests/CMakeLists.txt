@@ -252,7 +252,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(replayTests PRIVATE "-Wl,--wrap=interface_set_shortcut_bar_label")
   add_sanitizers(replayTests)
   foreach(test_case match_order missing_and_extra match_position wait_first_update file_updates
-                    local_options label)
+                    local_options join label)
     add_test(NAME Replay.${test_case} COMMAND replayTests ${test_case})
   endforeach()
 endif()
