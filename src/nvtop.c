@@ -1012,6 +1012,18 @@ static bool replay_same_label(const struct gpu_info *shown, const struct gpu_inf
   return strcmp(shown_label, update_label) == 0;
 }
 
+// A device of an update without a single reading, such as one of a source
+// the aggregator lost, is shown like a device missing from it: its charts
+// wait rather than record zeros. The charts only draw readings: its process
+// list, which the snapshot holds even when empty, does not count.
+static void replay_take_device(struct gpu_info *destination, struct gpu_info *source) {
+  snapshot_move_device(destination, source);
+  bool has_readings = false;
+  for (size_t i = 0; !has_readings && i < sizeof(destination->dynamic_info.valid); ++i)
+    has_readings = destination->dynamic_info.valid[i] != 0;
+  destination->imported->missing = !has_readings;
+}
+
 // Gives the devices shown the data of their device in the update: the one
 // with the same PCI address and name, or else the one at the same position
 // with the same PCI address (or none either) and from the same machine, for
@@ -1052,7 +1064,7 @@ static unsigned replay_apply_update(struct gpu_info *devices, unsigned *shown_co
   }
   for (unsigned i = 0; i < count; ++i) {
     if (source[i] < update_count) {
-      snapshot_move_device(&devices[i], &update->devices[source[i]]);
+      replay_take_device(&devices[i], &update->devices[source[i]]);
     } else {
       // What the vendor answered describes the device: keep it
       struct gpuinfo_imported *imported = devices[i].imported;
@@ -1079,7 +1091,7 @@ static unsigned replay_apply_update(struct gpu_info *devices, unsigned *shown_co
     if (!may_add)
       continue;
     devices[count + added] = (struct gpu_info){0};
-    snapshot_move_device(&devices[count + added], &update->devices[j]);
+    replay_take_device(&devices[count + added], &update->devices[j]);
     added++;
   }
   if (unmatched > input->unmatched_devices)
@@ -1203,7 +1215,7 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
   LIST_HEAD(monitoredGpus);
   LIST_HEAD(nonMonitoredGpus);
   for (unsigned i = 0; i < allDevCount; ++i) {
-    snapshot_move_device(&devices[i], &first.devices[i]);
+    replay_take_device(&devices[i], &first.devices[i]);
     vendors[i] =
         (struct gpu_vendor){.name = replay_vendor_name, .processing_unit = devices[i].imported->processing_unit};
     devices[i].vendor = &vendors[i];
