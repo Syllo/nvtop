@@ -203,7 +203,8 @@ int main(int argc, char **argv) {
   CHECK(!strstr(json, "SDK "));
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none")) {
-    CHECK(result == EXIT_SUCCESS && strcmp(json, "[]\n") == 0);
+    CHECK(result == EXIT_SUCCESS &&
+          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": [\n ]\n}\n") == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }
@@ -255,6 +256,12 @@ int main(int argc, char **argv) {
     }
   }
   CHECK(occurrences(json, "\"device_name\"") == (continuous() ? 3 : num_devices));
+  // -l writes a JSON text sequence, each snapshot between two RS; -s one JSON
+  // text
+  if (continuous())
+    CHECK(json[0] == '\x1e' && occurrences(json, "\x1e{\n") == 3 && occurrences(json, "}\n\x1e") == 3);
+  else
+    CHECK(!strchr(json, '\x1e') && json[0] == '{');
   if (argc >= 3 && strcmp(argv[2], "--emit") == 0)
     fputs(json, stdout);
   return EXIT_SUCCESS;

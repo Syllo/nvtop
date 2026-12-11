@@ -120,7 +120,8 @@ static const char helpstring[] =
     "  -h --help                 : Print help and exit\n"
     "  -s --snapshot             : Output the current gpu stats without ncurses"
     "(useful for scripting)\n"
-    "  -l --loop                 : Output the current gpu stats without ncurses in a loop\n"
+    "  -l --loop                 : Output the current gpu stats without ncurses in a loop, as a JSON text\n"
+    "                              sequence (RFC 7464)\n"
     "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
     "     --user                 : Show only the processes of this user\n"
     "  -U --hide-user            : Hide the processes of these comma separated users\n";
@@ -381,6 +382,17 @@ static void install_signal_handlers(void) {
   }
 }
 
+// -s writes one JSON text. -l writes a JSON text sequence (RFC 7464), each
+// snapshot between two RS: the RS after it tells a reader that it is whole
+// without waiting for the next one.
+static void write_snapshot(FILE *output, struct list_head *devices, const struct nvtop_cli_options *cli) {
+  if (cli->loop_snapshot)
+    fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
+  print_snapshot(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+  if (cli->loop_snapshot)
+    fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
+}
+
 // Print the stats of the devices as JSON, once (-s) or at every interval (-l)
 static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   raise_open_files_limit();
@@ -396,8 +408,8 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     return EXIT_FAILURE;
   }
   if (allDevCount == 0) {
-    // Keep the output valid JSON: an empty list of devices
-    fprintf(snapshot_output, "[]\n");
+    // Keep the output valid JSON: a snapshot without devices
+    write_snapshot(snapshot_output, &monitoredGpus, cli);
     fprintf(stderr, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
@@ -430,7 +442,7 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     gpuinfo_refresh_processes(&monitoredGpus);
     gpuinfo_utilisation_rate(&monitoredGpus);
     gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-    print_snapshot(snapshot_output, &monitoredGpus, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    write_snapshot(snapshot_output, &monitoredGpus, cli);
     // Deliver JSON to pipes before waiting for SDK workers during shutdown.
     fflush(snapshot_output);
   } while (cli->loop_snapshot && !signal_exit);

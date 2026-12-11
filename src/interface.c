@@ -3757,7 +3757,7 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
                     const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
 
-  fprintf(output, "[\n");
+  fprintf(output, "{\n \"nvtop_snapshot_format_version\": %d,\n \"devices\": [\n", NVTOP_SNAPSHOT_FORMAT_VERSION);
   list_for_each_entry(device, devices, list) {
     const char *indent_level_two = "  ";
     const char *indent_level_four = "   ";
@@ -4295,6 +4295,5 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
     else
       fprintf(output, "%s},\n", indent_level_two);
   }
-  fprintf(output, "]\n");
-  fflush(output);
+  fprintf(output, " ]\n}\n");
 }
