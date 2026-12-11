@@ -52,7 +52,7 @@ static bool first_devices(const char *document, struct gpu_info devices[], unsig
   if (!parse(document, &update) || update.device_count != count)
     return false;
   for (unsigned i = 0; i < count; ++i)
-    snapshot_move_device(&devices[i], &update.devices[i]);
+    replay_take_device(&devices[i], &update.devices[i]);
   snapshot_free(&update);
   return true;
 }
@@ -126,14 +126,18 @@ static int test_missing_and_extra(void) {
   save_current_data_to_ring(&shown, &interface);
   CHECK(gpu_samples(&interface, 0) == 2 && gpu_samples(&interface, 1) == 1);
 
-  CHECK(
-      apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\"}, {\"device_name\": \"C\", \"pci\": \"0000:03:00.0\"},"
-            " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"22%\"}]",
-            devices, 2, &input));
+  CHECK(apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"processes\": []},"
+              " {\"device_name\": \"C\", \"pci\": \"0000:03:00.0\"},"
+              " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"22%\"}]",
+              devices, 2, &input));
   // Left out, C is not counted: it joins once devices can be added
   CHECK(!devices[1].imported->missing && gpu_util(&devices[1]) == 22 && input.unmatched_devices == 0);
+  // Listed without a single reading, as the aggregator writes a source it
+  // lost, A is shown like a missing device and records no sample, even with
+  // its empty process list
+  CHECK(devices[0].imported->missing && strcmp(devices[0].static_info.device_name, "A") == 0);
   save_current_data_to_ring(&shown, &interface);
-  CHECK(gpu_samples(&interface, 0) == 3 && gpu_samples(&interface, 1) == 2);
+  CHECK(gpu_samples(&interface, 0) == 2 && gpu_samples(&interface, 1) == 2);
   interface_free_ring_buffer(&interface.saved_data_ring);
   clear_devices(devices, 2);
   return EXIT_SUCCESS;
