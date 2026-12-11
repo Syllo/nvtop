@@ -240,8 +240,11 @@ man nvtop
 ```
 
 For scripting, `nvtop --snapshot` (`-s`) prints a JSON snapshot and
-`nvtop --loop` (`-l`) prints snapshots repeatedly. Snapshots report both GPU
-temperatures, as `temp` and `hotspot_temp`.
+`nvtop --loop` (`-l`) prints snapshots repeatedly. Each snapshot is an object
+with the format version, `nvtop_snapshot_format_version`, and the list of
+`devices`. The format version changes only when keys are removed or renamed, or
+values change meaning; new keys can appear without it changing. Snapshots
+report both GPU temperatures, as `temp` and `hotspot_temp`.
 
 ### Reading the Display
 

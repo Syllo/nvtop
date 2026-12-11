@@ -203,7 +203,8 @@ int main(int argc, char **argv) {
   CHECK(!strstr(json, "SDK "));
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none")) {
-    CHECK(result == EXIT_SUCCESS && strcmp(json, "[]\n") == 0);
+    CHECK(result == EXIT_SUCCESS &&
+          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": [\n ]\n}\n") == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }

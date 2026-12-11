@@ -65,6 +65,15 @@ int interface_update_interval(const struct nvtop_interface *interface);
 
 bool show_information_messages(unsigned num_messages, const char **messages);
 
+// The nvtop_snapshot_format_version that print_snapshot writes. It changes
+// only when a reader cannot tell the difference on its own: a key removed or
+// renamed, a value with another unit or meaning. A key added keeps the
+// version, since its absence tells the snapshots written before it.
+#define NVTOP_SNAPSHOT_FORMAT_VERSION 1
+
+// Writes the devices as one JSON object,
+// {"nvtop_snapshot_format_version": ..., "devices": [...]}, starting with a '{'
+// at the beginning of a line and indenting the rest
 void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
                     const nvtop_interface_option *process_filter_options);
 

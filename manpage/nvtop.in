@@ -73,7 +73,9 @@ Print the help and exit.
 Output the current GPU stats without ncurses, then exit (useful for scripting). Like the other snapshot settings, the process list ignores the configuration file: only the \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR filters of the command line apply.
 .TP
 .BR \-l ", " \-\-loop
-Keep outputting the current GPU stats without ncurses in a loop.
+Keep outputting the current GPU stats without ncurses in a loop, one snapshot after the other.
+.IP
+Each snapshot is a JSON object holding \fBnvtop_snapshot_format_version\fR, an integer, and \fBdevices\fR, the list of the devices and their stats. \fBnvtop_snapshot_format_version\fR changes only when the meaning of the output changes in a way a program reading it cannot detect on its own: a key removed or renamed, or a value given in another unit or with another meaning. Keys can be added without changing it, since a program can see whether a key is there.
 .TP
 .BR \-t ", " \-\-type =\fItype\fR
 Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). When given more than once, the last one applies. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.

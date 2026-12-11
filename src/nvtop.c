@@ -396,8 +396,8 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     return EXIT_FAILURE;
   }
   if (allDevCount == 0) {
-    // Keep the output valid JSON: an empty list of devices
-    fprintf(snapshot_output, "[]\n");
+    // Keep the output valid JSON: a snapshot without devices
+    print_snapshot(snapshot_output, &monitoredGpus, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
     fprintf(stderr, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
