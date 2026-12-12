@@ -240,8 +240,26 @@ man nvtop
 ```
 
 For scripting, `nvtop --snapshot` (`-s`) prints a JSON snapshot and
-`nvtop --loop` (`-l`) prints snapshots repeatedly. Snapshots report both GPU
-temperatures, as `temp` and `hotspot_temp`.
+`nvtop --loop` (`-l`) prints snapshots repeatedly, as a JSON text sequence
+(RFC 7464): each snapshot is between two record separators (RS, `0x1E`), which
+`jq --seq` reads. Each snapshot is an object
+with the format version, `nvtop_snapshot_format_version`, and the list of
+`devices`. The format version changes only when keys are removed or renamed, or
+values change meaning; new keys can appear without it changing. Snapshots
+report both GPU temperatures, as `temp` and `hotspot_temp`.
+
+`nvtop --replay` (`-R`) shows the snapshots of `-l` in the interface instead of
+the local devices, from a file, a named pipe or `-` for stdin. For example, to
+watch the devices of another machine:
+
+```bash
+nvtop -R <(ssh -n host nvtop -l -d 10)
+```
+
+Run `ssh` with `-n`, or it reads the keys meant for nvtop. `-l` writes every
+0.1 s by default and the interface refreshes every second: give both the same
+`-d` to replay a recording at its pace. The processes of a replay belong to the
+other machine and cannot be killed.
 
 ### Reading the Display
 

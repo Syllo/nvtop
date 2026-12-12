@@ -25,7 +25,16 @@ elseif(APPLE)
   set(nvtop_process_info_sources get_process_info_mac.c get_process_info_mac_utils.c extract_processinfo_mac.c)
 endif()
 
-add_executable(nvtop nvtop.c ${nvtop_interface_sources} ${nvtop_process_info_sources})
+# Reading back the snapshots of nvtop -l, for the replay mode
+set(nvtop_snapshot_reader_sources snapshot_reader.c cJSON.c)
+# cJSON is kept as released: do not warn about its code with the debug options
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-Wno-float-equal compiler_has_Wno_float_equal)
+if(compiler_has_Wno_float_equal)
+  set_source_files_properties(cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-float-equal)
+endif()
+
+add_executable(nvtop nvtop.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
 
 if(NVTOP_BUILD_LAYOUT_PREVIEW)
   add_executable(nvtop-layout-preview

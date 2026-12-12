@@ -12,6 +12,7 @@ nvtop \- interactive GPU process viewer
 \fR[\fB\-d\fR \fIdelay\fR]
 \fR[\fB\-c\fR \fIconfig-file\fR]
 \fR[\fB\-E\fR \fIseconds\fR]
+\fR[\fB\-R\fR \fIpath\fR]
 
 .SH DESCRIPTION
 nvtop is a ncurses\-based GPU status viewer for AMD, Intel and NVIDIA GPUs.
@@ -73,7 +74,18 @@ Print the help and exit.
 Output the current GPU stats without ncurses, then exit (useful for scripting). Like the other snapshot settings, the process list ignores the configuration file: only the \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR filters of the command line apply.
 .TP
 .BR \-l ", " \-\-loop
-Keep outputting the current GPU stats without ncurses in a loop.
+Keep outputting the current GPU stats without ncurses in a loop, one snapshot after the other, as a JSON text sequence (RFC 7464): each snapshot is between two record separators (RS, 0x1E), which \fBjq \-\-seq\fR reads.
+.IP
+Each snapshot is a JSON object holding \fBnvtop_snapshot_format_version\fR, an integer, and \fBdevices\fR, the list of the devices and their stats. \fBnvtop_snapshot_format_version\fR changes only when the meaning of the output changes in a way a program reading it cannot detect on its own: a key removed or renamed, or a value given in another unit or with another meaning. Keys can be added without changing it, since a program can see whether a key is there.
+.TP
+.BR \-R ", " \-\-replay =\fIpath\fR
+Show the GPU stats written by \fB\-l\fR instead of those of the local devices. Any other input, such as the output of \fB\-s\fR, is refused. \fIpath\fR is a file, a named pipe, or \fB\-\fR to read stdin, in which case the keyboard is read from the terminal. A file is shown one update per refresh interval; from anything else, each refresh shows the latest update received. The devices are those of the first update, and nvtop exits once the input ends. The processes belong to the system that wrote the stats, so they cannot be killed.
+.IP
+\fB\-l\fR writes an update every 0.1 s unless given \fB\-d\fR, while the interface refreshes at its own interval, 1 s by default. With the defaults, a recording thus replays ten times slower than it was written, and from a pipe only one update out of ten is shown. Give both the same \fB\-d\fR to avoid it. The program writing the stats must not read the terminal, or it takes the keys meant for nvtop: run \fBssh\fR with \fB\-n\fR. For example, to show the devices of another machine:
+.RS
+.PP
+nvtop \-R <(ssh \-n host nvtop \-l \-d 10)
+.RE
 .TP
 .BR \-t ", " \-\-type =\fItype\fR
 Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). When given more than once, the last one applies. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.

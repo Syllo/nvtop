@@ -82,6 +82,9 @@ static void refresh_device(struct gpu_info *device) {
   SET_GPUINFO_DYNAMIC(dynamic, free_memory, (16ULL << 30) - (160ULL << 20));
   SET_GPUINFO_DYNAMIC(dynamic, encoder_rate, 16);
   SET_GPUINFO_DYNAMIC(dynamic, decoder_rate, 27);
+  // A vendor clock name that JSON has to escape
+  if (mode("clock"))
+    gpuinfo_add_extra_clock(dynamic, "a\"b", 900, false);
   if (video()) {
     SET_GPUINFO_DYNAMIC(dynamic, gpu_util_rate, 45);
     return;
@@ -129,7 +132,7 @@ static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
       return false;
   }
   register_gpu_vendor(&test_vendor);
-  num_devices = mode("dual") ? 2 : 1;
+  num_devices = mode("none") ? 0 : mode("dual") ? 2 : 1;
   *count = num_devices;
   for (unsigned i = 0; i < num_devices; ++i) {
     test_devices[i].vendor = &test_vendor;
@@ -198,6 +201,13 @@ int main(int argc, char **argv) {
   CHECK(!ferror(diagnostics) && feof(diagnostics));
   fclose(diagnostics);
   CHECK(!strstr(json, "SDK "));
+  // Without devices, the output stays valid JSON and the message goes to stderr
+  if (mode("none")) {
+    CHECK(result == EXIT_SUCCESS &&
+          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": [\n ]\n}\n") == 0);
+    CHECK(strstr(diagnostic_text, "No GPU to monitor."));
+    return EXIT_SUCCESS;
+  }
   if (logging()) {
     CHECK(strstr(diagnostic_text, "SDK initialization diagnostic"));
     CHECK(strstr(diagnostic_text, "SDK descriptor diagnostic"));
@@ -206,6 +216,11 @@ int main(int argc, char **argv) {
   }
   CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
   CHECK(strstr(json, "\"mem_util\": \"1%\""));
+  // What the interface takes from the vendor and the backend queries
+  CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));
+  CHECK(strstr(json, "\"memory_shared_with_host\": false,\n") && strstr(json, "\"mem_temp_sensor\": false,\n"));
+  CHECK(strstr(json, "\"ecc_supported\": false,\n") && !strstr(json, "\"nvlink\"") &&
+        !strstr(json, "secondary_clocks"));
   if (video()) {
     CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
     CHECK(strstr(json, "\"gpu_util\": \"45%\""));
@@ -239,11 +254,19 @@ int main(int argc, char **argv) {
       CHECK(strstr(json, mode("idle") ? "\"hmx\": \"0%\"" : "\"hmx\": \"73%\""));
       CHECK(strstr(json, mode("idle") ? "\"gpu_util\": \"0%\"" : "\"gpu_util\": \"57%\""));
       CHECK(elapsed_ms == (continuous() ? 300 : 100));
+      if (mode("clock"))
+        CHECK(strstr(json, "\"a\\\"b_clock\": \"900MHz\","));
       if (mode("dual"))
         CHECK(strstr(json, "\"hvx\": \"25%\"") && strstr(json, "\"gpu_util\": \"50%\""));
     }
   }
   CHECK(occurrences(json, "\"device_name\"") == (continuous() ? 3 : num_devices));
+  // -l writes a JSON text sequence, each snapshot between two RS; -s one JSON
+  // text
+  if (continuous())
+    CHECK(json[0] == '\x1e' && occurrences(json, "\x1e{\n") == 3 && occurrences(json, "}\n\x1e") == 3);
+  else
+    CHECK(!strchr(json, '\x1e') && json[0] == '{');
   if (argc >= 3 && strcmp(argv[2], "--emit") == 0)
     fputs(json, stdout);
   return EXIT_SUCCESS;
