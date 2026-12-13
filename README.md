@@ -240,8 +240,29 @@ man nvtop
 ```
 
 For scripting, `nvtop --snapshot` (`-s`) prints a JSON snapshot and
-`nvtop --loop` (`-l`) prints snapshots repeatedly. Snapshots report both GPU
-temperatures, as `temp` and `hotspot_temp`.
+`nvtop --loop` (`-l`) prints snapshots repeatedly, as a JSON text sequence
+(RFC 7464): each snapshot is between two record separators (RS, `0x1E`), which
+`jq --seq` reads. Each snapshot is an object
+with the format version, `nvtop_snapshot_format_version`, and the list of
+`devices`. The format version changes only when keys are removed or renamed, or
+values change meaning; new keys can appear without it changing. Snapshots
+report both GPU temperatures, as `temp` and `hotspot_temp`. Measurements are
+JSON numbers in SI units (temperatures in millikelvin, clocks in hertz, power in
+milliwatts, memory in bytes); [docs/snapshot-format.md](docs/snapshot-format.md)
+describes every key.
+
+`nvtop --replay` (`-R`) shows the snapshots of `-l` in the interface instead of
+the local devices, from a file, a named pipe or `-` for stdin. For example, to
+watch the devices of another machine:
+
+```bash
+nvtop -R <(ssh -n host nvtop -l -d 10)
+```
+
+Run `ssh` with `-n`, or it reads the keys meant for nvtop. `-l` writes every
+0.1 s by default and the interface refreshes every second: give both the same
+`-d` to replay a recording at its pace. The processes of a replay belong to the
+other machine and cannot be killed.
 
 ### Reading the Display
 
@@ -267,9 +288,9 @@ changes the interactive display: snapshots always report the device memory in
 `system_free_memory`.
 
 `SYS-FAN` indicates that an integrated device has no fan of its own and relies
-on system cooling (snapshots report `"System Fan"`). Versions up to 3.4.0 showed
-`CPU-FAN` / `"CPU Fan"` instead. Metrics the hardware or driver does not
-provide appear as `N/A`.
+on system cooling (snapshots report `integrated_graphics` without `fan_speed` or
+`fan_rpm`). Versions up to 3.4.0 showed `CPU-FAN` instead. Metrics the hardware
+or driver does not provide appear as `N/A`.
 
 ## GPU and Accelerator Support
 

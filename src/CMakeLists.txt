@@ -8,6 +8,8 @@ configure_file(
 # The interface and the process information, shared with the layout preview
 set(nvtop_interface_sources
   interface.c
+  process_filter.c
+  json/snapshot_writer.c
   interface_layout_selection.c
   interface_options.c
   interface_setup_win.c
@@ -25,14 +27,22 @@ elseif(APPLE)
   set(nvtop_process_info_sources get_process_info_mac.c get_process_info_mac_utils.c extract_processinfo_mac.c)
 endif()
 
-add_executable(nvtop nvtop.c ${nvtop_interface_sources} ${nvtop_process_info_sources})
+# Reading back the snapshots of nvtop -l, for the replay mode
+set(nvtop_snapshot_reader_sources json/snapshot_reader.c json/cJSON.c)
+# cJSON is kept as released: do not warn about its code with the debug options
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-Wno-float-equal compiler_has_Wno_float_equal)
+if(compiler_has_Wno_float_equal)
+  set_source_files_properties(json/cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-float-equal)
+endif()
+
+add_executable(nvtop nvtop.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
 
 if(NVTOP_BUILD_LAYOUT_PREVIEW)
   add_executable(nvtop-layout-preview
     layout_preview.c
     ${nvtop_interface_sources}
     ${nvtop_process_info_sources}
-    nvlink_nvidia_disabled.c
   )
   target_include_directories(nvtop-layout-preview PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
   target_compile_definitions(nvtop-layout-preview PRIVATE _GNU_SOURCE)
@@ -71,8 +81,6 @@ endif()
 
 if(NVIDIA_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_nvidia.c)
-else()
-  target_sources(nvtop PRIVATE nvlink_nvidia_disabled.c)
 endif()
 
 if(ASCEND_SUPPORT)

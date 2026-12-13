@@ -63,10 +63,11 @@ bool interface_is_typing_text(const struct nvtop_interface *interface);
 
 int interface_update_interval(const struct nvtop_interface *interface);
 
-bool show_information_messages(unsigned num_messages, const char **messages);
+// Replaces the hostname shown at the right end of the shortcut bar; an empty
+// label shows nothing there
+void interface_set_shortcut_bar_label(const char *label);
 
-void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
-                    const nvtop_interface_option *process_filter_options);
+bool show_information_messages(unsigned num_messages, const char **messages);
 
 void apply_plot_colors(const unsigned char plot_color_idx[MAX_LINES_PER_PLOT]);
 

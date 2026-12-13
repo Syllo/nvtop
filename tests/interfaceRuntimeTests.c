@@ -59,7 +59,7 @@ static void initialize_gpu(struct gpu_info *gpu, unsigned id, unsigned extra_row
   snprintf(gpu->static_info.device_name, sizeof(gpu->static_info.device_name), "Test GPU %u", id);
   SET_VALID(gpuinfo_device_name_valid, gpu->static_info.valid);
   SET_GPUINFO_STATIC(&gpu->static_info, n_shared_cores, 80);
-  SET_GPUINFO_STATIC(&gpu->static_info, l2cache_size, 6144);
+  SET_GPUINFO_STATIC(&gpu->static_info, l2cache_size, 6144 * 1024);
   SET_GPUINFO_STATIC(&gpu->static_info, n_exec_engines, 4);
   struct gpuinfo_dynamic_info *info = &gpu->dynamic_info;
   info->extra_clock_count = extra_rows == 3 ? MAX_EXTRA_CLOCK_DOMAINS : 5;
@@ -220,6 +220,44 @@ static bool check_narrow_title(unsigned devices, bool valid_name) {
   CHECK((mvwinch(plot, 0, getmaxx(plot) - 1) & A_CHARTEXT) == (ACS_URCORNER & A_CHARTEXT));
   CHECK((mvwinch(plot, 0, getmaxx(plot) - 2) & A_CHARTEXT) == (ACS_HLINE & A_CHARTEXT));
   CHECK(getmaxy(interface->plots[0].plot_window) == 5);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// The NVLink fields of a device header: the throughput of the one direction
+// reported, and each error count on its own, N/A when not reported, in the
+// fixed width of the error field
+static bool check_nvlink_rows(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  LIST_HEAD(device_list);
+  initialize_gpu(&gpu, 0, 1);
+  SET_GPUINFO_STATIC(&gpu.static_info, nvlink_link_count, 4);
+  SET_GPUINFO_STATIC(&gpu.static_info, nvlink_version, 4);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_rx, 2048);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_flit_errors, 3);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_crc_errors, 0);
+  list_add_tail(&gpu.list, &device_list);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &device_list, &options);
+  options.has_gpu_info_bar = true;
+  options.hide_processes_list = true;
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(nvtop_probe_nvlink_list(&device_list));
+  interface = initialize_curses(1, 1, interface_largest_gpu_name(&device_list), options);
+  draw_gpu_info_ncurses(1, &device_list, interface);
+  const struct device_window *dev = &interface->devices_win[0];
+  CHECK(dev->nvlink_info && dev->nvlink_errors);
+  char text[64] = {0};
+  mvwinnstr(dev->nvlink_info, 0, 0, text, sizeof(text) - 1);
+  CHECK(strncmp(text, "NVL4 4x 2.000 MiB/s", strlen("NVL4 4x 2.000 MiB/s")) == 0);
+  CHECK(getmaxx(dev->nvlink_errors) == 33);
+  memset(text, 0, sizeof(text));
+  mvwinnstr(dev->nvlink_errors, 0, 0, text, sizeof(text) - 1);
+  CHECK(strncmp(text, "NVL FL:00003 EE:N/A   CR:00000", strlen("NVL FL:00003 EE:N/A   CR:00000")) == 0);
 cleanup:
   if (interface)
     clean_ncurses(interface);
@@ -858,6 +896,11 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  // Last: the NVLink probe keeps its flags for the layouts that follow
+  if (!check_nvlink_rows()) {
+    fprintf(stderr, "NVLink rows check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   printf("%u runtime layout checks passed\n", cases);

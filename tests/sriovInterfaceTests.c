@@ -3,6 +3,7 @@
 // Check the tree of the process list: the order of its rows, the selection,
 // which also goes over the rows of the devices and VFs, and how the rows are drawn.
 #include "../src/interface.c"
+#include "../src/process_filter.c"
 
 #include <locale.h>
 

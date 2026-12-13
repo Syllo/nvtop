@@ -76,6 +76,10 @@ typedef struct nvtop_interface_option_struct {
   bool hide_device_headers;                         // Hide the device information panels
   bool hide_plots;                                  // Hide charts while keeping the selected metrics
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
+  // The processes come from another system (replay): their PIDs are not those
+  // of local processes, so nothing may signal them or compare them with the
+  // PID of nvtop. Not saved to the config file.
+  bool imported_processes;
   bool show_graphical_processes;                    // Show the processes doing graphics work
   bool show_compute_processes;                      // Show the processes doing compute work
   char filter_user_name[64];                        // Show only this user processes, empty string for all users

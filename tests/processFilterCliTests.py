@@ -17,7 +17,9 @@ class ProcessFilterCliTests(unittest.TestCase):
             [NVTOP, "--snapshot", *arguments], capture_output=True, text=True, timeout=5
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        snapshot = json.loads(result.stdout)
+        self.assertEqual(snapshot["nvtop_snapshot_format_version"], 1)
+        return snapshot["devices"]
 
     def assert_processes(self, snapshot, expected):
         self.assertEqual(len(snapshot), 2)
@@ -92,16 +94,16 @@ class ProcessFilterCliTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
-            # Each snapshot ends with a line containing just the closing ']'.
+            # A JSON text sequence (RFC 7464): each snapshot is between two
+            # record separators, the one after it right after its closing '}'.
             for _ in range(2):
-                lines = []
-                while True:
-                    line = process.stdout.readline()
-                    self.assertTrue(line, "Snapshot loop stopped unexpectedly")
-                    lines.append(line)
-                    if line == "]\n":
-                        break
-                snapshot = json.loads("".join(lines))
+                text = ""
+                while not text.endswith("}\n\x1e"):
+                    character = process.stdout.read(1)
+                    self.assertTrue(character, "Snapshot loop stopped unexpectedly")
+                    text += character
+                self.assertTrue(text.startswith("\x1e{"))
+                snapshot = json.loads(text.strip("\x1e"))["devices"]
                 self.assert_processes(snapshot, [2, 5, 6])
             process.send_signal(signal.SIGINT)
             _, errors = process.communicate(timeout=5)
