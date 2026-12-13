@@ -18,7 +18,7 @@ static char *snapshot(struct list_head *devices) {
   FILE *out = tmpfile();
   if (!out)
     return NULL;
-  print_snapshot(out, devices, false, true, NULL);
+  print_snapshot(out, devices, true, NULL);
   fflush(out);
   long size = ftell(out);
   char *text = size >= 0 ? calloc((size_t)size + 1, 1) : NULL;
@@ -79,7 +79,7 @@ int main(void) {
     CHECK(json);
     CHECK(strstr(json, "\"gpu_clock\": null"));
     CHECK(strstr(json, "\"mem_clock\": null"));
-    CHECK(strstr(json, "\"mem_clock_max\": \"2000MHz\""));
+    CHECK(strstr(json, "\"mem_clock_max\": 2000000000,"));
     CHECK(strstr(json,
                  device.runtime_state == gpu_runtime_state_suspended ? "\"suspended\": true" : "\"suspended\": false"));
     CHECK(strstr(json, device.runtime_state == gpu_runtime_state_suspending ? "\"suspending\": true"

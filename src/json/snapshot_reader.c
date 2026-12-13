@@ -115,40 +115,46 @@ enum snapshot_frame_result snapshot_framer_next(struct snapshot_framer *framer, 
 }
 
 /*
- * The values of the snapshot carry their unit, as print_snapshot writes them:
- * "42%", "1350MHz", "250000mW", "50C", "1200RPM", "8KiB/s", or a plain decimal
- * string for the byte counts.
+ * The values of the snapshot are JSON numbers in SI units (see
+ * docs/snapshot-format.md), converted back to the units of the device data.
  */
 
 static const cJSON *member(const cJSON *object, const char *key) {
   return cJSON_GetObjectItemCaseSensitive(object, key);
 }
 
-// A decimal number followed by exactly suffix
-static bool parse_suffixed(const char *text, const char *suffix, unsigned long long max, unsigned long long *value) {
-  if (!text || *text < '0' || *text > '9')
+// A value rounded to the nearest integer, when it is not negative and that
+// integer is at most max
+static bool round_in_range(double value, unsigned long long max, unsigned long long *rounded) {
+  if (!(value >= 0.))
     return false;
-  errno = 0;
-  char *end;
-  unsigned long long parsed = strtoull(text, &end, 10);
-  if (errno == ERANGE || parsed > max || strcmp(end, suffix) != 0)
+  // The limits used here are 2^n - 1, so max + 1 as a double is exactly 2^n:
+  // below 2^53 the sum is exact, and ULLONG_MAX already rounds to 2^64
+  double nearest = value + 0.5;
+  if (!(nearest < (double)max + 1.))
     return false;
-  *value = parsed;
+  *rounded = (unsigned long long)nearest;
   return true;
 }
 
-static bool read_suffixed(const cJSON *object, const char *key, const char *suffix, unsigned long long max,
-                          unsigned long long *value) {
-  const cJSON *item = member(object, key);
-  return cJSON_IsString(item) && parse_suffixed(item->valuestring, suffix, max, value);
+// A number divided by unit and rounded to the nearest integer
+static bool read_scaled(const cJSON *item, double unit, unsigned long long max, unsigned long long *value) {
+  return cJSON_IsNumber(item) && round_in_range(item->valuedouble / unit, max, value);
 }
 
+static bool read_in_unit(const cJSON *object, const char *key, double unit, unsigned *value) {
+  unsigned long long scaled;
+  if (!read_scaled(member(object, key), unit, UINT_MAX, &scaled))
+    return false;
+  *value = (unsigned)scaled;
+  return true;
+}
+
+// A count, or a value in the unit of the device data already: milliwatts,
+// RPM, or a percentage that can go above 100 like the CPU usage of a process
+// using several cores
 static bool read_number(const cJSON *object, const char *key, unsigned *value) {
-  const cJSON *item = member(object, key);
-  if (!cJSON_IsNumber(item) || !(item->valuedouble >= 0.) || item->valuedouble > (double)UINT_MAX)
-    return false;
-  *value = (unsigned)item->valuedouble;
-  return true;
+  return read_in_unit(object, key, 1., value);
 }
 
 static bool read_bool(const cJSON *object, const char *key) { return cJSON_IsTrue(member(object, key)); }
@@ -196,72 +202,48 @@ static char *read_string_copy(const cJSON *object, const char *key) {
 
 // Percentages above 100 are not something the meters can show
 static bool read_percent(const cJSON *object, const char *key, unsigned *value) {
-  unsigned long long parsed;
-  if (!read_suffixed(object, key, "%", ULLONG_MAX, &parsed))
+  if (!read_number(object, key, value))
     return false;
-  *value = parsed > 100 ? 100 : (unsigned)parsed;
+  if (*value > 100)
+    *value = 100;
   return true;
 }
 
-static bool read_unsigned(const cJSON *object, const char *key, const char *suffix, unsigned *value) {
-  unsigned long long parsed;
-  if (!read_suffixed(object, key, suffix, UINT_MAX, &parsed))
-    return false;
-  *value = (unsigned)parsed;
-  return true;
-}
-
+// Written in Hz, read in MHz
 static bool read_mhz(const cJSON *object, const char *key, unsigned *value) {
-  return read_unsigned(object, key, "MHz", value);
+  return read_in_unit(object, key, 1e6, value);
 }
 
-static bool read_milliwatts(const cJSON *object, const char *key, unsigned *value) {
-  return read_unsigned(object, key, "mW", value);
-}
-
-static bool read_rpm(const cJSON *object, const char *key, unsigned *value) {
-  return read_unsigned(object, key, "RPM", value);
-}
-
+// Written in bytes per second, read in KiB/s
 static bool read_kib_per_second(const cJSON *object, const char *key, unsigned *value) {
-  return read_unsigned(object, key, "KiB/s", value);
-}
-
-static bool read_bytes(const cJSON *object, const char *key, unsigned long long *value) {
-  return read_suffixed(object, key, "", ULLONG_MAX, value);
+  return read_in_unit(object, key, 1024., value);
 }
 
 static bool read_kib_per_second_long(const cJSON *object, const char *key, unsigned long long *value) {
-  return read_suffixed(object, key, "KiB/s", ULLONG_MAX, value);
+  return read_scaled(member(object, key), 1024., ULLONG_MAX, value);
 }
 
-// A percentage that can go above 100, as the CPU usage of a process using
-// several cores
-static bool read_uncapped_percent(const cJSON *object, const char *key, unsigned *value) {
-  return read_unsigned(object, key, "%", value);
+// Byte counts, and the other counts too large for an unsigned
+static bool read_bytes(const cJSON *object, const char *key, unsigned long long *value) {
+  return read_scaled(member(object, key), 1., ULLONG_MAX, value);
 }
 
 static bool read_host_memory(const cJSON *object, const char *key, unsigned long *value) {
   unsigned long long bytes;
-  if (!read_suffixed(object, key, "", ULONG_MAX, &bytes))
+  if (!read_scaled(member(object, key), 1., ULONG_MAX, &bytes))
     return false;
   *value = (unsigned long)bytes;
   return true;
 }
 
-// In degrees Celsius, the unit of the device data, whichever unit the
-// snapshot was written in (nvtop -f writes Fahrenheit)
+// Written in millikelvin, read in degrees Celsius. Below 0°C does not fit the
+// field.
 static bool read_temperature(const cJSON *object, const char *key, unsigned *celsius) {
+  const cJSON *item = member(object, key);
   unsigned long long value;
-  if (read_suffixed(object, key, "C", UINT_MAX, &value)) {
-    *celsius = (unsigned)value;
-    return true;
-  }
-  if (!read_suffixed(object, key, "F", UINT_MAX, &value))
+  if (!cJSON_IsNumber(item) || !round_in_range((item->valuedouble - 273150.) / 1000., UINT_MAX, &value))
     return false;
-  // Rounded to the nearest degree, which gives back the Celsius value the
-  // Fahrenheit one was computed from. Below 0°C does not fit the field.
-  *celsius = value <= 32 ? 0 : (unsigned)(((value - 32) * 10 + 9) / 18);
+  *celsius = (unsigned)value;
   return true;
 }
 
@@ -299,7 +281,7 @@ static void read_extra_clocks(const cJSON *object, struct gpuinfo_dynamic_info *
     size_t name_length = key_length - suffix_length;
     unsigned long long speed;
     if (name_length >= EXTRA_CLOCK_NAME_LEN || dynamic_info->extra_clock_count >= MAX_EXTRA_CLOCK_DOMAINS ||
-        !cJSON_IsString(item) || !parse_suffixed(item->valuestring, "MHz", UINT_MAX, &speed))
+        !read_scaled(item, 1e6, UINT_MAX, &speed))
       continue;
     struct gpuinfo_extra_clock *clock = &dynamic_info->extra_clocks[dynamic_info->extra_clock_count++];
     memcpy(clock->name, key, name_length);
@@ -374,7 +356,7 @@ static void read_sriov_function(const cJSON *object, bool encode_decode_shared, 
 // Returns false for a process without a PID, which is no process to show
 static bool read_process(const cJSON *object, const struct gpu_info *device, struct gpu_process *process) {
   unsigned long long pid;
-  if (!read_suffixed(object, "pid", "", INT_MAX, &pid))
+  if (!read_scaled(member(object, "pid"), 1., INT_MAX, &pid))
     return false;
   process->pid = (pid_t)pid;
   unsigned function;
@@ -401,7 +383,7 @@ static bool read_process(const cJSON *object, const struct gpu_info *device, str
   READ_PROCESS(read_percent, "gpu_usage", gpu_usage);
   READ_PROCESS(read_bytes, "gpu_mem_bytes_alloc", gpu_memory_usage);
   READ_PROCESS(read_percent, "gpu_mem_usage", gpu_memory_percentage);
-  READ_PROCESS(read_uncapped_percent, "cpu_usage", cpu_usage);
+  READ_PROCESS(read_number, "cpu_usage", cpu_usage);
   READ_PROCESS(read_host_memory, "host_mem_bytes", cpu_memory_res);
   if (device->static_info.encode_decode_shared) {
     READ_PROCESS(read_percent, "encode_decode", decode_usage);
@@ -474,13 +456,12 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   READ_DYNAMIC(read_temperature, "temp", gpu_temp);
   READ_DYNAMIC(read_temperature, "hotspot_temp", gpu_hotspot_temp);
   READ_DYNAMIC(read_temperature, "mem_temp", mem_temp);
-  // A percentage, or the RPM when the device does not give one. Integrated
-  // devices without a fan of their own write "System Fan".
+  // Integrated devices without a fan of their own have neither, and show the
+  // system fan from integrated_graphics
   READ_DYNAMIC(read_percent, "fan_speed", fan_speed);
-  READ_DYNAMIC(read_rpm, "fan_speed", fan_rpm);
-  READ_DYNAMIC(read_rpm, "fan_rpm", fan_rpm);
-  READ_DYNAMIC(read_milliwatts, "power_draw", power_draw);
-  READ_DYNAMIC(read_milliwatts, "power_draw_max", power_draw_max);
+  READ_DYNAMIC(read_number, "fan_rpm", fan_rpm);
+  READ_DYNAMIC(read_number, "power_draw", power_draw);
+  READ_DYNAMIC(read_number, "power_draw_max", power_draw_max);
   if (read_bool(object, "suspended"))
     device->runtime_state = gpu_runtime_state_suspended;
   else if (read_bool(object, "suspending"))

@@ -171,7 +171,7 @@ static int test_parse_limits(void) {
     length += (size_t)snprintf(document + length, size - length, "%s{\"function\": %u}", i ? "," : "", i);
   length += (size_t)snprintf(document + length, size - length, "], \"processes\": [");
   for (unsigned i = 0; i < SNAPSHOT_MAX_PROCESSES + 5; ++i)
-    length += (size_t)snprintf(document + length, size - length, "%s{\"pid\": \"%u\"}", i ? "," : "", i + 1);
+    length += (size_t)snprintf(document + length, size - length, "%s{\"pid\": %u}", i ? "," : "", i + 1);
   length += (size_t)snprintf(document + length, size - length, "]}]}");
   CHECK(length < size);
   CHECK(snapshot_parse(document, length, &snapshot, &error));
@@ -225,12 +225,14 @@ static int test_parse_format(void) {
   return EXIT_SUCCESS;
 }
 
-// Values of an unexpected kind or unit are left invalid, like null ones
+// Values of an unexpected kind or out of range are left invalid, like null ones
 static int test_parse_unexpected(void) {
   static const char document[] =
-      SNAPSHOT("[{\"device_name\": 3, \"gpu_util\": \"42\", \"mem_util\": 12, \"temp\": \"50K\", \"mem_total\": \"-1\","
-               " \"power_draw\": \"1W\", \"fan_speed\": \"System Fan\", \"gpu_clock\": \"MHz\", \"pcie_link_gen\": -1,"
-               " \"encode\": \"150%\", \"processes\": [{\"cmdline\": \"no pid\"}, 3, {\"pid\": \"7\", \"user\": 1}]}]");
+      SNAPSHOT("[{\"device_name\": 3, \"gpu_util\": \"42\", \"mem_util\": \"12%\", \"temp\": \"324150\","
+               " \"mem_total\": -1, \"power_draw\": true, \"fan_speed\": \"System Fan\", \"fan_rpm\": [1200],"
+               " \"gpu_clock\": 4294967296e6, \"mem_clock\": -400000, \"pcie_link_gen\": -1, \"encode\": 150,"
+               " \"processes\": [{\"cmdline\": \"no pid\"}, 3, {\"pid\": \"8\"}, {\"pid\": 2147483648}, {\"pid\": -0.3},"
+               " {\"pid\": 7, \"user\": 1}]}]");
   struct snapshot snapshot;
   const char *error = NULL;
   CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
@@ -242,7 +244,7 @@ static int test_parse_unexpected(void) {
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, total_memory));
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, fan_speed));
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, fan_rpm) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_clock_speed));
-  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_link_gen));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_link_gen) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_clock_speed));
   // Percentages are capped at what the meters show
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, encoder_rate) && dynamic->encoder_rate == 100);
   // Only the process with a PID is kept
@@ -252,13 +254,54 @@ static int test_parse_unexpected(void) {
   return EXIT_SUCCESS;
 }
 
+// The SI units of the snapshot, read back in the units of the device data and
+// rounded to the nearest one
+static int test_parse_units(void) {
+  static const char document[] =
+      SNAPSHOT("[{\"temp\": 324650, \"hotspot_temp\": 324649, \"mem_temp\": 200000,"
+               " \"temp_shutdown_threshold\": 273150, \"temp_slowdown_threshold\": 274649.6, \"gpu_clock\": 1350500000, \"mem_clock\": 1349999999.5,"
+               " \"soc_clock\": 800000000, \"pcie_rx\": 1048576, \"pcie_tx\": 1535, \"power_draw\": 250000,"
+               " \"fan_rpm\": 12000, \"gpu_util\": 42.5, \"mem_total\": 9007199254740992,"
+               " \"nvlink\": {\"links\": 2, \"rx\": 2097152, \"tx\": 0}}]");
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
+  CHECK(snapshot.device_count == 1);
+  const struct gpu_info *device = &snapshot.devices[0];
+  const struct gpuinfo_dynamic_info *dynamic = &device->dynamic_info;
+  // Millikelvin to degrees Celsius, rounded once; below 0°C does not fit
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp) && dynamic->gpu_temp == 52);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_hotspot_temp) && dynamic->gpu_hotspot_temp == 51);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_shutdown_threshold) &&
+        device->static_info.temperature_shutdown_threshold == 0);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_slowdown_threshold) &&
+        device->static_info.temperature_slowdown_threshold == 1);
+  // Hz to MHz
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_clock_speed) && dynamic->gpu_clock_speed == 1351);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_clock_speed) && dynamic->mem_clock_speed == 1350);
+  CHECK(dynamic->extra_clock_count == 1 && dynamic->extra_clocks[0].speed == 800);
+  // Bytes per second to KiB/s
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_rx) && dynamic->pcie_rx == 1024);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_tx) && dynamic->pcie_tx == 1);
+  CHECK(device->imported->nvlink.has_throughput && device->imported->nvlink.aggregate_rx == 2048 &&
+        device->imported->nvlink.aggregate_tx == 0);
+  // Already in the units of the device data
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 250000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, fan_rpm) && dynamic->fan_rpm == 12000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate) && dynamic->gpu_util_rate == 43);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, total_memory) && dynamic->total_memory == 1ULL << 53);
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
 // The control characters a string can carry through its escapes are replaced:
 // C0, DEL and C1 (here U+009B, a CSI on some terminals)
 static int test_parse_control_characters(void) {
   static const char document[] = SNAPSHOT(
       "[{\"device_name\": \"GPU\\u001b[2J\\nA\", \"vendor\": \"V\\b\\t\\u007f\","
-      " \"ai\\u0007_clock\": \"5MHz\", \"secondary_clocks\": [\"ai\\u0007\"],"
-      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"run\\u009b31m \\u00e9\", \"user\": \"\\r\\u0000x\"}]}]");
+      " \"ai\\u0007_clock\": 5000000, \"secondary_clocks\": [\"ai\\u0007\"],"
+      " \"processes\": [{\"pid\": 7, \"cmdline\": \"run\\u009b31m \\u00e9\", \"user\": \"\\r\\u0000x\"}]}]");
   struct snapshot snapshot;
   const char *error = NULL;
   CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
@@ -385,7 +428,7 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_DYNAMIC(&npu->dynamic_info, system_free_memory, 20ULL << 30);
 }
 
-static int check_roundtrip(bool fahrenheit) {
+static int test_roundtrip(void) {
   LIST_HEAD(devices);
   fill_roundtrip_devices(&devices);
   nvtop_interface_option filter = {.show_graphical_processes = true, .show_compute_processes = true};
@@ -393,7 +436,7 @@ static int check_roundtrip(bool fahrenheit) {
   size_t text_length = 0;
   FILE *output = open_memstream(&text, &text_length);
   CHECK(output);
-  print_snapshot_record(output, &devices, fahrenheit, false, &filter);
+  print_snapshot_record(output, &devices, false, &filter);
   CHECK(fclose(output) == 0);
 
   struct snapshot_framer framer;
@@ -499,7 +542,7 @@ static int check_roundtrip(bool fahrenheit) {
   CHECK(npu->runtime_state == gpu_runtime_state_suspended);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, hvx_util_rate) && npu->dynamic_info.hvx_util_rate == 41);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, hmx_util_rate));
-  // "System Fan" is no fan reading
+  // An integrated device without a fan reading has none
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, fan_speed));
   CHECK(npu->dynamic_info.system_free_memory == 20ULL << 30);
   CHECK(npu->processes_query_succeeded && npu->processes_count == 0);
@@ -519,8 +562,6 @@ static int check_roundtrip(bool fahrenheit) {
   return EXIT_SUCCESS;
 }
 
-static int test_roundtrip(void) { return check_roundtrip(false); }
-static int test_roundtrip_fahrenheit(void) { return check_roundtrip(true); }
 
 // Written by nvtop -P, without processes
 static int test_parse_no_processes(void) {
@@ -548,10 +589,10 @@ static const struct {
     {"parse_invalid", test_parse_invalid},
     {"parse_format", test_parse_format},
     {"parse_unexpected", test_parse_unexpected},
+    {"parse_units", test_parse_units},
     {"parse_no_processes", test_parse_no_processes},
     {"parse_control_characters", test_parse_control_characters},
     {"roundtrip", test_roundtrip},
-    {"roundtrip_fahrenheit", test_roundtrip_fahrenheit},
 };
 
 int main(int argc, char **argv) {

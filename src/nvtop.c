@@ -405,9 +405,9 @@ static void install_signal_handlers(void) {
 // -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
 static void write_snapshot(FILE *output, struct list_head *devices, const struct nvtop_cli_options *cli) {
   if (cli->loop_snapshot)
-    print_snapshot_record(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    print_snapshot_record(output, devices, cli->hide_processes, &cli->process_filter);
   else
-    print_snapshot(output, devices, cli->use_fahrenheit, cli->hide_processes, &cli->process_filter);
+    print_snapshot(output, devices, cli->hide_processes, &cli->process_filter);
 }
 
 // Print the stats of the devices as JSON, once (-s) or at every interval (-l)

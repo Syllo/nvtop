@@ -68,11 +68,11 @@ static void clear_devices(struct gpu_info devices[], unsigned count) {
 static int test_match_order(void) {
   struct gpu_info devices[2] = {0};
   struct replay_input input = {0};
-  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"10%\"},"
-                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"20%\"}]",
+  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 10},"
+                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 20}]",
                       devices, 2));
-  CHECK(apply("[{\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"21%\"},"
-              " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"11%\"}]",
+  CHECK(apply("[{\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 21},"
+              " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 11}]",
               devices, 2, &input));
   CHECK(gpu_util(&devices[0]) == 11 && gpu_util(&devices[1]) == 21);
   CHECK(strcmp(devices[0].static_info.device_name, "A") == 0 && input.unmatched_devices == 0);
@@ -91,11 +91,11 @@ static unsigned gpu_samples(const struct nvtop_interface *interface, unsigned de
 static int test_missing_and_extra(void) {
   struct gpu_info devices[2] = {0};
   struct replay_input input = {0};
-  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"10%\"},"
-                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"20%\","
-                      " \"nvlink\": {\"version\": 4, \"links\": 18, \"rx\": \"2048KiB/s\", \"tx\": \"1024KiB/s\","
-                      " \"errors\": {\"flit\": \"5\", \"crc\": \"6\", \"ecc\": \"7\"}},"
-                      " \"processes\": [{\"pid\": \"7\", \"cmdline\": \"job\"}]}]",
+  CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 10},"
+                      " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 20,"
+                      " \"nvlink\": {\"version\": 4, \"links\": 18, \"rx\": 2097152, \"tx\": 1048576,"
+                      " \"errors\": {\"flit\": 5, \"crc\": 6, \"ecc\": 7}},"
+                      " \"processes\": [{\"pid\": 7, \"cmdline\": \"job\"}]}]",
                       devices, 2));
   CHECK(devices[1].imported->nvlink.has_throughput && devices[1].imported->nvlink_errors_valid);
   // Charts drawing the GPU% of both devices
@@ -108,7 +108,7 @@ static int test_missing_and_extra(void) {
   save_current_data_to_ring(&shown, &interface);
   CHECK(gpu_samples(&interface, 0) == 1 && gpu_samples(&interface, 1) == 1);
 
-  CHECK(apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"11%\"}]", devices, 2, &input));
+  CHECK(apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 11}]", devices, 2, &input));
   CHECK(gpu_util(&devices[0]) == 11 && !devices[0].imported->missing);
   CHECK(devices[1].imported && devices[1].imported->missing && gpu_util(&devices[1]) == 1000);
   CHECK(devices[1].processes_count == 0 && strcmp(devices[1].static_info.device_name, "B") == 0);
@@ -121,7 +121,7 @@ static int test_missing_and_extra(void) {
 
   CHECK(
       apply("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\"}, {\"device_name\": \"C\", \"pci\": \"0000:03:00.0\"},"
-            " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": \"22%\"}]",
+            " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 22}]",
             devices, 2, &input));
   CHECK(!devices[1].imported->missing && gpu_util(&devices[1]) == 22 && input.unmatched_devices == 1);
   save_current_data_to_ring(&shown, &interface);
@@ -136,11 +136,11 @@ static int test_missing_and_extra(void) {
 static int test_match_position(void) {
   struct gpu_info devices[2] = {0};
   struct replay_input input = {0};
-  CHECK(first_devices("[{\"device_name\": \"NPU\", \"gpu_util\": \"1%\"},"
-                      " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": \"2%\"}]",
+  CHECK(first_devices("[{\"device_name\": \"NPU\", \"gpu_util\": 1},"
+                      " {\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 2}]",
                       devices, 2));
-  CHECK(apply("[{\"device_name\": \"NPU renamed\", \"gpu_util\": \"3%\"},"
-              " {\"device_name\": \"A\", \"pci\": \"0000:09:00.0\", \"gpu_util\": \"4%\"}]",
+  CHECK(apply("[{\"device_name\": \"NPU renamed\", \"gpu_util\": 3},"
+              " {\"device_name\": \"A\", \"pci\": \"0000:09:00.0\", \"gpu_util\": 4}]",
               devices, 2, &input));
   CHECK(gpu_util(&devices[0]) == 3 && devices[1].imported->missing && input.unmatched_devices == 1);
   clear_devices(devices, 2);
@@ -174,7 +174,7 @@ static int test_wait_first_update(void) {
       RS "{\n \"devices\": [\n  {\"cmdline\": \"cut"            // Cut in a string
       RS SNAPSHOT("[{\"device_name\": \"X\"}]") "\n" RS         // The first one
           RS SNAPSHOT("[]") "\n" RS RS SNAPSHOT("[{}]") "\n" RS // Others
-              RS SNAPSHOT("[{\"gpu_util\": \"5%\"}]") "\n" RS;  // Then the latest
+              RS SNAPSHOT("[{\"gpu_util\": 5}]") "\n" RS;  // Then the latest
   CHECK(open_pipe_input(stream, &input, &writer));
   CHECK(replay_wait_first_update(&input, &first));
   CHECK(first.device_count == 1 && strcmp(first.devices[0].static_info.device_name, "X") == 0);
@@ -219,8 +219,8 @@ static int test_file_updates(void) {
   int fd = mkstemp(path);
   CHECK(fd >= 0);
   // The last one without the RS after it, which the end of the file closes
-  static const char stream[] = RS SNAPSHOT("[{\"gpu_util\": \"1%\"}]") "\n" RS RS SNAPSHOT(
-      "[{\"gpu_util\": \"2%\"}]") "\n" RS RS SNAPSHOT("[{\"gpu_util\": \"3%\"}]") "\n";
+  static const char stream[] = RS SNAPSHOT("[{\"gpu_util\": 1}]") "\n" RS RS SNAPSHOT(
+      "[{\"gpu_util\": 2}]") "\n" RS RS SNAPSHOT("[{\"gpu_util\": 3}]") "\n";
   CHECK(write(fd, stream, sizeof(stream) - 1) == (ssize_t)(sizeof(stream) - 1));
   close(fd);
   struct replay_input input = {.fd = open(path, O_RDONLY), .path = path, .regular_file = true};

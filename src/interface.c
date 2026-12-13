@@ -1609,7 +1609,7 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     } else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_rpm)) {
       // A real tachometer reading is more useful than the "SYS-FAN"
       // placeholder, which is only a fallback for integrated GPUs with no
-      // fan reporting (this also matches the snapshot output).
+      // fan reporting.
       if (any_device_has_nvlink_active) {
         mvwprintw(dev->fan_speed, 0, 0, "FAN%3uR",
                   device->dynamic_info.fan_rpm > 999 ? 999 : device->dynamic_info.fan_rpm);

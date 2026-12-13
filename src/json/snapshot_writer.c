@@ -31,12 +31,16 @@ static enum gpu_processing_unit snapshot_processing_unit(const struct gpu_info *
   return device->vendor ? device->vendor->processing_unit : gpu_processing_unit_gpu;
 }
 
-/*
- * The extracted temperatures are in degrees Celsius: convert them to the unit
- * the user asked for.
- */
-static unsigned snapshot_temperature(unsigned int celsius, bool use_fahrenheit) {
-  return use_fahrenheit ? celsius_to_fahrenheit(celsius) : celsius;
+// The extracted temperatures are in degrees Celsius, the snapshot has them in
+// millikelvin
+static unsigned long long snapshot_millikelvin(unsigned int celsius) { return celsius * 1000ull + 273150; }
+
+// The clocks are extracted in MHz, the snapshot has them in Hz
+static unsigned long long snapshot_hertz(unsigned int megahertz) { return megahertz * 1000000ull; }
+
+// The throughputs are extracted in KiB/s, the snapshot has them in bytes per second
+static unsigned long long snapshot_bytes_per_second(unsigned long long kibibytes_per_second) {
+  return kibibytes_per_second * 1024;
 }
 
 /*
@@ -154,7 +158,7 @@ static void print_json_string(FILE *output, const char *string) {
   fputc('"', output);
 }
 
-void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit_option, bool hide_processes_option,
+void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes_option,
                     const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
 
@@ -243,30 +247,30 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         else
           fprintf(output, "null");
         if (function->gpu_util_valid)
-          fprintf(output, ", \"%s\": \"%u%%\"", gpu_util_field, function->gpu_util_rate);
+          fprintf(output, ", \"%s\": %u", gpu_util_field, function->gpu_util_rate);
         else
           fprintf(output, ", \"%s\": null", gpu_util_field);
         if (device->static_info.encode_decode_shared) {
           if (function->decoder_valid)
-            fprintf(output, ", \"encode_decode\": \"%u%%\"", function->decoder_rate);
+            fprintf(output, ", \"encode_decode\": %u", function->decoder_rate);
           else
             fprintf(output, ", \"encode_decode\": null");
         } else {
           if (function->encoder_valid)
-            fprintf(output, ", \"encode\": \"%u%%\"", function->encoder_rate);
+            fprintf(output, ", \"encode\": %u", function->encoder_rate);
           else
             fprintf(output, ", \"encode\": null");
           if (function->decoder_valid)
-            fprintf(output, ", \"decode\": \"%u%%\"", function->decoder_rate);
+            fprintf(output, ", \"decode\": %u", function->decoder_rate);
           else
             fprintf(output, ", \"decode\": null");
         }
         if (function->total_memory_valid)
-          fprintf(output, ", \"%s\": \"%llu\"", mem_total_field, function->total_memory);
+          fprintf(output, ", \"%s\": %llu", mem_total_field, function->total_memory);
         else
           fprintf(output, ", \"%s\": null", mem_total_field);
         if (function->memory_valid)
-          fprintf(output, ", \"%s\": \"%llu\"}", mem_used_field, function->used_memory);
+          fprintf(output, ", \"%s\": %llu}", mem_used_field, function->used_memory);
         else
           fprintf(output, ", \"%s\": null}", mem_used_field);
         fprintf(output, fn + 1 < device->sriov_function_count ? ",\n" : "\n");
@@ -310,27 +314,29 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 
     // GPU Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_clock_speed))
-      fprintf(output, "%s\"%s\": \"%uMHz\",\n", indent_level_four, gpu_clock_field,
-              device->dynamic_info.gpu_clock_speed);
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, gpu_clock_field,
+              snapshot_hertz(device->dynamic_info.gpu_clock_speed));
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, gpu_clock_field);
 
     // Maximum GPU Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_clock_speed_max))
-      fprintf(output, "%s\"gpu_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.gpu_clock_speed_max);
+      fprintf(output, "%s\"gpu_clock_max\": %llu,\n", indent_level_four,
+              snapshot_hertz(device->dynamic_info.gpu_clock_speed_max));
     else
       fprintf(output, "%s\"gpu_clock_max\": null,\n", indent_level_four);
 
     // MEM Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed))
-      fprintf(output, "%s\"%s\": \"%uMHz\",\n", indent_level_four, mem_clock_field,
-              device->dynamic_info.mem_clock_speed);
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, mem_clock_field,
+              snapshot_hertz(device->dynamic_info.mem_clock_speed));
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_clock_field);
 
     // Maximum MEM Clock Speed
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_clock_speed_max))
-      fprintf(output, "%s\"mem_clock_max\": \"%uMHz\",\n", indent_level_four, device->dynamic_info.mem_clock_speed_max);
+      fprintf(output, "%s\"mem_clock_max\": %llu,\n", indent_level_four,
+              snapshot_hertz(device->dynamic_info.mem_clock_speed_max));
     else
       fprintf(output, "%s\"mem_clock_max\": null,\n", indent_level_four);
 
@@ -344,7 +350,7 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
       snprintf(clock_key, sizeof(clock_key), "%s_clock", clock->name);
       fprintf(output, "%s", indent_level_four);
       print_json_string(output, clock_key);
-      fprintf(output, ": \"%uMHz\",\n", clock->speed);
+      fprintf(output, ": %llu,\n", snapshot_hertz(clock->speed));
     }
     // The names of the domains only shown on request (-X), only when there are
     // some, so the output is unchanged otherwise
@@ -362,85 +368,73 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 
     // GPU Temperature
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_temp)) {
-      fprintf(output, "%s\"%s\": \"%u%s\",\n", indent_level_four, temp_field,
-              snapshot_temperature(device->dynamic_info.gpu_temp, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, temp_field,
+              snapshot_millikelvin(device->dynamic_info.gpu_temp));
     } else {
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, temp_field);
     }
 
     // Slowdown and shutdown thresholds
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_slowdown_threshold))
-      fprintf(output, "%s\"temp_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->static_info.temperature_slowdown_threshold, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_slowdown_threshold\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->static_info.temperature_slowdown_threshold));
     else
       fprintf(output, "%s\"temp_slowdown_threshold\": null,\n", indent_level_four);
 
     // Hotspot (hottest point of the die) temperature and its slowdown threshold
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_hotspot_temp))
-      fprintf(output, "%s\"hotspot_temp\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->dynamic_info.gpu_hotspot_temp, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"hotspot_temp\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->dynamic_info.gpu_hotspot_temp));
     else
       fprintf(output, "%s\"hotspot_temp\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_hotspot_slowdown_threshold))
-      fprintf(output, "%s\"temp_hotspot_slowdown_threshold\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->static_info.temperature_hotspot_slowdown_threshold, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_hotspot_slowdown_threshold\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->static_info.temperature_hotspot_slowdown_threshold));
     else
       fprintf(output, "%s\"temp_hotspot_slowdown_threshold\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_shutdown_threshold))
-      fprintf(output, "%s\"temp_shutdown_threshold\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->static_info.temperature_shutdown_threshold, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_shutdown_threshold\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->static_info.temperature_shutdown_threshold));
     else
       fprintf(output, "%s\"temp_shutdown_threshold\": null,\n", indent_level_four);
 
     // Device memory temperature and its max operating threshold
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_temp))
-      fprintf(output, "%s\"mem_temp\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->dynamic_info.mem_temp, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"mem_temp\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->dynamic_info.mem_temp));
     else
       fprintf(output, "%s\"mem_temp\": null,\n", indent_level_four);
 
     if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, temperature_mem_max_threshold))
-      fprintf(output, "%s\"temp_mem_max_threshold\": \"%u%s\",\n", indent_level_four,
-              snapshot_temperature(device->static_info.temperature_mem_max_threshold, use_fahrenheit_option),
-              use_fahrenheit_option ? "F" : "C");
+      fprintf(output, "%s\"temp_mem_max_threshold\": %llu,\n", indent_level_four,
+              snapshot_millikelvin(device->static_info.temperature_mem_max_threshold));
     else
       fprintf(output, "%s\"temp_mem_max_threshold\": null,\n", indent_level_four);
 
-    // Fan speed
+    // Fan speed, as a percentage
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_speed))
-      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, fan_field,
+      fprintf(output, "%s\"%s\": %u,\n", indent_level_four, fan_field,
               device->dynamic_info.fan_speed > 100 ? 100 : device->dynamic_info.fan_speed);
-    else if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_rpm))
-      fprintf(output, "%s\"%s\": \"%uRPM\",\n", indent_level_four, fan_field,
-              device->dynamic_info.fan_rpm > 9999 ? 9999 : device->dynamic_info.fan_rpm);
-    else if (device->static_info.integrated_graphics)
-      fprintf(output, "%s\"%s\": \"System Fan\",\n", indent_level_four, fan_field);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, fan_field);
 
-    // Fan RPM, on top of the percentage above
+    // Fan speed in RPM, on its own or on top of the percentage above
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, fan_rpm))
-      fprintf(output, "%s\"fan_rpm\": \"%uRPM\",\n", indent_level_four, device->dynamic_info.fan_rpm);
+      fprintf(output, "%s\"fan_rpm\": %u,\n", indent_level_four, device->dynamic_info.fan_rpm);
     else
       fprintf(output, "%s\"fan_rpm\": null,\n", indent_level_four);
 
-    // Power draw, in milliwatts as the backends report it
+    // Power draw, in milliwatts
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw))
-      fprintf(output, "%s\"%s\": \"%umW\",\n", indent_level_four, power_field, device->dynamic_info.power_draw);
+      fprintf(output, "%s\"%s\": %u,\n", indent_level_four, power_field, device->dynamic_info.power_draw);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, power_field);
 
     // Maximum power draw
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, power_draw_max))
-      fprintf(output, "%s\"power_draw_max\": \"%umW\",\n", indent_level_four, device->dynamic_info.power_draw_max);
+      fprintf(output, "%s\"power_draw_max\": %u,\n", indent_level_four, device->dynamic_info.power_draw_max);
     else
       fprintf(output, "%s\"power_draw_max\": null,\n", indent_level_four);
 
@@ -452,73 +446,73 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 
     // GPU Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate))
-      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, gpu_util_field, device->dynamic_info.gpu_util_rate);
+      fprintf(output, "%s\"%s\": %u,\n", indent_level_four, gpu_util_field, device->dynamic_info.gpu_util_rate);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, gpu_util_field);
     // Only on devices that measure it, so the output is unchanged otherwise
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_busiest_engine_rate))
-      fprintf(output, "%s\"%s_busiest_engine\": \"%u%%\",\n", indent_level_four, gpu_util_field,
+      fprintf(output, "%s\"%s_busiest_engine\": %u,\n", indent_level_four, gpu_util_field,
               device->dynamic_info.gpu_util_busiest_engine_rate);
 
     // The backend chooses which auxiliary engine classes this device exposes.
     if (device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx) {
       fprintf(output, "%s\"hvx\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hvx_util_rate))
-        fprintf(output, "\"%u%%\",\n", device->dynamic_info.hvx_util_rate);
+        fprintf(output, "%u,\n", device->dynamic_info.hvx_util_rate);
       else
         fprintf(output, "null,\n");
       fprintf(output, "%s\"hmx\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, hmx_util_rate))
-        fprintf(output, "\"%u%%\",\n", device->dynamic_info.hmx_util_rate);
+        fprintf(output, "%u,\n", device->dynamic_info.hmx_util_rate);
       else
         fprintf(output, "null,\n");
     } else if (device->static_info.encode_decode_shared) {
       fprintf(output, "%s\"encode_decode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate))
-        fprintf(output, "\"%u%%\",\n", device->dynamic_info.decoder_rate);
+        fprintf(output, "%u,\n", device->dynamic_info.decoder_rate);
       else
         fprintf(output, "null,\n");
       // Only on devices that measure it, so the output is unchanged otherwise
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate))
-        fprintf(output, "%s\"encode_decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+        fprintf(output, "%s\"encode_decode_busiest_engine\": %u,\n", indent_level_four,
                 device->dynamic_info.decoder_busiest_engine_rate);
     } else {
       fprintf(output, "%s\"encode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_rate))
-        fprintf(output, "\"%u%%\",\n", device->dynamic_info.encoder_rate);
+        fprintf(output, "%u,\n", device->dynamic_info.encoder_rate);
       else
         fprintf(output, "null,\n");
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, encoder_busiest_engine_rate))
-        fprintf(output, "%s\"encode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+        fprintf(output, "%s\"encode_busiest_engine\": %u,\n", indent_level_four,
                 device->dynamic_info.encoder_busiest_engine_rate);
       fprintf(output, "%s\"decode\": ", indent_level_four);
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_rate))
-        fprintf(output, "\"%u%%\",\n", device->dynamic_info.decoder_rate);
+        fprintf(output, "%u,\n", device->dynamic_info.decoder_rate);
       else
         fprintf(output, "null,\n");
       if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, decoder_busiest_engine_rate))
-        fprintf(output, "%s\"decode_busiest_engine\": \"%u%%\",\n", indent_level_four,
+        fprintf(output, "%s\"decode_busiest_engine\": %u,\n", indent_level_four,
                 device->dynamic_info.decoder_busiest_engine_rate);
     }
 
     // Memory Utilization
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, mem_util_rate))
-      fprintf(output, "%s\"%s\": \"%u%%\",\n", indent_level_four, mem_util_field, device->dynamic_info.mem_util_rate);
+      fprintf(output, "%s\"%s\": %u,\n", indent_level_four, mem_util_field, device->dynamic_info.mem_util_rate);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_util_field);
     // Memory Total
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, total_memory))
-      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_total_field, device->dynamic_info.total_memory);
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, mem_total_field, device->dynamic_info.total_memory);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_total_field);
     // Memory Used
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, used_memory))
-      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_used_field, device->dynamic_info.used_memory);
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, mem_used_field, device->dynamic_info.used_memory);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_used_field);
     // Memory Available
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, free_memory))
-      fprintf(output, "%s\"%s\": \"%llu\",\n", indent_level_four, mem_free_field, device->dynamic_info.free_memory);
+      fprintf(output, "%s\"%s\": %llu,\n", indent_level_four, mem_free_field, device->dynamic_info.free_memory);
     else
       fprintf(output, "%s\"%s\": null,\n", indent_level_four, mem_free_field);
 
@@ -541,13 +535,12 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 #endif
     // Keep system RAM counters distinct from GPU allocation accounting.
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, system_total_memory))
-      fprintf(output, "%s\"system_total_memory\": \"%llu\",\n", indent_level_four,
+      fprintf(output, "%s\"system_total_memory\": %llu,\n", indent_level_four,
               device->dynamic_info.system_total_memory);
     else
       fprintf(output, "%s\"system_total_memory\": null,\n", indent_level_four);
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, system_free_memory))
-      fprintf(output, "%s\"system_free_memory\": \"%llu\",\n", indent_level_four,
-              device->dynamic_info.system_free_memory);
+      fprintf(output, "%s\"system_free_memory\": %llu,\n", indent_level_four, device->dynamic_info.system_free_memory);
     else
       fprintf(output, "%s\"system_free_memory\": null,\n", indent_level_four);
 
@@ -562,21 +555,24 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
     else
       fprintf(output, "%s\"pcie_link_width\": null,\n", indent_level_four);
 
-    // PCIe throughput, in KiB/s
+    // PCIe throughput
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_rx))
-      fprintf(output, "%s\"pcie_rx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_rx);
+      fprintf(output, "%s\"pcie_rx\": %llu,\n", indent_level_four,
+              snapshot_bytes_per_second(device->dynamic_info.pcie_rx));
     else
       fprintf(output, "%s\"pcie_rx\": null,\n", indent_level_four);
 
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_tx))
-      fprintf(output, "%s\"pcie_tx\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_tx);
+      fprintf(output, "%s\"pcie_tx\": %llu,\n", indent_level_four,
+              snapshot_bytes_per_second(device->dynamic_info.pcie_tx));
     else
       fprintf(output, "%s\"pcie_tx\": null,\n", indent_level_four);
 
     // Both directions together, only for the devices that do not report them apart, so the output is unchanged
     // otherwise
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, pcie_throughput))
-      fprintf(output, "%s\"pcie_throughput\": \"%uKiB/s\",\n", indent_level_four, device->dynamic_info.pcie_throughput);
+      fprintf(output, "%s\"pcie_throughput\": %llu,\n", indent_level_four,
+              snapshot_bytes_per_second(device->dynamic_info.pcie_throughput));
 
     // NVLink-C2C attachment, when the device uses one instead of a PCIe link
     fprintf(output, "%s\"c2c_attachment\": %s,\n", indent_level_four,
@@ -598,13 +594,14 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         fprintf(output, "\"version\": null");
       fprintf(output, ", \"links\": %u", nvlink.num_links);
       if (nvlink.has_throughput)
-        fprintf(output, ", \"rx\": \"%lluKiB/s\", \"tx\": \"%lluKiB/s\"", nvlink.aggregate_rx, nvlink.aggregate_tx);
+        fprintf(output, ", \"rx\": %llu, \"tx\": %llu", snapshot_bytes_per_second(nvlink.aggregate_rx),
+                snapshot_bytes_per_second(nvlink.aggregate_tx));
       else
         fprintf(output, ", \"rx\": null, \"tx\": null");
       unsigned long long flit_errors, crc_errors, ecc_errors;
       if (gpuinfo_nvlink_error_counts(device, &flit_errors, &crc_errors, &ecc_errors))
-        fprintf(output, ", \"errors\": {\"flit\": \"%llu\", \"crc\": \"%llu\", \"ecc\": \"%llu\"}}", flit_errors,
-                crc_errors, ecc_errors);
+        fprintf(output, ", \"errors\": {\"flit\": %llu, \"crc\": %llu, \"ecc\": %llu}}", flit_errors, crc_errors,
+                ecc_errors);
       else
         fprintf(output, ", \"errors\": null}");
       fprintf(output, ",\n");
@@ -612,21 +609,20 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
 
     // Effective load rate
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, effective_load_rate))
-      fprintf(output, "%s\"effective_load_rate\": \"%u%%\",\n", indent_level_four,
-              device->dynamic_info.effective_load_rate);
+      fprintf(output, "%s\"effective_load_rate\": %u,\n", indent_level_four, device->dynamic_info.effective_load_rate);
     else
       fprintf(output, "%s\"effective_load_rate\": null,\n", indent_level_four);
 
     // ECC error counters, and whether the device has them at all
     fprintf(output, "%s\"ecc_supported\": %s,\n", indent_level_four, gpuinfo_ecc_support(device) ? "true" : "false");
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_corrected))
-      fprintf(output, "%s\"ecc_corrected\": \"%llu\",\n", indent_level_four, device->dynamic_info.ecc_corrected);
+      fprintf(output, "%s\"ecc_corrected\": %llu,\n", indent_level_four, device->dynamic_info.ecc_corrected);
     else
       fprintf(output, "%s\"ecc_corrected\": null,\n", indent_level_four);
 
     // Last field unless the process list follows
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_uncorrected))
-      fprintf(output, "%s\"ecc_uncorrected\": \"%llu\"", indent_level_four, device->dynamic_info.ecc_uncorrected);
+      fprintf(output, "%s\"ecc_uncorrected\": %llu", indent_level_four, device->dynamic_info.ecc_uncorrected);
     else
       fprintf(output, "%s\"ecc_uncorrected\": null", indent_level_four);
 
@@ -647,7 +643,7 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         fprintf(output, "%s{\n", indent_level_six);
 
         // PID
-        fprintf(output, "%s\"pid\": \"%d\",\n", indent_level_eight, proc->pid);
+        fprintf(output, "%s\"pid\": %d,\n", indent_level_eight, proc->pid);
         // The SR-IOV function of the process, only on a PF with VFs
         if (device->sriov_function_count)
           fprintf(output, "%s\"sriov_function\": %u,\n", indent_level_eight, proc->sriov_function);
@@ -695,33 +691,33 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
         // GPU usage
         fprintf(output, "%s\"gpu_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_usage))
-          fprintf(output, "\"%u%%\",\n", proc->gpu_usage);
+          fprintf(output, "%u,\n", proc->gpu_usage);
         else
           fprintf(output, "null,\n");
 
         // GPU memory usage
         fprintf(output, "%s\"gpu_mem_bytes_alloc\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_memory_usage))
-          fprintf(output, "\"%llu\",\n", proc->gpu_memory_usage);
+          fprintf(output, "%llu,\n", proc->gpu_memory_usage);
         else
           fprintf(output, "null,\n");
 
         // GPU memory usage
         fprintf(output, "%s\"gpu_mem_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, gpu_memory_percentage))
-          fprintf(output, "\"%u%%\",\n", proc->gpu_memory_percentage);
+          fprintf(output, "%u,\n", proc->gpu_memory_percentage);
         else
           fprintf(output, "null,\n");
 
         // CPU usage, above 100% when using several cores, and resident host memory
         fprintf(output, "%s\"cpu_usage\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, cpu_usage))
-          fprintf(output, "\"%u%%\",\n", proc->cpu_usage);
+          fprintf(output, "%u,\n", proc->cpu_usage);
         else
           fprintf(output, "null,\n");
         fprintf(output, "%s\"host_mem_bytes\": ", indent_level_eight);
         if (GPUINFO_PROCESS_FIELD_VALID(proc, cpu_memory_res))
-          fprintf(output, "\"%lu\",\n", proc->cpu_memory_res);
+          fprintf(output, "%lu,\n", proc->cpu_memory_res);
         else
           fprintf(output, "null,\n");
 
@@ -730,19 +726,19 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
           // (Notice: no comma at the end as it's the last field here)
           fprintf(output, "%s\"encode_decode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, decode_usage))
-            fprintf(output, "\"%u%%\"\n", proc->decode_usage);
+            fprintf(output, "%u\n", proc->decode_usage);
           else
             fprintf(output, "null\n");
         } else {
           fprintf(output, "%s\"encode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, encode_usage))
-            fprintf(output, "\"%u%%\",\n", proc->encode_usage);
+            fprintf(output, "%u,\n", proc->encode_usage);
           else
             fprintf(output, "null,\n");
           // (Notice: no comma at the end as it's the last field here)
           fprintf(output, "%s\"decode\": ", indent_level_eight);
           if (GPUINFO_PROCESS_FIELD_VALID(proc, decode_usage))
-            fprintf(output, "\"%u%%\"\n", proc->decode_usage);
+            fprintf(output, "%u\n", proc->decode_usage);
           else
             fprintf(output, "null\n");
         }
@@ -763,9 +759,9 @@ void print_snapshot(FILE *output, struct list_head *devices, bool use_fahrenheit
   fprintf(output, " ]\n}\n");
 }
 
-void print_snapshot_record(FILE *output, struct list_head *devices, bool use_fahrenheit_option,
-                           bool hide_processes_option, const nvtop_interface_option *process_filter_options) {
+void print_snapshot_record(FILE *output, struct list_head *devices, bool hide_processes_option,
+                           const nvtop_interface_option *process_filter_options) {
   fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
-  print_snapshot(output, devices, use_fahrenheit_option, hide_processes_option, process_filter_options);
+  print_snapshot(output, devices, hide_processes_option, process_filter_options);
   fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
 }

@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
     CHECK(strstr(diagnostic_text, "SDK shutdown diagnostic"));
   }
   CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
-  CHECK(strstr(json, "\"mem_util\": \"1%\""));
+  CHECK(strstr(json, "\"mem_util\": 1,"));
   // What the interface takes from the vendor and the backend queries
   CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));
   CHECK(strstr(json, "\"memory_shared_with_host\": false,\n") && strstr(json, "\"mem_temp_sensor\": false,\n"));
@@ -223,41 +223,41 @@ int main(int argc, char **argv) {
         !strstr(json, "secondary_clocks"));
   if (video()) {
     CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
-    CHECK(strstr(json, "\"gpu_util\": \"45%\""));
+    CHECK(strstr(json, "\"gpu_util\": 45,"));
     if (sriov()) {
       CHECK(strstr(json, "{\"function\": 0, \"kind\": \"pf\", \"pci\": \"0000:03:00.0\", \"driver\": \"xe\", "
-                         "\"gpu_util\": \"12%\", \"encode_decode\": null, \"mem_total\": null, \"mem_used\": null},"));
+                         "\"gpu_util\": 12, \"encode_decode\": null, \"mem_total\": null, \"mem_used\": null},"));
       CHECK(strstr(json, "{\"function\": 1, \"kind\": \"vf\", \"pci\": \"0000:03:00.1\", \"driver\": \"xe\", "
-                         "\"gpu_util\": \"23%\", \"encode_decode\": \"4%\", \"mem_total\": \"4294967296\", "
-                         "\"mem_used\": \"1073741824\"},"));
+                         "\"gpu_util\": 23, \"encode_decode\": 4, \"mem_total\": 4294967296, "
+                         "\"mem_used\": 1073741824},"));
       CHECK(strstr(
           json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
-                "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": \"2147483648\", \"mem_used\": null}\n"));
+                "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": 2147483648, \"mem_used\": null}\n"));
     } else {
       CHECK(!strstr(json, "sriov"));
     }
     if (shared_video()) {
-      CHECK(strstr(json, "\"encode_decode\": \"27%\""));
+      CHECK(strstr(json, "\"encode_decode\": 27,"));
       CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
     } else {
-      CHECK(strstr(json, "\"encode\": \"16%\"") && strstr(json, "\"decode\": \"27%\""));
+      CHECK(strstr(json, "\"encode\": 16,") && strstr(json, "\"decode\": 27,"));
     }
   } else {
     CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
     CHECK(!strstr(json, "\"encode_decode\"") && !strstr(json, "busiest_engine"));
     if (mode("missing") || mode("partial")) {
       CHECK(strstr(json, "\"gpu_util\": null") && strstr(json, "\"hmx\": null"));
-      CHECK(strstr(json, mode("partial") ? "\"hvx\": \"41%\"" : "\"hvx\": null"));
+      CHECK(strstr(json, mode("partial") ? "\"hvx\": 41," : "\"hvx\": null"));
       CHECK(elapsed_ms == 100);
     } else {
-      CHECK(strstr(json, mode("idle") ? "\"hvx\": \"0%\"" : "\"hvx\": \"41%\""));
-      CHECK(strstr(json, mode("idle") ? "\"hmx\": \"0%\"" : "\"hmx\": \"73%\""));
-      CHECK(strstr(json, mode("idle") ? "\"gpu_util\": \"0%\"" : "\"gpu_util\": \"57%\""));
+      CHECK(strstr(json, mode("idle") ? "\"hvx\": 0," : "\"hvx\": 41,"));
+      CHECK(strstr(json, mode("idle") ? "\"hmx\": 0," : "\"hmx\": 73,"));
+      CHECK(strstr(json, mode("idle") ? "\"gpu_util\": 0," : "\"gpu_util\": 57,"));
       CHECK(elapsed_ms == (continuous() ? 300 : 100));
       if (mode("clock"))
-        CHECK(strstr(json, "\"a\\\"b_clock\": \"900MHz\","));
+        CHECK(strstr(json, "\"a\\\"b_clock\": 900000000,"));
       if (mode("dual"))
-        CHECK(strstr(json, "\"hvx\": \"25%\"") && strstr(json, "\"gpu_util\": \"50%\""));
+        CHECK(strstr(json, "\"hvx\": 25,") && strstr(json, "\"gpu_util\": 50,"));
     }
   }
   CHECK(occurrences(json, "\"device_name\"") == (continuous() ? 3 : num_devices));

@@ -246,7 +246,10 @@ For scripting, `nvtop --snapshot` (`-s`) prints a JSON snapshot and
 with the format version, `nvtop_snapshot_format_version`, and the list of
 `devices`. The format version changes only when keys are removed or renamed, or
 values change meaning; new keys can appear without it changing. Snapshots
-report both GPU temperatures, as `temp` and `hotspot_temp`.
+report both GPU temperatures, as `temp` and `hotspot_temp`. Measurements are
+JSON numbers in SI units (temperatures in millikelvin, clocks in hertz, power in
+milliwatts, memory in bytes); [docs/snapshot-format.md](docs/snapshot-format.md)
+describes every key.
 
 `nvtop --replay` (`-R`) shows the snapshots of `-l` in the interface instead of
 the local devices, from a file, a named pipe or `-` for stdin. For example, to
@@ -285,9 +288,9 @@ changes the interactive display: snapshots always report the device memory in
 `system_free_memory`.
 
 `SYS-FAN` indicates that an integrated device has no fan of its own and relies
-on system cooling (snapshots report `"System Fan"`). Versions up to 3.4.0 showed
-`CPU-FAN` / `"CPU Fan"` instead. Metrics the hardware or driver does not
-provide appear as `N/A`.
+on system cooling (snapshots report `integrated_graphics` without `fan_speed` or
+`fan_rpm`). Versions up to 3.4.0 showed `CPU-FAN` instead. Metrics the hardware
+or driver does not provide appear as `N/A`.
 
 ## GPU and Accelerator Support
 
