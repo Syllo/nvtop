@@ -153,6 +153,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -175,7 +176,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET snapshotTests PROPERTY C_STANDARD 11)
   target_link_libraries(snapshotTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotTests)
-  foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop none clock)
+  foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop none clock hidden_host)
     add_test(NAME Snapshot.${test_case} COMMAND snapshotTests ${test_case})
   endforeach()
 
@@ -186,6 +187,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -208,7 +210,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotReaderTests)
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
-                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip)
+                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
+                    roundtrip_no_host)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 
@@ -219,6 +222,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c

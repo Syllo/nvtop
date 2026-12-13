@@ -132,7 +132,7 @@ static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
       return false;
   }
   register_gpu_vendor(&test_vendor);
-  num_devices = mode("none") ? 0 : mode("dual") ? 2 : 1;
+  num_devices = mode("none") || mode("hidden_host") ? 0 : mode("dual") ? 2 : 1;
   *count = num_devices;
   for (unsigned i = 0; i < num_devices; ++i) {
     test_devices[i].vendor = &test_vendor;
@@ -182,6 +182,16 @@ int main(int argc, char **argv) {
   int original_stderr = dup(STDERR_FILENO);
   CHECK(original_stdout >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
   CHECK(original_stderr >= 0 && dup2(fileno(diagnostics), STDERR_FILENO) >= 0);
+  // The host written is the one the shortcut bar would show. Set empty, it
+  // is hidden there only: the host name is written.
+  CHECK(setenv("NVTOP_HOSTNAME", mode("hidden_host") ? "" : "snapshot-host", 1) == 0);
+  char host[300] = "\n \"host\": \"snapshot-host\",\n";
+  if (mode("hidden_host")) {
+    char name[256];
+    CHECK(gethostname(name, sizeof(name)) == 0);
+    name[sizeof(name) - 1] = '\0';
+    snprintf(host, sizeof(host), "\n \"host\": \"%s\",\n", name);
+  }
   char *args[] = {"nvtop", continuous() ? "-l" : "-s", "-P", NULL};
   int result = nvtop_snapshot_main(3, args);
   fflush(stdout);
@@ -201,10 +211,14 @@ int main(int argc, char **argv) {
   CHECK(!ferror(diagnostics) && feof(diagnostics));
   fclose(diagnostics);
   CHECK(!strstr(json, "SDK "));
+  char header[400];
+  snprintf(header, sizeof(header), "{\n \"nvtop_snapshot_format_version\": 1,%s", host);
+  CHECK(strstr(json, header));
   // Without devices, the output stays valid JSON and the message goes to stderr
-  if (mode("none")) {
-    CHECK(result == EXIT_SUCCESS &&
-          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": []\n}\n") == 0);
+  if (mode("none") || mode("hidden_host")) {
+    char empty[500];
+    snprintf(empty, sizeof(empty), "%s \"devices\": []\n}\n", header);
+    CHECK(result == EXIT_SUCCESS && strcmp(json, empty) == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }

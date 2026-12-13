@@ -20,6 +20,7 @@
  */
 
 #include "nvtop/extract_gpuinfo.h"
+#include "nvtop/hostname.h"
 #include "nvtop/info_messages.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
@@ -403,11 +404,12 @@ static void install_signal_handlers(void) {
 }
 
 // -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
-static void write_snapshot(FILE *output, struct list_head *devices, const struct nvtop_cli_options *cli) {
+static void write_snapshot(FILE *output, const char *host, struct list_head *devices,
+                           const struct nvtop_cli_options *cli) {
   if (cli->loop_snapshot)
-    print_snapshot_record(output, devices, cli->hide_processes, &cli->process_filter);
+    print_snapshot_record(output, host, devices, cli->hide_processes, &cli->process_filter);
   else
-    print_snapshot(output, devices, cli->hide_processes, &cli->process_filter);
+    print_snapshot(output, host, devices, cli->hide_processes, &cli->process_filter);
 }
 
 // Print the stats of the devices as JSON, once (-s) or at every interval (-l)
@@ -426,7 +428,7 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   }
   if (allDevCount == 0) {
     // Keep the output valid JSON: a snapshot without devices
-    write_snapshot(snapshot_output, &monitoredGpus, cli);
+    write_snapshot(snapshot_output, snapshot_hostname(), &monitoredGpus, cli);
     fprintf(stderr, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
@@ -458,7 +460,7 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     gpuinfo_refresh_processes(&monitoredGpus);
     gpuinfo_utilisation_rate(&monitoredGpus);
     gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-    write_snapshot(snapshot_output, &monitoredGpus, cli);
+    write_snapshot(snapshot_output, snapshot_hostname(), &monitoredGpus, cli);
     // Deliver JSON to pipes before waiting for SDK workers during shutdown.
     fflush(snapshot_output);
   } while (cli->loop_snapshot && !signal_exit);

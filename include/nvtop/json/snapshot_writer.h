@@ -28,15 +28,16 @@
 #include <stdio.h>
 
 // Writes the devices as one JSON object,
-// {"nvtop_snapshot_format_version": ..., "devices": [...]}, followed by a
-// newline
-void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes_option,
+// {"nvtop_snapshot_format_version": ..., "host": ..., "devices": [...]},
+// followed by a newline. The host is the machine of the devices, left out when
+// NULL or empty.
+void print_snapshot(FILE *output, const char *host, struct list_head *devices, bool hide_processes_option,
                     const nvtop_interface_option *process_filter_options);
 
 // Writes the snapshot as one element of a JSON text sequence, as nvtop -l
 // does: RS, the snapshot, then RS again, so that a reader knows the snapshot
 // whole as soon as it arrives, without waiting for the next one
-void print_snapshot_record(FILE *output, struct list_head *devices, bool hide_processes_option,
+void print_snapshot_record(FILE *output, const char *host, struct list_head *devices, bool hide_processes_option,
                            const nvtop_interface_option *process_filter_options);
 
 #endif // NVTOP_SNAPSHOT_WRITER_H__

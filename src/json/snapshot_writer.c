@@ -467,11 +467,12 @@ static void print_device(FILE *output, struct gpu_info *device, bool hide_proces
   json_close(&fields, "  ");
 }
 
-void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes_option,
+void print_snapshot(FILE *output, const char *host, struct list_head *devices, bool hide_processes_option,
                     const nvtop_interface_option *process_filter_options) {
   struct json_fields fields;
   json_open(&fields, output, " ");
   json_number(&fields, "nvtop_snapshot_format_version", true, NVTOP_SNAPSHOT_FORMAT_VERSION);
+  json_string(&fields, "host", host && host[0] ? host : NULL);
   json_key(&fields, "devices");
   fputc('[', output);
   struct gpu_info *device;
@@ -486,9 +487,9 @@ void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes
   fputc('\n', output);
 }
 
-void print_snapshot_record(FILE *output, struct list_head *devices, bool hide_processes_option,
+void print_snapshot_record(FILE *output, const char *host, struct list_head *devices, bool hide_processes_option,
                            const nvtop_interface_option *process_filter_options) {
   fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
-  print_snapshot(output, devices, hide_processes_option, process_filter_options);
+  print_snapshot(output, host, devices, hide_processes_option, process_filter_options);
   fputc(NVTOP_SNAPSHOT_RECORD_SEPARATOR, output);
 }
