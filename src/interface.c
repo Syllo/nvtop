@@ -2747,11 +2747,13 @@ static void update_process_option_win(struct nvtop_interface *interface) {
   }
 }
 
-static const char *option_selection_hidden[] = {
-    "Setup", "Filter", "Sort", "Kill", "Quit", "Save Config",
-};
-static const char *option_selection_hidden_num[] = {
-    "2", "4", "6", "9", "10", "12",
+static const struct {
+  const char *key;
+  const char *description;
+  bool needs_process_list;
+} option_selection_hidden[] = {
+    {"F2", "Setup", false}, {"F4", "Filter", true}, {"F6", "Sort", true},
+    {"F9", "Kill", true},   {"F10", "Quit", false}, {"F8/F12", "Save", false},
 };
 
 static const char *option_selection_sort[][2] = {
@@ -2901,14 +2903,9 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
         waddnstr(win, "  ", available);
     }
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
-      const char *num = option_selection_hidden_num[i];
-      bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
-      if (needs_process_list && !list_shown)
+      if (option_selection_hidden[i].needs_process_list && !list_shown)
         continue;
-
-      char key[8];
-      snprintf(key, sizeof(key), "F%s", num);
-      draw_bounded_shortcut(win, key, option_selection_hidden[i]);
+      draw_bounded_shortcut(win, option_selection_hidden[i].key, option_selection_hidden[i].description);
     }
     break;
   case nvtop_option_state_filter: {

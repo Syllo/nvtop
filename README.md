@@ -181,14 +181,17 @@ Use these keys to control the interface:
 | `F2` | Open setup to choose devices, charts, and display options |
 | `F6` | Change the process sort order |
 | `F9` | Send a signal to the selected process |
-| `F12` | Save preferences for future runs |
+| `F8` or `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
+
+If your terminal uses **F12** to show or hide its window, press **F8** to
+save instead. Both keys work in setup and on the main screen.
 
 Each device header sits above its chart by default. Header and chart groups
 stack vertically, or share a row when the terminal is too short. To restore
 the layout with all headers above all charts, open **F2 → General** and disable
 **Group device headers with their plots**. The layout changes when you leave
-setup; **F12** saves the choice for future runs. When the terminal is too
+setup. Press **F8** or **F12** to save it. When the terminal is too
 narrow for one header per chart, the headers of neighbouring charts stack in a
 column above them, in GPU order. Charts are merged only when they cannot fit
 otherwise, and very small terminals keep all headers above the charts.
@@ -199,7 +202,7 @@ It also lets you explore layouts with more GPUs than your machine has.
 
 To hide panels, enable **Hide device headers** or **Hide plots** in
 **F2 → General**, or **Don't display the process list** in **F2 → Processes**.
-The layout updates when you leave setup; **F12** saves the settings. Hiding
+The layout updates when you leave setup. Press **F8** or **F12** to save it. Hiding
 plots preserves your selected metrics so they return when you show plots again,
 with their history starting over.
 The command-line equivalents are `--no-headers`, `-p` / `--no-plot`, and
@@ -227,7 +230,7 @@ automatically when the locale is not UTF-8, on the Linux console, or when it
 was built without wide-character ncurses. The legacy bars are also used with
 `--no-color` or on terminals with fewer than 8 colors.
 
-Preferences saved with `F12` are stored in `$XDG_CONFIG_HOME/nvtop/interface.ini`
+Preferences are stored in `$XDG_CONFIG_HOME/nvtop/interface.ini`
 (usually `~/.config/nvtop/interface.ini`); use `-c` to choose another file.
 
 ![NVTOP Setup Window](screenshot/Nvtop-config.png)

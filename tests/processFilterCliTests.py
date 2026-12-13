@@ -1,11 +1,13 @@
-"""Test CLI parsing and filtered snapshot JSON through nvtop's real main()."""
+"""Test the CLI, interactive shortcuts and filtered snapshots through nvtop's real main()."""
 
 import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 
 NVTOP = sys.argv.pop(1)
@@ -24,6 +26,22 @@ class ProcessFilterCliTests(unittest.TestCase):
         pids = [int(process["pid"]) - 900000000
                 for device in snapshot for process in device["processes"]]
         self.assertEqual(pids, expected)
+
+    def test_save_shortcuts(self):
+        # F2, Right, Enter toggles "Disable color". F2 again returns to the monitor.
+        for in_setup in (True, False):
+            keys = b"\x1bOQ\x1bOC\n" + (b"" if in_setup else b"\x1bOQ")
+            for key, sequence in (("F8", b"\x1b[19~"), ("F12", b"\x1b[24~")):
+                with self.subTest(in_setup=in_setup, key=key), tempfile.TemporaryDirectory() as directory:
+                    config = Path(directory) / "interface.ini"
+                    result = subprocess.run(
+                        [NVTOP, "-c", str(config)], input=keys + sequence + b"q",
+                        env={**os.environ, "TERM": "xterm-256color", "LINES": "30", "COLUMNS": "80"},
+                        capture_output=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(config.is_file())
+                    self.assertIn("UseColor = false", config.read_text().splitlines())
 
     def test_type_and_repeated_type_options(self):
         for arguments, expected in (

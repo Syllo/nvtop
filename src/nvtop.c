@@ -613,6 +613,10 @@ int main(int argc, char **argv) {
     case KEY_RESIZE:
       update_window_size_to_terminal_size(interface);
       break;
+    case KEY_F(8):
+      // Some drop-down terminals reserve F12 for showing or hiding the terminal.
+      interface_key(KEY_F(12), interface);
+      break;
     case KEY_F(2):
     case KEY_F(4):
     case '/':

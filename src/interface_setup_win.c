@@ -980,10 +980,9 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
   wnoutrefresh(interface->setup_win.single);
 }
 
-static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrow keys", "+/-", "F12"};
+static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrows", "+/-", "F8/F12"};
 
-static const char *setup_window_shortcut_description[] = {"Toggle", "Exit", "Navigate Menu",
-                                                          "Increment/Decrement Values", "Save Config"};
+static const char *setup_window_shortcut_description[] = {"Toggle", "Exit", "Navigate", "Adjust Value", "Save"};
 
 // The field under the cursor in the Sort by list, which shows the displayed fields.
 static bool selected_sort_by_field(const struct nvtop_interface *interface, enum process_field *selected) {
