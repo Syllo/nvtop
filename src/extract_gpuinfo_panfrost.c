@@ -21,6 +21,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/stat.h>
 #ifdef __linux__
 // for major() and minor() on linux (available through sys/types.h on BSD)
@@ -271,9 +272,15 @@ void gpuinfo_panfrost_populate_static_info(struct gpu_info *_gpu_info) {
   if (gpuinfo_panfrost_query_param(gpu_info->fd, DRM_PANFROST_PARAM_SHADER_PRESENT, &shader) == 0)
     SET_GPUINFO_STATIC(static_info, n_shared_cores, util_last_bit(shader));
 
+  // L2_FEATURES holds log2 values: of the line size in bits 7:0, the
+  // associativity in 15:8, the cache size in bytes in 23:16 and the bus width
+  // in 31:24 (decoded like ARM's kbase driver)
   uint64_t l2_cache_features;
-  if (gpuinfo_panfrost_query_param(gpu_info->fd, DRM_PANFROST_PARAM_L2_FEATURES, &l2_cache_features) == 0)
-    SET_GPUINFO_STATIC(static_info, l2cache_size, l2_cache_features & (0xFF << 16));
+  if (gpuinfo_panfrost_query_param(gpu_info->fd, DRM_PANFROST_PARAM_L2_FEATURES, &l2_cache_features) == 0) {
+    unsigned log2_cache_size = (l2_cache_features >> 16) & 0xFF;
+    if (log2_cache_size < sizeof(unsigned) * CHAR_BIT)
+      SET_GPUINFO_STATIC(static_info, l2cache_size, 1u << log2_cache_size);
+  }
 
   if (GPUINFO_STATIC_FIELD_VALID(static_info, n_shared_cores)) {
     uint64_t core_features, thread_features;

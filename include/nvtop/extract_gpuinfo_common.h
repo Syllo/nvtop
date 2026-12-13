@@ -90,7 +90,7 @@ struct gpuinfo_static_info {
   unsigned temperature_mem_max_threshold;  // Device memory max operating temperature in degrees Celsius
   unsigned temperature_hotspot_slowdown_threshold; // Hotspot slowdown threshold in degrees Celsius
   unsigned n_shared_cores;
-  unsigned l2cache_size;
+  unsigned l2cache_size; // In bytes
   unsigned n_exec_engines;
   unsigned engine_count;
   bool c2c_attachment;     // Attached over NVLink-C2C instead of PCIe

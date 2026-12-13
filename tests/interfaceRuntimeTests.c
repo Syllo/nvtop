@@ -59,7 +59,7 @@ static void initialize_gpu(struct gpu_info *gpu, unsigned id, unsigned extra_row
   snprintf(gpu->static_info.device_name, sizeof(gpu->static_info.device_name), "Test GPU %u", id);
   SET_VALID(gpuinfo_device_name_valid, gpu->static_info.valid);
   SET_GPUINFO_STATIC(&gpu->static_info, n_shared_cores, 80);
-  SET_GPUINFO_STATIC(&gpu->static_info, l2cache_size, 6144);
+  SET_GPUINFO_STATIC(&gpu->static_info, l2cache_size, 6144 * 1024);
   SET_GPUINFO_STATIC(&gpu->static_info, n_exec_engines, 4);
   struct gpuinfo_dynamic_info *info = &gpu->dynamic_info;
   info->extra_clock_count = extra_rows == 3 ? MAX_EXTRA_CLOCK_DOMAINS : 5;

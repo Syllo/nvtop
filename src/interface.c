@@ -1262,7 +1262,7 @@ static unsigned collect_extra_info(const struct gpu_info *device, const nvtop_in
     if (GPUINFO_STATIC_FIELD_VALID(static_info, n_shared_cores))
       add_extra_info_item(items, &count, max_items, "NSHC", static_info->n_shared_cores, "");
     if (GPUINFO_STATIC_FIELD_VALID(static_info, l2cache_size))
-      add_extra_info_item(items, &count, max_items, "L2CF", static_info->l2cache_size, "");
+      add_extra_info_item(items, &count, max_items, "L2C", static_info->l2cache_size / 1024, "KiB");
     if (GPUINFO_STATIC_FIELD_VALID(static_info, n_exec_engines))
       add_extra_info_item(items, &count, max_items, "NEXC", static_info->n_exec_engines, "");
     if (IS_VALID(gpuinfo_extra_clocks_valid, dynamic_info->valid)) {
