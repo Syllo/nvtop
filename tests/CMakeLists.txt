@@ -125,7 +125,7 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
         ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
-        ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/cJSON.c
+        ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -150,11 +150,11 @@ endif()
 # accelerator hardware, an SDK service, or wall-clock startup delays.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(snapshotTests snapshotTests.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
-    ${PROJECT_SOURCE_DIR}/src/cJSON.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
     ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c
@@ -184,11 +184,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Reading the snapshots back: framing a stream of them, and parsing what
   # print_snapshot writes
   add_executable(snapshotReaderTests snapshotReaderTests.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
-    ${PROJECT_SOURCE_DIR}/src/cJSON.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
     ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c
@@ -218,11 +218,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The replay mode without a terminal: matching the devices of the updates,
   # and taking the updates from a pipe or a file
   add_executable(replayTests replayTests.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_reader.c
-    ${PROJECT_SOURCE_DIR}/src/cJSON.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c
+    ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
-    ${PROJECT_SOURCE_DIR}/src/snapshot_writer.c
+    ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
     ${PROJECT_SOURCE_DIR}/src/interface_setup_win.c

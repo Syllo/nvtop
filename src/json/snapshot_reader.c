@@ -17,8 +17,8 @@
  * along with nvtop. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "nvtop/snapshot_reader.h"
-#include "nvtop/snapshot_writer.h"
+#include "nvtop/json/json_shared.h"
+#include "nvtop/json/snapshot_reader.h"
 
 #include "cJSON.h"
 

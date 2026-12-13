@@ -25,8 +25,7 @@
 #include "nvtop/interface_common.h"
 #include "nvtop/interface_layout_selection.h"
 #include "nvtop/interface_options.h"
-#include "nvtop/snapshot_reader.h"
-#include "nvtop/snapshot_writer.h"
+#include "nvtop/json/nvtop_json.h"
 #include "nvtop/time.h"
 #include "nvtop/version.h"
 

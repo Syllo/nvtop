@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "nvtop/interface.h"
 #include "nvtop/interface_options.h"
-#include "nvtop/snapshot_reader.h"
-#include "nvtop/snapshot_writer.h"
+#include "nvtop/json/nvtop_json.h"
 
 #include <stdio.h>
 #include <stdlib.h>
