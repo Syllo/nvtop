@@ -561,6 +561,42 @@ static int test_roundtrip(void) {
   return EXIT_SUCCESS;
 }
 
+// The writer leaves out what has no value, but a null is read like a missing key
+static int test_parse_nulls(void) {
+  static const char document[] =
+      SNAPSHOT("[{\"device_name\": null, \"vendor\": null, \"processing_unit\": null, \"pci\": null,"
+               " \"integrated_graphics\": null, \"auxiliary_utilization\": null, \"hvx\": 3, \"gpu_util\": null,"
+               " \"temp\": null, \"mem_total\": null, \"nvlink_link_count\": null, \"secondary_clocks\": null,"
+               " \"sriov_functions\": null, \"processes\": [null, {\"pid\": 7, \"cmdline\": null, \"kind\": null,"
+               " \"user\": null, \"gpu_usage\": null}]},"
+               " {\"auxiliary_utilization\": \"other\", \"processes\": null},"
+               " {\"auxiliary_utilization\": \"hvx_hmx\"}]");
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
+  CHECK(snapshot.device_count == 3);
+  const struct gpu_info *device = &snapshot.devices[0];
+  CHECK(!GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name));
+  CHECK(!GPUINFO_STATIC_FIELD_VALID(&device->static_info, nvlink_link_count));
+  CHECK(!device->static_info.integrated_graphics && device->pdev[0] == '\0');
+  // Only the key itself chooses the HVX and HMX meters, not an HVX reading
+  CHECK(device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_encode_decode);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_temp));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, total_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, extra_clocks));
+  CHECK(!device->sriov_functions && device->sriov_function_count == 0);
+  CHECK(device->processes_query_succeeded && device->processes_count == 1);
+  const struct gpu_process *process = &device->processes[0];
+  CHECK(process->pid == 7 && process->type == gpu_process_unknown);
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && !GPUINFO_PROCESS_FIELD_VALID(process, user_name));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, gpu_usage));
+  CHECK(snapshot.devices[1].static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_encode_decode);
+  CHECK(!snapshot.devices[1].processes_query_succeeded);
+  CHECK(snapshot.devices[2].static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
 
 // Written by nvtop -P, without processes
 static int test_parse_no_processes(void) {
@@ -588,6 +624,7 @@ static const struct {
     {"parse_invalid", test_parse_invalid},
     {"parse_format", test_parse_format},
     {"parse_unexpected", test_parse_unexpected},
+    {"parse_nulls", test_parse_nulls},
     {"parse_units", test_parse_units},
     {"parse_no_processes", test_parse_no_processes},
     {"parse_control_characters", test_parse_control_characters},

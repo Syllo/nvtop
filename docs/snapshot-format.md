@@ -35,9 +35,9 @@ without a fraction or an exponent.
 | percent | utilizations and the fan speed |
 | revolutions per minute | `fan_rpm` |
 
-A value the device or its driver does not report is `null`. Some keys appear
-only on the devices they apply to, as noted below. Strings are UTF-8: bytes that
-are not valid UTF-8 are replaced by U+FFFD.
+A key is there only when it has a value: a value the device or its driver does
+not report is left out, as are the keys that do not apply to the device.
+Strings are UTF-8: bytes that are not valid UTF-8 are replaced by U+FFFD.
 
 ## Devices
 
@@ -52,11 +52,12 @@ Each entry of `devices` is an object with the following keys.
 | `vendor` | string, the backend that reports the device (`"NVIDIA"`, `"AMD"`, ...) |
 | `processing_unit` | `"GPU"`, `"NPU"`, `"PPU"` or `"HPU"` |
 | `memory_type` | string, such as `"GDDR6"` |
-| `pci` | string, the PCI address (`"0000:01:00.0"`), `null` for devices not on a PCI bus |
+| `pci` | string, the PCI address (`"0000:01:00.0"`); not for devices that are not on a PCI bus |
 | `integrated_graphics` | boolean: the device is part of the processor or the SoC. Without `fan_speed` or `fan_rpm`, it relies on system cooling |
 | `memory_shared_with_host` | boolean: the device has no memory of its own and uses the system memory |
 | `encode_decode_shared` | boolean: the device has one engine for encoding and decoding, reported as `encode_decode` instead of `encode` and `decode` |
 | `mem_temp_sensor` | boolean: the device has a memory temperature sensor |
+| `auxiliary_utilization` | `"encode_decode"` for the video engines, `"hvx_hmx"` for the HVX and HMX units of Qualcomm NPUs: which of the two the device reports, see [Utilization](#utilization) |
 | `apple_slot` | string, the chassis slot (macOS only) |
 | `mpx_die_index` | integer, which die of a multi-die MPX card (macOS only) |
 
@@ -104,7 +105,7 @@ All in millikelvin.
 | `fan_rpm` | revolutions per minute |
 | `power_draw` | milliwatts |
 | `power_draw_max` | milliwatts, the power limit |
-| `suspended` | boolean: the device is runtime suspended, and the readings that would wake it up are `null` |
+| `suspended` | boolean: the device is runtime suspended, and the readings that would wake it up are left out |
 | `suspending` | boolean: the device is going into runtime suspend |
 
 ### Utilization
@@ -113,13 +114,13 @@ All in percent.
 
 | Key | Value |
 | --- | --- |
-| `gpu_util` | the device. For devices with `hvx` and `hmx`, their mean |
+| `gpu_util` | the device. With `auxiliary_utilization` `"hvx_hmx"`, the mean of `hvx` and `hmx` |
 | `gpu_util_busiest_engine` | the busiest engine; only on the devices measuring it |
-| `encode`, `decode` | the video encoder and decoder; not with `encode_decode_shared` |
+| `encode`, `decode` | the video encoder and decoder; only with `auxiliary_utilization` `"encode_decode"`, and not with `encode_decode_shared` |
 | `encode_busiest_engine`, `decode_busiest_engine` | the busiest encoder and decoder; only on the devices measuring them |
-| `encode_decode` | the shared video engine; only with `encode_decode_shared` |
+| `encode_decode` | the shared video engine; only with `auxiliary_utilization` `"encode_decode"` and `encode_decode_shared` |
 | `encode_decode_busiest_engine` | the busiest shared video engine; only on the devices measuring it |
-| `hvx`, `hmx` | the vector and matrix units of Qualcomm NPUs; only on those devices, and then without the video keys |
+| `hvx`, `hmx` | the vector and matrix units of Qualcomm NPUs; only with `auxiliary_utilization` `"hvx_hmx"`, and then without the video keys |
 | `mem_util` | the memory controller |
 | `effective_load_rate` | `gpu_util` scaled by `power_draw` / `power_draw_max` |
 
@@ -172,7 +173,7 @@ functions (VFs). It lists the functions, the PF first. Each is an object:
 | `pci` | string, the PCI address of the function |
 | `driver` | string, the driver bound to the function |
 | `gpu_util` | percent |
-| `encode`, `decode` or `encode_decode` | percent, as for the device |
+| `encode` and `decode`, or `encode_decode` with `encode_decode_shared` | percent |
 | `mem_total`, `mem_used` | bytes |
 
 ### Processes
@@ -193,4 +194,4 @@ Each process is an object:
 | `gpu_mem_usage` | percent of the device memory |
 | `cpu_usage` | percent of one CPU core, above 100 for a process using several |
 | `host_mem_bytes` | bytes of resident system memory |
-| `encode`, `decode` or `encode_decode` | percent, as for the device |
+| `encode` and `decode`, or `encode_decode` with `encode_decode_shared` | percent |

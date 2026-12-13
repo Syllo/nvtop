@@ -73,12 +73,11 @@ int main(void) {
     while (length > 0 && text[length - 1] == ' ')
       text[--length] = '\0';
     CHECK(strcmp(text, clock_labels[i]) == 0);
-    // An unqueried clock stays null in both states, even with its limit known.
+    // An unqueried clock stays out in both states, even with its limit known.
     SET_GPUINFO_DYNAMIC(&device.dynamic_info, gpu_clock_speed_max, 1800);
     char *json = snapshot(&devices);
     CHECK(json);
-    CHECK(strstr(json, "\"gpu_clock\": null"));
-    CHECK(strstr(json, "\"mem_clock\": null"));
+    CHECK(!strstr(json, "\"gpu_clock\":") && !strstr(json, "\"mem_clock\":"));
     CHECK(strstr(json, "\"mem_clock_max\": 2000000000,"));
     CHECK(strstr(json,
                  device.runtime_state == gpu_runtime_state_suspended ? "\"suspended\": true" : "\"suspended\": false"));

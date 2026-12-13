@@ -204,7 +204,7 @@ int main(int argc, char **argv) {
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none")) {
     CHECK(result == EXIT_SUCCESS &&
-          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": [\n ]\n}\n") == 0);
+          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": []\n}\n") == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }
@@ -219,19 +219,20 @@ int main(int argc, char **argv) {
   // What the interface takes from the vendor, and the static info it lays out with
   CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));
   CHECK(strstr(json, "\"memory_shared_with_host\": false,\n") && strstr(json, "\"mem_temp_sensor\": false,\n"));
-  CHECK(strstr(json, "\"ecc_supported\": false,\n") && !strstr(json, "\"nvlink_") && !strstr(json, "secondary_clocks"));
+  CHECK(strstr(json, "\"ecc_supported\": false") && !strstr(json, "\"nvlink_") && !strstr(json, "secondary_clocks"));
+  CHECK(strstr(json, video() ? "\"auxiliary_utilization\": \"encode_decode\",\n"
+                             : "\"auxiliary_utilization\": \"hvx_hmx\",\n"));
   if (video()) {
     CHECK(elapsed_ms == 100 && !strstr(json, "\"hvx\"") && !strstr(json, "\"hmx\""));
     CHECK(strstr(json, "\"gpu_util\": 45,"));
     if (sriov()) {
       CHECK(strstr(json, "{\"function\": 0, \"kind\": \"pf\", \"pci\": \"0000:03:00.0\", \"driver\": \"xe\", "
-                         "\"gpu_util\": 12, \"encode_decode\": null, \"mem_total\": null, \"mem_used\": null},"));
+                         "\"gpu_util\": 12},"));
       CHECK(strstr(json, "{\"function\": 1, \"kind\": \"vf\", \"pci\": \"0000:03:00.1\", \"driver\": \"xe\", "
                          "\"gpu_util\": 23, \"encode_decode\": 4, \"mem_total\": 4294967296, "
                          "\"mem_used\": 1073741824},"));
-      CHECK(strstr(
-          json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
-                "\"gpu_util\": null, \"encode_decode\": null, \"mem_total\": 2147483648, \"mem_used\": null}\n"));
+      CHECK(strstr(json, "{\"function\": 2, \"kind\": \"vf\", \"pci\": \"0000:03:00.2\", \"driver\": \"vfio-pci\", "
+                         "\"mem_total\": 2147483648}\n"));
     } else {
       CHECK(!strstr(json, "sriov"));
     }
@@ -245,8 +246,9 @@ int main(int argc, char **argv) {
     CHECK(!strstr(json, "\"encode\"") && !strstr(json, "\"decode\""));
     CHECK(!strstr(json, "\"encode_decode\"") && !strstr(json, "busiest_engine"));
     if (mode("missing") || mode("partial")) {
-      CHECK(strstr(json, "\"gpu_util\": null") && strstr(json, "\"hmx\": null"));
-      CHECK(strstr(json, mode("partial") ? "\"hvx\": 41," : "\"hvx\": null"));
+      // The readings the device does not report are left out
+      CHECK(!strstr(json, "\"gpu_util\"") && !strstr(json, "\"hmx\"") && !strstr(json, "null"));
+      CHECK(mode("partial") ? strstr(json, "\"hvx\": 41,") != NULL : !strstr(json, "\"hvx\""));
       CHECK(elapsed_ms == 100);
     } else {
       CHECK(strstr(json, mode("idle") ? "\"hvx\": 0," : "\"hvx\": 41,"));

@@ -2957,7 +2957,7 @@ void save_current_data_to_ring(struct list_head *devices, struct nvtop_interface
     for (enum plot_information info = plot_gpu_rate; info < plot_information_count; ++info) {
       if (plot_isset_draw_info(info, interface->options.gpu_specific_opts[dev_id].to_draw)) {
         // The ring buffer has no missing-sample representation. Zero is the best we can do
-        // for unqueried GPU metrics during runtime suspend; headers and JSON retain N/A/null.
+        // for unqueried GPU metrics during runtime suspend; headers show N/A and JSON leaves them out.
         unsigned data_val = 0;
         switch (info) {
         case plot_gpu_rate:

@@ -429,8 +429,9 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
     SET_VALID(gpuinfo_apple_slot_valid, static_info->valid);
   READ_STATIC(read_number, "mpx_die_index", mpx_die_index);
 #endif
-  // The snapshot only has HVX and HMX for the devices that measure them
-  if (member(object, "hvx") || member(object, "hmx"))
+  // Any other value, null included, leaves the encode and decode meters
+  const cJSON *auxiliary = member(object, "auxiliary_utilization");
+  if (cJSON_IsString(auxiliary) && strcmp(auxiliary->valuestring, "hvx_hmx") == 0)
     static_info->auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
 
   READ_DYNAMIC(read_mhz, "gpu_clock", gpu_clock_speed);
