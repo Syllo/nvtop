@@ -259,10 +259,11 @@ static int test_parse_unexpected(void) {
 static int test_parse_units(void) {
   static const char document[] =
       SNAPSHOT("[{\"temp\": 324650, \"hotspot_temp\": 324649, \"mem_temp\": 200000,"
-               " \"temp_shutdown_threshold\": 273150, \"temp_slowdown_threshold\": 274649.6, \"gpu_clock\": 1350500000, \"mem_clock\": 1349999999.5,"
+               " \"temp_shutdown_threshold\": 273150, \"temp_slowdown_threshold\": 274649.6,"
+               " \"gpu_clock\": 1350500000, \"mem_clock\": 1349999999.5,"
                " \"soc_clock\": 800000000, \"pcie_rx\": 1048576, \"pcie_tx\": 1535, \"power_draw\": 250000,"
                " \"fan_rpm\": 12000, \"gpu_util\": 42.5, \"mem_total\": 9007199254740992,"
-               " \"nvlink\": {\"links\": 2, \"rx\": 2097152, \"tx\": 0}}]");
+               " \"nvlink_link_count\": 2, \"nvlink_rx\": 2097152, \"nvlink_tx\": 0}]");
   struct snapshot snapshot;
   const char *error = NULL;
   CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
@@ -284,8 +285,8 @@ static int test_parse_units(void) {
   // Bytes per second to KiB/s
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_rx) && dynamic->pcie_rx == 1024);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_tx) && dynamic->pcie_tx == 1);
-  CHECK(device->imported->nvlink.has_throughput && device->imported->nvlink.aggregate_rx == 2048 &&
-        device->imported->nvlink.aggregate_tx == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_rx) && dynamic->nvlink_rx == 2048);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_tx) && dynamic->nvlink_tx == 0);
   // Already in the units of the device data
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 250000);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, fan_rpm) && dynamic->fan_rpm == 12000);
@@ -352,20 +353,10 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_STATIC(static_info, temperature_mem_max_threshold, 95);
   static_info->encode_decode_shared = true;
   static_info->mem_temp_sensor = true;
-  roundtrip_imported = (struct gpuinfo_imported){
-      .vendor_name = "NVIDIA",
-      .ecc_supported = true,
-      .nvlink = {.supported = true,
-                 .num_links = 18,
-                 .version = 4,
-                 .has_throughput = true,
-                 .aggregate_rx = 2048,
-                 .aggregate_tx = 1024},
-      .nvlink_errors_valid = true,
-      .nvlink_flit_errors = 5,
-      .nvlink_crc_errors = 6,
-      .nvlink_ecc_errors = 7,
-  };
+  static_info->ecc_supported = true;
+  SET_GPUINFO_STATIC(static_info, nvlink_link_count, 18);
+  SET_GPUINFO_STATIC(static_info, nvlink_version, 4);
+  roundtrip_imported = (struct gpuinfo_imported){.vendor_name = "NVIDIA"};
   gpu->imported = &roundtrip_imported;
   struct gpuinfo_dynamic_info *dynamic = &gpu->dynamic_info;
   SET_GPUINFO_DYNAMIC(dynamic, gpu_clock_speed, 1350);
@@ -378,6 +369,11 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_DYNAMIC(dynamic, gpu_util_rate, 42);
   SET_GPUINFO_DYNAMIC(dynamic, gpu_util_busiest_engine_rate, 77);
   SET_GPUINFO_DYNAMIC(dynamic, decoder_rate, 9);
+  SET_GPUINFO_DYNAMIC(dynamic, nvlink_rx, 2048);
+  SET_GPUINFO_DYNAMIC(dynamic, nvlink_tx, 1024);
+  // The ECC data errors not reported
+  SET_GPUINFO_DYNAMIC(dynamic, nvlink_flit_errors, 5);
+  SET_GPUINFO_DYNAMIC(dynamic, nvlink_crc_errors, 6);
   SET_GPUINFO_DYNAMIC(dynamic, total_memory, 16ULL << 30);
   SET_GPUINFO_DYNAMIC(dynamic, used_memory, 3ULL << 30);
   SET_GPUINFO_DYNAMIC(dynamic, pcie_rx, 1024);
@@ -492,15 +488,17 @@ static int test_roundtrip(void) {
   CHECK(!dynamic->extra_clocks[0].secondary);
   CHECK(strcmp(dynamic->extra_clocks[1].name, "fclk") == 0 && dynamic->extra_clocks[1].speed == 1600);
   CHECK(dynamic->extra_clocks[1].secondary);
-  // The answers of the backend
+  // What the vendor gives, ECC support and NVLink
   const struct gpuinfo_imported *imported = gpu->imported;
   CHECK(imported && strcmp(imported->vendor_name, "NVIDIA") == 0 && strcmp(gpuinfo_vendor_name(gpu), "NVIDIA") == 0);
-  CHECK(imported->processing_unit == gpu_processing_unit_gpu && imported->ecc_supported);
-  CHECK(imported->nvlink.supported && imported->nvlink.num_links == 18 && imported->nvlink.version == 4);
-  CHECK(imported->nvlink.has_throughput && imported->nvlink.aggregate_rx == 2048 &&
-        imported->nvlink.aggregate_tx == 1024);
-  CHECK(imported->nvlink_errors_valid && imported->nvlink_flit_errors == 5 && imported->nvlink_crc_errors == 6 &&
-        imported->nvlink_ecc_errors == 7);
+  CHECK(imported->processing_unit == gpu_processing_unit_gpu && static_info->ecc_supported);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_link_count) && static_info->nvlink_link_count == 18);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_version) && static_info->nvlink_version == 4);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_rx) && dynamic->nvlink_rx == 2048);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_tx) && dynamic->nvlink_tx == 1024);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_flit_errors) && dynamic->nvlink_flit_errors == 5);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_crc_errors) && dynamic->nvlink_crc_errors == 6);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, nvlink_ecc_errors));
   CHECK(gpu->runtime_state == gpu_runtime_state_running);
 
   CHECK(gpu->sriov_function_count == 2);
@@ -537,7 +535,8 @@ static int test_roundtrip(void) {
   CHECK(npu->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
   CHECK(strcmp(gpuinfo_vendor_name(npu), "QCOM-NPU") == 0);
   CHECK(npu->imported->processing_unit == gpu_processing_unit_npu);
-  CHECK(!npu->imported->ecc_supported && !npu->imported->nvlink.supported && !npu->imported->nvlink_errors_valid);
+  CHECK(!npu->static_info.ecc_supported && !GPUINFO_STATIC_FIELD_VALID(&npu->static_info, nvlink_link_count));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, nvlink_flit_errors));
   CHECK(!npu->static_info.mem_temp_sensor);
   CHECK(npu->runtime_state == gpu_runtime_state_suspended);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, hvx_util_rate) && npu->dynamic_info.hvx_util_rate == 41);

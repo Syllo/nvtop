@@ -158,6 +158,15 @@ static void print_json_string(FILE *output, const char *string) {
   fputc('"', output);
 }
 
+// A key and its value followed by a comma, null when not valid
+static void print_count_or_null(FILE *output, const char *indent, const char *key, bool valid,
+                                unsigned long long value) {
+  if (valid)
+    fprintf(output, "%s\"%s\": %llu,\n", indent, key, value);
+  else
+    fprintf(output, "%s\"%s\": null,\n", indent, key);
+}
+
 void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes_option,
                     const nvtop_interface_option *process_filter_options) {
   struct gpu_info *device;
@@ -584,27 +593,27 @@ void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes
 
     // NVLink, only on the devices supporting it, so the output is unchanged
     // otherwise. The error counts are those since nvtop started.
-    struct nvlink_info nvlink = {0};
-    gpuinfo_nvlink_info(device, &nvlink);
-    if (nvlink.supported) {
-      fprintf(output, "%s\"nvlink\": {", indent_level_four);
-      if (nvlink.version)
-        fprintf(output, "\"version\": %u", nvlink.version);
+    if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, nvlink_link_count)) {
+      fprintf(output, "%s\"nvlink_link_count\": %u,\n", indent_level_four, device->static_info.nvlink_link_count);
+      if (GPUINFO_STATIC_FIELD_VALID(&device->static_info, nvlink_version))
+        fprintf(output, "%s\"nvlink_version\": %u,\n", indent_level_four, device->static_info.nvlink_version);
       else
-        fprintf(output, "\"version\": null");
-      fprintf(output, ", \"links\": %u", nvlink.num_links);
-      if (nvlink.has_throughput)
-        fprintf(output, ", \"rx\": %llu, \"tx\": %llu", snapshot_bytes_per_second(nvlink.aggregate_rx),
-                snapshot_bytes_per_second(nvlink.aggregate_tx));
-      else
-        fprintf(output, ", \"rx\": null, \"tx\": null");
-      unsigned long long flit_errors, crc_errors, ecc_errors;
-      if (gpuinfo_nvlink_error_counts(device, &flit_errors, &crc_errors, &ecc_errors))
-        fprintf(output, ", \"errors\": {\"flit\": %llu, \"crc\": %llu, \"ecc\": %llu}}", flit_errors, crc_errors,
-                ecc_errors);
-      else
-        fprintf(output, ", \"errors\": null}");
-      fprintf(output, ",\n");
+        fprintf(output, "%s\"nvlink_version\": null,\n", indent_level_four);
+      print_count_or_null(output, indent_level_four, "nvlink_rx",
+                          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, nvlink_rx),
+                          snapshot_bytes_per_second(device->dynamic_info.nvlink_rx));
+      print_count_or_null(output, indent_level_four, "nvlink_tx",
+                          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, nvlink_tx),
+                          snapshot_bytes_per_second(device->dynamic_info.nvlink_tx));
+      print_count_or_null(output, indent_level_four, "nvlink_flit_errors",
+                          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, nvlink_flit_errors),
+                          device->dynamic_info.nvlink_flit_errors);
+      print_count_or_null(output, indent_level_four, "nvlink_crc_errors",
+                          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, nvlink_crc_errors),
+                          device->dynamic_info.nvlink_crc_errors);
+      print_count_or_null(output, indent_level_four, "nvlink_ecc_errors",
+                          GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, nvlink_ecc_errors),
+                          device->dynamic_info.nvlink_ecc_errors);
     }
 
     // Effective load rate
@@ -614,7 +623,8 @@ void print_snapshot(FILE *output, struct list_head *devices, bool hide_processes
       fprintf(output, "%s\"effective_load_rate\": null,\n", indent_level_four);
 
     // ECC error counters, and whether the device has them at all
-    fprintf(output, "%s\"ecc_supported\": %s,\n", indent_level_four, gpuinfo_ecc_support(device) ? "true" : "false");
+    fprintf(output, "%s\"ecc_supported\": %s,\n", indent_level_four,
+            device->static_info.ecc_supported ? "true" : "false");
     if (GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, ecc_corrected))
       fprintf(output, "%s\"ecc_corrected\": %llu,\n", indent_level_four, device->dynamic_info.ecc_corrected);
     else

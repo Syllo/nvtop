@@ -93,11 +93,13 @@ static int test_missing_and_extra(void) {
   struct replay_input input = {0};
   CHECK(first_devices("[{\"device_name\": \"A\", \"pci\": \"0000:01:00.0\", \"gpu_util\": 10},"
                       " {\"device_name\": \"B\", \"pci\": \"0000:02:00.0\", \"gpu_util\": 20,"
-                      " \"nvlink\": {\"version\": 4, \"links\": 18, \"rx\": 2097152, \"tx\": 1048576,"
-                      " \"errors\": {\"flit\": 5, \"crc\": 6, \"ecc\": 7}},"
+                      " \"nvlink_link_count\": 18, \"nvlink_version\": 4,"
+                      " \"nvlink_rx\": 2097152, \"nvlink_tx\": 1048576,"
+                      " \"nvlink_flit_errors\": 5, \"nvlink_crc_errors\": 6, \"nvlink_ecc_errors\": 7,"
                       " \"processes\": [{\"pid\": 7, \"cmdline\": \"job\"}]}]",
                       devices, 2));
-  CHECK(devices[1].imported->nvlink.has_throughput && devices[1].imported->nvlink_errors_valid);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&devices[1].dynamic_info, nvlink_rx) &&
+        GPUINFO_DYNAMIC_FIELD_VALID(&devices[1].dynamic_info, nvlink_flit_errors));
   // Charts drawing the GPU% of both devices
   LIST_HEAD(shown);
   for (unsigned i = 0; i < 2; ++i)
@@ -113,9 +115,11 @@ static int test_missing_and_extra(void) {
   CHECK(devices[1].imported && devices[1].imported->missing && gpu_util(&devices[1]) == 1000);
   CHECK(devices[1].processes_count == 0 && strcmp(devices[1].static_info.device_name, "B") == 0);
   // What describes its NVLink stays, not its readings
-  const struct gpuinfo_imported *imported = devices[1].imported;
-  CHECK(imported->nvlink.supported && imported->nvlink.num_links == 18 && imported->nvlink.version == 4);
-  CHECK(!imported->nvlink.has_throughput && !imported->nvlink_errors_valid);
+  const struct gpuinfo_static_info *static_info = &devices[1].static_info;
+  CHECK(GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_link_count) && static_info->nvlink_link_count == 18);
+  CHECK(GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_version) && static_info->nvlink_version == 4);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&devices[1].dynamic_info, nvlink_rx) &&
+        !GPUINFO_DYNAMIC_FIELD_VALID(&devices[1].dynamic_info, nvlink_flit_errors));
   save_current_data_to_ring(&shown, &interface);
   CHECK(gpu_samples(&interface, 0) == 2 && gpu_samples(&interface, 1) == 1);
 

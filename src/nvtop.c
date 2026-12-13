@@ -683,12 +683,6 @@ static int run_interactive_mode(const struct nvtop_cli_options *cli) {
   double time_slept = interface_update_interval(interface);
   while (!signal_exit) {
     handle_pending_resize(interface);
-    // Keep the NVLink, ECC and memory temperature probes up to date for the
-    // current monitored set. When the monitored set changes, the check below
-    // re-probes the new set itself before rebuilding the windows.
-    nvtop_probe_nvlink_list(&monitoredGpus);
-    nvtop_probe_ecc_list(&monitoredGpus);
-    nvtop_probe_mem_temp_list(&monitoredGpus);
     interface_check_monitored_gpu_change(&interface, allDevCount, &numMonitoredGpus, &monitoredGpus, &nonMonitoredGpus);
     if (time_slept >= interface_update_interval(interface)) {
       gpuinfo_refresh_dynamic_info(&monitoredGpus);
@@ -1018,19 +1012,13 @@ static void replay_apply_update(struct gpu_info *devices, unsigned count, struct
       snapshot_move_device(&devices[i], &update->devices[source[i]]);
       matched++;
     } else {
-      // What the backend answered describes the device: keep it, but not the
-      // NVLink readings it also holds
+      // What the vendor answered describes the device: keep it
       struct gpuinfo_imported *imported = devices[i].imported;
       devices[i].imported = NULL;
       snapshot_clear_device(&devices[i]);
       devices[i].imported = imported;
-      if (imported) {
+      if (imported)
         imported->missing = true;
-        imported->nvlink.has_throughput = false;
-        imported->nvlink.aggregate_rx = imported->nvlink.aggregate_tx = 0;
-        imported->nvlink_errors_valid = false;
-        imported->nvlink_flit_errors = imported->nvlink_crc_errors = imported->nvlink_ecc_errors = 0;
-      }
       RESET_ALL(devices[i].dynamic_info.valid);
       devices[i].processes_query_succeeded = false;
     }

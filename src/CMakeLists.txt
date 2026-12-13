@@ -43,7 +43,6 @@ if(NVTOP_BUILD_LAYOUT_PREVIEW)
     layout_preview.c
     ${nvtop_interface_sources}
     ${nvtop_process_info_sources}
-    nvlink_nvidia_disabled.c
   )
   target_include_directories(nvtop-layout-preview PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
   target_compile_definitions(nvtop-layout-preview PRIVATE _GNU_SOURCE)
@@ -82,8 +81,6 @@ endif()
 
 if(NVIDIA_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_nvidia.c)
-else()
-  target_sources(nvtop PRIVATE nvlink_nvidia_disabled.c)
 endif()
 
 if(ASCEND_SUPPORT)

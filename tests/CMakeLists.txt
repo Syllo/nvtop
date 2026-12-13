@@ -65,8 +65,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
-  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
-    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c)
+  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c)
   target_include_directories(intelDisplayTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
   target_compile_definitions(intelDisplayTests PRIVATE _GNU_SOURCE)
   if (HAS_REALLOCARRAY)
@@ -163,7 +162,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
     ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
-    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c
@@ -196,7 +194,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
-    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c
@@ -231,7 +228,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
     ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
-    ${PROJECT_SOURCE_DIR}/src/nvlink_nvidia_disabled.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c

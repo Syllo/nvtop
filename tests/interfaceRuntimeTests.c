@@ -226,6 +226,44 @@ cleanup:
   return failure == NULL;
 }
 
+// The NVLink fields of a device header: the throughput of the one direction
+// reported, and each error count on its own, N/A when not reported, in the
+// fixed width of the error field
+static bool check_nvlink_rows(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  LIST_HEAD(device_list);
+  initialize_gpu(&gpu, 0, 1);
+  SET_GPUINFO_STATIC(&gpu.static_info, nvlink_link_count, 4);
+  SET_GPUINFO_STATIC(&gpu.static_info, nvlink_version, 4);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_rx, 2048);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_flit_errors, 3);
+  SET_GPUINFO_DYNAMIC(&gpu.dynamic_info, nvlink_crc_errors, 0);
+  list_add_tail(&gpu.list, &device_list);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &device_list, &options);
+  options.has_gpu_info_bar = true;
+  options.hide_processes_list = true;
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(nvtop_probe_nvlink_list(&device_list));
+  interface = initialize_curses(1, 1, interface_largest_gpu_name(&device_list), options);
+  draw_gpu_info_ncurses(1, &device_list, interface);
+  const struct device_window *dev = &interface->devices_win[0];
+  CHECK(dev->nvlink_info && dev->nvlink_errors);
+  char text[64] = {0};
+  mvwinnstr(dev->nvlink_info, 0, 0, text, sizeof(text) - 1);
+  CHECK(strncmp(text, "NVL4 4x 2.000 MiB/s", strlen("NVL4 4x 2.000 MiB/s")) == 0);
+  CHECK(getmaxx(dev->nvlink_errors) == 33);
+  memset(text, 0, sizeof(text));
+  mvwinnstr(dev->nvlink_errors, 0, 0, text, sizeof(text) - 1);
+  CHECK(strncmp(text, "NVL FL:00003 EE:N/A   CR:00000", strlen("NVL FL:00003 EE:N/A   CR:00000")) == 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
 static bool check_merged_plot_legends(enum nvtop_plot_style style, bool newest_left) {
   enum { devices = 4 };
   struct nvtop_interface *interface = NULL;
@@ -858,6 +896,11 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  // Last: the NVLink probe keeps its flags for the layouts that follow
+  if (!check_nvlink_rows()) {
+    fprintf(stderr, "NVLink rows check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   printf("%u runtime layout checks passed\n", cases);

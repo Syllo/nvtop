@@ -68,6 +68,8 @@ enum gpuinfo_static_info_valid {
   gpuinfo_apple_slot_valid,
   gpuinfo_mpx_die_index_valid,
   gpuinfo_c2c_link_count_valid,
+  gpuinfo_nvlink_link_count_valid,
+  gpuinfo_nvlink_version_valid,
   gpuinfo_static_info_count,
 };
 
@@ -96,6 +98,11 @@ struct gpuinfo_static_info {
   bool c2c_attachment;     // Attached over NVLink-C2C instead of PCIe
   bool mem_temp_sensor;    // Reports a device memory temperature (mem_temp)
   unsigned c2c_link_count; // Number of NVLink-C2C links, 0 when unknown or none
+  // Valid when the device has NVLink: its active links, 0 when no bridge
+  // connects it
+  unsigned nvlink_link_count;
+  unsigned nvlink_version; // NVLink version (e.g. 3 for NVLink 3.0)
+  bool ecc_supported;      // Reports memory ECC error counts (ecc_corrected, ecc_uncorrected)
   bool integrated_graphics;
   enum gpuinfo_auxiliary_utilization auxiliary_utilization;
   bool encode_decode_shared; // Applies to the encode/decode auxiliary bars only
@@ -155,6 +162,11 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_ecc_corrected_valid,
   gpuinfo_ecc_uncorrected_valid,
   gpuinfo_extra_clocks_valid,
+  gpuinfo_nvlink_rx_valid,
+  gpuinfo_nvlink_tx_valid,
+  gpuinfo_nvlink_flit_errors_valid,
+  gpuinfo_nvlink_crc_errors_valid,
+  gpuinfo_nvlink_ecc_errors_valid,
   gpuinfo_dynamic_info_count,
 };
 
@@ -201,6 +213,11 @@ struct gpuinfo_dynamic_info {
   unsigned int pcie_rx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
   unsigned int pcie_tx;               // PCIe throughput in KB/s, the memory throughput of AMD APUs
   unsigned int pcie_throughput;       // PCIe throughput of both directions in KB/s, when not reported apart
+  unsigned long long nvlink_rx;       // NVLink throughput over all the links in KiB/s
+  unsigned long long nvlink_tx;       // NVLink throughput over all the links in KiB/s
+  unsigned long long nvlink_flit_errors; // NVLink flit CRC errors over all the links since nvtop started
+  unsigned long long nvlink_crc_errors;  // NVLink data CRC errors over all the links since nvtop started
+  unsigned long long nvlink_ecc_errors;  // NVLink ECC data errors since nvtop started
   unsigned int fan_speed;             // Fan speed percentage
   unsigned int fan_rpm;               // Fan speed RPM
   unsigned int gpu_temp;              // GPU temperature °Celsius (die/edge sensor)
@@ -445,33 +462,11 @@ inline unsigned busy_usage_from_time_usage_round(uint64_t current_use_ns, uint64
 
 unsigned nvtop_pcie_gen_from_link_speed(unsigned linkSpeed);
 
-// NVLink support
-#define NVTOP_NVLINK_MAX_LINKS 36
-
-struct nvlink_info {
-  unsigned num_links;                   // Number of NVLink links on this device
-  unsigned version;                     // NVLink version (e.g. 3 for NVLink 3.0)
-  bool supported;                       // NVLink is supported on this device
-  bool has_throughput;                  // Whether throughput data was available this cycle
-  unsigned long long aggregate_tx;      // Aggregate TX throughput across all links (KiB/s)
-  unsigned long long aggregate_rx;      // Aggregate RX throughput across all links (KiB/s)
-  unsigned long long total_errors;      // Cumulative-since-launch flit CRC errors across all links
-  unsigned long long total_corrections; // Cumulative-since-launch CRC data errors across all links
-  unsigned long long total_ecc_errors;  // Cumulative-since-launch ECC data errors across all links
-};
-
-unsigned nvtop_get_nvlink_info(struct gpu_info *gpu_info, struct nvlink_info *nvlink_info);
-
-// What the vendor and the backend queries give for a device read back from a
-// snapshot (gpu_info.imported)
+// What the vendor gives for a device read back from a snapshot
+// (gpu_info.imported)
 struct gpuinfo_imported {
   char vendor_name[64]; // The name of the vendor, empty if unknown
   enum gpu_processing_unit processing_unit;
-  bool ecc_supported;       // Answer of nvtop_get_ecc_support
-  struct nvlink_info nvlink; // Answer of nvtop_get_nvlink_info, not supported if none
-  // Answer of nvtop_get_nvlink_error_counts
-  bool nvlink_errors_valid;
-  unsigned long long nvlink_flit_errors, nvlink_crc_errors, nvlink_ecc_errors;
   // The device is not in the latest update: it has no readings, and its charts
   // wait rather than record a sample
   bool missing;
@@ -484,49 +479,14 @@ static inline const char *gpuinfo_vendor_name(const struct gpu_info *gpu_info) {
   return gpu_info->vendor ? gpu_info->vendor->name : NULL;
 }
 
-// Get display-ready NVLink flit CRC / CRC data / ECC counts from the per-device
-// persistent struct. Returns true if a baseline has been established at least once.
-bool nvtop_get_nvlink_error_counts(struct gpu_info *gpu_info, unsigned long long *out_errors,
-                                   unsigned long long *out_corrections, unsigned long long *out_ecc);
-
-// NVLink probe — call before initialize_curses to set layout mode
+// NVLink probe, from the static NVLink fields of each device: call before
+// initialize_curses so the layout only makes room for NVLink when a monitored
+// GPU has it
 bool nvtop_probe_nvlink_list(struct list_head *devices);
 
-// Reset per-GPU NVLink cache (probed flag, cached linkcount/version, cached info struct).
-// Call when the monitored device set changes so newly-monitored NVLink GPUs get probed fresh.
-void nvtop_reset_nvlink_cache(struct gpu_info *gpu_info);
-
-// Memory ECC support: returns true if the GPU exposes volatile ECC error counters
-// (professional/datacenter GPUs). Consumer GPUs report NVML_ERROR_NOT_SUPPORTED.
-bool nvtop_get_ecc_support(struct gpu_info *gpu_info);
-
-// The NVLink and ECC answers of the backend of a device, or those read back
-// with it from a snapshot
-static inline unsigned gpuinfo_nvlink_info(struct gpu_info *device, struct nvlink_info *info) {
-  if (device->imported) {
-    *info = device->imported->nvlink;
-    return info->num_links;
-  }
-  return nvtop_get_nvlink_info(device, info);
-}
-
-static inline bool gpuinfo_nvlink_error_counts(struct gpu_info *device, unsigned long long *errors,
-                                               unsigned long long *corrections, unsigned long long *ecc) {
-  if (device->imported) {
-    *errors = device->imported->nvlink_flit_errors;
-    *corrections = device->imported->nvlink_crc_errors;
-    *ecc = device->imported->nvlink_ecc_errors;
-    return device->imported->nvlink_errors_valid;
-  }
-  return nvtop_get_nvlink_error_counts(device, errors, corrections, ecc);
-}
-
-static inline bool gpuinfo_ecc_support(struct gpu_info *device) {
-  return device->imported ? device->imported->ecc_supported : nvtop_get_ecc_support(device);
-}
-
-// ECC probe — call before initialize_curses so the layout only reserves room for
-// the ECC field when a monitored GPU actually supports ECC.
+// ECC probe, from the static ecc_supported of each device: call before
+// initialize_curses so the layout only reserves room for the ECC field when a
+// monitored GPU actually supports ECC.
 bool nvtop_probe_ecc_list(struct list_head *devices);
 
 // Memory temperature probe, from the static mem_temp_sensor of each device: call

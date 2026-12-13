@@ -321,23 +321,6 @@ static void read_processing_unit(const cJSON *object, enum gpu_processing_unit *
       *unit = i;
 }
 
-// Only written for the devices supporting NVLink
-static void read_nvlink(const cJSON *object, struct gpuinfo_imported *imported) {
-  const cJSON *nvlink = member(object, "nvlink");
-  if (!cJSON_IsObject(nvlink))
-    return;
-  struct nvlink_info *info = &imported->nvlink;
-  info->supported = true;
-  read_number(nvlink, "version", &info->version);
-  read_number(nvlink, "links", &info->num_links);
-  info->has_throughput = read_kib_per_second_long(nvlink, "rx", &info->aggregate_rx) &&
-                         read_kib_per_second_long(nvlink, "tx", &info->aggregate_tx);
-  const cJSON *errors = member(nvlink, "errors");
-  imported->nvlink_errors_valid = cJSON_IsObject(errors) && read_bytes(errors, "flit", &imported->nvlink_flit_errors) &&
-                                  read_bytes(errors, "crc", &imported->nvlink_crc_errors) &&
-                                  read_bytes(errors, "ecc", &imported->nvlink_ecc_errors);
-}
-
 static void read_sriov_function(const cJSON *object, bool encode_decode_shared, struct gpu_sriov_function *function) {
   read_string(object, "pci", function->pdev, sizeof(function->pdev));
   read_string(object, "driver", function->driver, sizeof(function->driver));
@@ -426,7 +409,7 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   static_info->encode_decode_shared = read_bool(object, "encode_decode_shared");
   static_info->memory_shared_with_host = read_bool(object, "memory_shared_with_host");
   static_info->mem_temp_sensor = read_bool(object, "mem_temp_sensor");
-  imported->ecc_supported = read_bool(object, "ecc_supported");
+  static_info->ecc_supported = read_bool(object, "ecc_supported");
   READ_STATIC(read_number, "max_pcie_gen", max_pcie_gen);
   READ_STATIC(read_number, "max_pcie_link_width", max_pcie_link_width);
   READ_STATIC(read_number, "n_shared_cores", n_shared_cores);
@@ -438,6 +421,9 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   READ_STATIC(read_temperature, "temp_mem_max_threshold", temperature_mem_max_threshold);
   static_info->c2c_attachment = read_bool(object, "c2c_attachment");
   READ_STATIC(read_number, "c2c_link_count", c2c_link_count);
+  // Only written for the devices supporting NVLink
+  READ_STATIC(read_number, "nvlink_link_count", nvlink_link_count);
+  READ_STATIC(read_number, "nvlink_version", nvlink_version);
 #if defined(__APPLE__)
   if (read_string(object, "apple_slot", static_info->apple_slot, sizeof(static_info->apple_slot)))
     SET_VALID(gpuinfo_apple_slot_valid, static_info->valid);
@@ -492,8 +478,11 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   READ_DYNAMIC(read_percent, "effective_load_rate", effective_load_rate);
   READ_DYNAMIC(read_bytes, "ecc_corrected", ecc_corrected);
   READ_DYNAMIC(read_bytes, "ecc_uncorrected", ecc_uncorrected);
-
-  read_nvlink(object, imported);
+  READ_DYNAMIC(read_kib_per_second_long, "nvlink_rx", nvlink_rx);
+  READ_DYNAMIC(read_kib_per_second_long, "nvlink_tx", nvlink_tx);
+  READ_DYNAMIC(read_bytes, "nvlink_flit_errors", nvlink_flit_errors);
+  READ_DYNAMIC(read_bytes, "nvlink_crc_errors", nvlink_crc_errors);
+  READ_DYNAMIC(read_bytes, "nvlink_ecc_errors", nvlink_ecc_errors);
 
   const cJSON *functions = member(object, "sriov_functions");
   unsigned function_count = bounded_array_size(functions, SNAPSHOT_MAX_SRIOV_FUNCTIONS);

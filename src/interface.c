@@ -91,13 +91,11 @@ bool nvtop_probe_nvlink_list(struct list_head *devices) {
 
   struct gpu_info *gpu;
   list_for_each_entry(gpu, devices, list) {
-    struct nvlink_info nvl = {0};
-    // nvtop_get_nvlink_info returns num_links (could be 0 for "supported but no bridge").
-    // Check nvl.supported separately to catch the 0-link case.
-    gpuinfo_nvlink_info(gpu, &nvl);
-    if (nvl.supported) {
+    // nvlink_link_count is valid for any device with NVLink, and 0 when no
+    // bridge connects it
+    if (GPUINFO_STATIC_FIELD_VALID(&gpu->static_info, nvlink_link_count)) {
       has_nvlink = true;
-      if (nvl.num_links > 0)
+      if (gpu->static_info.nvlink_link_count > 0)
         has_nvlink_active = true;
     }
   }
@@ -122,7 +120,7 @@ bool nvtop_probe_ecc_list(struct list_head *devices) {
 
   struct gpu_info *gpu;
   list_for_each_entry(gpu, devices, list) {
-    if (gpuinfo_ecc_support(gpu)) {
+    if (gpu->static_info.ecc_supported) {
       has_ecc = true;
       break;
     }
@@ -1048,6 +1046,20 @@ static void print_data_at_scale(WINDOW *win, unsigned long long value) {
   wprintw(win, " %sB/s", memory_prefix[prefix_off]);
 }
 
+// One NVLink error count of the GPU info bar, " FL:00042", in color once there
+// are errors, or " FL:N/A  " when the device did not report it
+static void print_nvlink_error_count(WINDOW *win, const char *label, bool valid, unsigned long long count, int color) {
+  wprintw(win, " %s:", label);
+  if (!valid) {
+    wprintw(win, "%-5s", "N/A");
+    return;
+  }
+  if (count > 0)
+    wcolor_set(win, color, NULL);
+  wprintw(win, "%05u", (unsigned)(count % 100000));
+  wstandend(win);
+}
+
 // A power in watts, from milliwatts: with a tenth below 10 W, where whole watts say little (e.g. an NPU drawing 1.4 W),
 // else in whole watts, truncated
 static void format_power(char *buff, size_t size, unsigned milliwatts) {
@@ -1690,27 +1702,31 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
     // NVLink info (on same row as power_info, after ECC)
     if (dev->nvlink_info != NULL) {
       werase(dev->nvlink_info);
-      struct nvlink_info nvl_info = {0};
-      gpuinfo_nvlink_info(device, &nvl_info);
-      if (nvl_info.supported) {
+      const struct gpuinfo_static_info *static_info = &device->static_info;
+      const struct gpuinfo_dynamic_info *dynamic_info = &device->dynamic_info;
+      if (GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_link_count)) {
         wcolor_set(dev->nvlink_info, cyan_color, NULL);
         wprintw(dev->nvlink_info, "NVL");
         wcolor_set(dev->nvlink_info, magenta_color, NULL);
-        if (nvl_info.version > 0)
-          wprintw(dev->nvlink_info, "%u", nvl_info.version);
+        if (GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_version))
+          wprintw(dev->nvlink_info, "%u", static_info->nvlink_version);
         else
           wprintw(dev->nvlink_info, "?");
         wstandend(dev->nvlink_info);
 
-        if (nvl_info.num_links > 0) {
+        if (static_info->nvlink_link_count > 0) {
           // Active links: show link count and throughput
-          if (nvl_info.num_links < 10)
-            wprintw(dev->nvlink_info, " %ux ", nvl_info.num_links);
+          if (static_info->nvlink_link_count < 10)
+            wprintw(dev->nvlink_info, " %ux ", static_info->nvlink_link_count);
           else
-            wprintw(dev->nvlink_info, "%ux ", nvl_info.num_links);
+            wprintw(dev->nvlink_info, "%ux ", static_info->nvlink_link_count);
 
-          if (nvl_info.has_throughput) {
-            unsigned long long total_kib = nvl_info.aggregate_tx + nvl_info.aggregate_rx;
+          // Both directions together, or the one reported
+          bool rx_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_rx);
+          bool tx_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_tx);
+          if (rx_valid || tx_valid) {
+            unsigned long long total_kib =
+                (rx_valid ? dynamic_info->nvlink_rx : 0) + (tx_valid ? dynamic_info->nvlink_tx : 0);
             print_data_at_scale(dev->nvlink_info, total_kib);
           }
         } else {
@@ -1814,28 +1830,17 @@ static void draw_devices(struct list_head *devices, struct nvtop_interface *inte
       // NVLink errors/corrections/ECC (conditional on NVLink)
       if (dev->nvlink_errors != NULL) {
         werase(dev->nvlink_errors);
-        unsigned long long err_cnt = 0, cor_cnt = 0, ecc_cnt = 0;
-        if (gpuinfo_nvlink_error_counts(device, &err_cnt, &cor_cnt, &ecc_cnt)) {
+        const struct gpuinfo_dynamic_info *dynamic_info = &device->dynamic_info;
+        bool flit_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_flit_errors);
+        bool ecc_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_ecc_errors);
+        bool crc_valid = GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, nvlink_crc_errors);
+        if (flit_valid || ecc_valid || crc_valid) {
           wcolor_set(dev->nvlink_errors, cyan_color, NULL);
           wprintw(dev->nvlink_errors, "NVL");
           wstandend(dev->nvlink_errors);
-          // FLIT errors (field 38)
-          wprintw(dev->nvlink_errors, " FL:");
-          if (err_cnt > 0)
-            wcolor_set(dev->nvlink_errors, red_color, NULL);
-          wprintw(dev->nvlink_errors, "%05u", (unsigned)(err_cnt % 100000));
-          wstandend(dev->nvlink_errors);
-          // ECC data errors (field 160)
-          wprintw(dev->nvlink_errors, " EE:");
-          if (ecc_cnt > 0)
-            wcolor_set(dev->nvlink_errors, red_color, NULL);
-          wprintw(dev->nvlink_errors, "%05u", (unsigned)(ecc_cnt % 100000));
-          wstandend(dev->nvlink_errors);
-          // CRC data errors (field 45)
-          wprintw(dev->nvlink_errors, " CR:");
-          if (cor_cnt > 0)
-            wcolor_set(dev->nvlink_errors, yellow_color, NULL);
-          wprintw(dev->nvlink_errors, "%05u", (unsigned)(cor_cnt % 100000));
+          print_nvlink_error_count(dev->nvlink_errors, "FL", flit_valid, dynamic_info->nvlink_flit_errors, red_color);
+          print_nvlink_error_count(dev->nvlink_errors, "EE", ecc_valid, dynamic_info->nvlink_ecc_errors, red_color);
+          print_nvlink_error_count(dev->nvlink_errors, "CR", crc_valid, dynamic_info->nvlink_crc_errors, yellow_color);
         }
         wnoutrefresh(dev->nvlink_errors);
       }
@@ -3501,9 +3506,8 @@ void interface_check_monitored_gpu_change(struct nvtop_interface **interface, un
     nvtop_interface_option options_copy = (*interface)->options;
     options_copy.has_monitored_set_changed = false;
     memset(&(*interface)->options, 0, sizeof(options_copy));
-    // Reset NVLink probe cache when monitored device set changes — the user
+    // Reset the NVLink probe when the monitored device set changes — the user
     // may have switched from an NVLink GPU to a non-NVLink one (or vice versa).
-    // The cache will be repopulated on the next refresh cycle.
     any_device_has_nvlink = false;
     any_device_has_nvlink_active = false;
     // Reset fan field to default width — it may have been compacted to 8 for
@@ -3512,19 +3516,13 @@ void interface_check_monitored_gpu_change(struct nvtop_interface **interface, un
     sizeof_device_field[device_fan_speed] = 11;
     *num_monitored_gpus =
         interface_check_and_fix_monitored_gpus(allDevCount, monitoredGpus, nonMonitoredGpus, &options_copy);
-    // Probe the newly monitored devices before the windows are allocated: the main loop
-    // probes before this call, on the previous monitored set, so a device brought back
-    // would only be accounted for after the layout was built without it.
+    // Probe the newly monitored devices before the windows are allocated.
     // Reset the probes first so they get probed fresh, so that the any_device_has_*
     // flags are correct when initialize_curses() calls initialize_all_windows() for
     // layout decisions: the ECC and memory temperature probes only ever set their flag,
     // which would keep room reserved for a device that is no longer monitored.
     any_device_has_ecc = false;
     any_device_has_mem_temp = false;
-    {
-      struct gpu_info *g;
-      list_for_each_entry(g, monitoredGpus, list) nvtop_reset_nvlink_cache(g);
-    }
     nvtop_probe_nvlink_list(monitoredGpus);
     nvtop_probe_ecc_list(monitoredGpus);
     nvtop_probe_mem_temp_list(monitoredGpus);

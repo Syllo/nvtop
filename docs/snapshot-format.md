@@ -132,7 +132,7 @@ All in bytes.
 | `mem_total`, `mem_used`, `mem_free` | the device memory. For devices sharing the system memory, `mem_used` is what processes allocated for the device, and `mem_total` that plus the system memory still available |
 | `system_total_memory`, `system_free_memory` | the system memory, for the devices sharing it |
 
-### Links
+### PCIe
 
 | Key | Value |
 | --- | --- |
@@ -140,16 +140,19 @@ All in bytes.
 | `pcie_link_width` | integer, the current number of PCIe lanes |
 | `pcie_rx`, `pcie_tx` | bytes per second received and sent over PCIe |
 | `pcie_throughput` | bytes per second in both directions together; only for the devices that do not report them apart |
-| `nvlink` | object; only on the devices supporting NVLink |
 
-`nvlink` holds:
+### NVLink
+
+Only on the devices supporting NVLink.
 
 | Key | Value |
 | --- | --- |
-| `version` | integer, the NVLink version |
-| `links` | integer, the number of links |
-| `rx`, `tx` | bytes per second received and sent over all the links |
-| `errors` | object with the `flit`, `crc` and `ecc` error counts since nvtop started, integers |
+| `nvlink_link_count` | integer, the number of active links, 0 when no bridge connects the device |
+| `nvlink_version` | integer, the NVLink version (3 for NVLink 3.0) |
+| `nvlink_rx`, `nvlink_tx` | bytes per second received and sent over all the links |
+| `nvlink_flit_errors` | integer, the flit CRC errors over all the links since nvtop started |
+| `nvlink_crc_errors` | integer, the data CRC errors over all the links since nvtop started |
+| `nvlink_ecc_errors` | integer, the ECC data errors since nvtop started |
 
 ### Errors
 
