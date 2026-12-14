@@ -30,7 +30,9 @@ endif()
 
 # Reading back the snapshots of nvtop -l, for the replay mode
 set(nvtop_snapshot_reader_sources json/snapshot_reader.c json/cJSON.c)
-# cJSON is kept as released: do not warn about its code with the debug options
+# cJSON is kept as released, but for its global_error being _Thread_local, as
+# the threads of nvtop-aggregate parse at once: do not warn about its code
+# with the debug options
 include(CheckCCompilerFlag)
 check_c_compiler_flag(-Wno-float-equal compiler_has_Wno_float_equal)
 if(compiler_has_Wno_float_equal)
