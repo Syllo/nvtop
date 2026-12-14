@@ -128,8 +128,8 @@ static const char helpstring[] =
     "(useful for scripting)\n"
     "  -l --loop                 : Output the current gpu stats without ncurses in a loop, as a JSON text\n"
     "                              sequence (RFC 7464)\n"
-    "  -R --replay <path>        : Show the stats written by -l: from a file, one update per refresh; from\n"
-    "                              a named pipe or - for stdin, the latest at each refresh\n"
+    "  -R --replay <path>        : Show the stats written by -l, from a file, a named pipe or - for stdin,\n"
+    "                              at the pace they were written\n"
     "                              (e.g. nvtop -R <(ssh -n host nvtop -l -d 10))\n"
     "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
     "     --user                 : Show only the processes of this user\n"
@@ -406,10 +406,11 @@ static void install_signal_handlers(void) {
 // -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
 static void write_snapshot(FILE *output, const char *host, struct list_head *devices,
                            const struct nvtop_cli_options *cli) {
+  struct snapshot_time time = snapshot_time_now();
   if (cli->loop_snapshot)
-    print_snapshot_record(output, host, devices, cli->hide_processes, &cli->process_filter);
+    print_snapshot_record(output, &time, host, devices, cli->hide_processes, &cli->process_filter);
   else
-    print_snapshot(output, host, devices, cli->hide_processes, &cli->process_filter);
+    print_snapshot(output, &time, host, devices, cli->hide_processes, &cli->process_filter);
 }
 
 // Print the stats of the devices as JSON, once (-s) or at every interval (-l)
@@ -752,20 +753,35 @@ _Static_assert(REPLAY_MAX_DEVICES <= MAX_CHARTS, "replayed devices must fit the 
 // gpu_info.imported.
 static char replay_vendor_name[] = "Replay";
 
+// The updates are shown at the pace their writer wrote them: the local time
+// since the first update shown advances as much as the time of the updates
+// since that of the first. At each interval, the latest update whose time has
+// come is shown. One that comes late, after the writer or the network
+// stalled, is due at once, so that the replay catches up rather than falls
+// behind. An update without a time is due at once, or, from a file, which
+// holds all of its updates already, at the next interval.
 struct replay_input {
   int fd;
   const char *path;
-  // A file holds all of its updates already: show one per interval. From
-  // anything else, show the latest update received at each interval.
   bool regular_file;
   // End of input, read error, or an input that is no JSON text sequence
   // (framer.not_sequence): nothing more will arrive
   bool ended;
   int read_errno;
   struct snapshot_framer framer;
-  // Latest valid update received and not yet shown
+  // Latest update due and not yet shown
   struct snapshot pending;
   bool has_pending;
+  // The next update, not due yet. While there is one, no more input is read:
+  // a writer that is ahead waits, and a file is not read whole into memory.
+  struct snapshot held;
+  bool has_held;
+  // The local time and the time of the update the pace starts from: the first
+  // with a time, or the first whose time went back, e.g. for two recordings
+  // one after the other
+  bool paced;
+  nvtop_time local_start;
+  unsigned long long stream_start, last_time;
   // Problems reported once the terminal is restored
   unsigned invalid_updates, oversized_updates, unmatched_devices;
   const char *last_error;
@@ -843,6 +859,9 @@ static void replay_close(struct replay_input *input) {
   if (input->has_pending)
     snapshot_free(&input->pending);
   input->has_pending = false;
+  if (input->has_held)
+    snapshot_free(&input->held);
+  input->has_held = false;
   snapshot_framer_free(&input->framer);
   if (input->fd >= 0)
     close(input->fd);
@@ -880,10 +899,9 @@ static void replay_keep_most(unsigned *most, unsigned value) {
     *most = value;
 }
 
-// Parses the complete updates received, the latest valid one becoming the
-// pending update. With only_one, stops at the first valid one. An input that
-// is no JSON text sequence ends the input.
-static void replay_take_updates(struct replay_input *input, bool only_one) {
+// The next valid update received, into *update. An input that is no JSON
+// text sequence ends the input.
+static bool replay_next_update(struct replay_input *input, struct snapshot *update) {
   const char *document;
   size_t length;
   enum snapshot_frame_result result;
@@ -891,29 +909,91 @@ static void replay_take_updates(struct replay_input *input, bool only_one) {
     if (result == snapshot_frame_not_sequence) {
       // Nothing of it can be shown: stop reading
       input->ended = true;
-      return;
+      return false;
     }
     if (result == snapshot_frame_too_large) {
       input->oversized_updates++;
       continue;
     }
-    struct snapshot update;
     const char *error;
-    if (!snapshot_parse(document, length, &update, &error)) {
+    if (!snapshot_parse(document, length, update, &error)) {
       input->invalid_updates++;
       input->last_error = error;
       continue;
     }
-    replay_keep_most(&input->dropped_devices, update.dropped_devices);
-    replay_keep_most(&input->dropped_processes, update.dropped_processes);
-    replay_keep_most(&input->dropped_functions, update.dropped_functions);
-    replay_keep_most(&input->newest_format_version, update.format_version);
-    if (input->has_pending)
-      snapshot_free(&input->pending);
-    input->pending = update;
-    input->has_pending = true;
-    if (only_one)
+    replay_keep_most(&input->dropped_devices, update->dropped_devices);
+    replay_keep_most(&input->dropped_processes, update->dropped_processes);
+    replay_keep_most(&input->dropped_functions, update->dropped_functions);
+    replay_keep_most(&input->newest_format_version, update->format_version);
+    return true;
+  }
+  return false;
+}
+
+// Starts the pace again from the update, received at now, when it is the
+// first with a time or its time went back
+static void replay_pace_from(struct replay_input *input, const struct snapshot *update, nvtop_time now) {
+  if (!update->has_time)
+    return;
+  if (!input->paced || update->time < input->last_time) {
+    input->paced = true;
+    input->local_start = now;
+    input->stream_start = update->time;
+  }
+  input->last_time = update->time;
+}
+
+static bool replay_held_due(const struct replay_input *input, nvtop_time now) {
+  if (!input->held.has_time)
+    return !(input->regular_file && input->has_pending);
+  // In integers: an exact due time is not missed by a rounding
+  if (now.tv_sec < input->local_start.tv_sec ||
+      (now.tv_sec == input->local_start.tv_sec && now.tv_nsec < input->local_start.tv_nsec))
+    return false;
+  uint64_t local_elapsed = nvtop_difftime_u64(input->local_start, now);
+  return local_elapsed / UINT64_C(1000000) >= input->held.time - input->stream_start;
+}
+
+// Whether a read would not wait: always for a file
+static bool replay_readable_now(const struct replay_input *input) {
+  if (input->regular_file)
+    return true;
+  fd_set readable;
+  FD_ZERO(&readable);
+  FD_SET(input->fd, &readable);
+  struct timeval no_wait = {0};
+  return select(input->fd + 1, &readable, NULL, NULL, &no_wait) > 0;
+}
+
+// Makes the latest update due at now pending, reading as much of the input as
+// that takes, without waiting for it. A pipe is read once per call at most:
+// one that is always readable, e.g. of updates without a time, would keep the
+// interface from refreshing and from reading the keys.
+static void replay_advance(struct replay_input *input, nvtop_time now) {
+  bool read_once = false;
+  while (!signal_exit) {
+    if (input->has_held) {
+      if (!replay_held_due(input, now))
+        return;
+      if (input->has_pending)
+        snapshot_free(&input->pending);
+      input->pending = input->held;
+      input->has_pending = true;
+      input->held = (struct snapshot){0};
+      input->has_held = false;
+      continue;
+    }
+    struct snapshot update;
+    if (replay_next_update(input, &update)) {
+      replay_pace_from(input, &update, now);
+      input->held = update;
+      input->has_held = true;
+      continue;
+    }
+    if (input->ended || !replay_readable_now(input) || (read_once && !input->regular_file))
       return;
+    replay_read(input);
+    read_once = true;
   }
 }
 
@@ -930,38 +1010,20 @@ static void replay_wait_readable(struct replay_input *input) {
   }
 }
 
-// The next update of a file, when there is none pending
-static void replay_next_file_update(struct replay_input *input) {
-  while (!input->has_pending && !signal_exit) {
-    replay_take_updates(input, true);
-    if (input->has_pending || input->ended)
-      return;
-    replay_read(input);
-  }
-}
-
-// Waits for the first update listing devices, which sets the devices shown,
-// and moves it to *first. Returns false if the input ended without one, or on
-// exit request. The updates that came with it are taken too: the latest of
-// them is pending, for the first interval.
+// Waits for the first update listing devices, which sets the devices shown
+// and starts the pace, and moves it to *first. Returns false if the input
+// ended without one, or on exit request.
 static bool replay_wait_first_update(struct replay_input *input, struct snapshot *first) {
   while (!signal_exit) {
-    // In order, so that a later update without devices cannot replace it
-    replay_take_updates(input, true);
-    if (input->has_pending) {
-      bool found = input->pending.device_count > 0;
-      if (found)
-        *first = input->pending;
-      else
-        snapshot_free(&input->pending);
-      input->pending = (struct snapshot){0};
-      input->has_pending = false;
-      if (!found)
-        continue;
-      // They wait for no more input. Those of a file come one per interval.
-      if (!input->regular_file)
-        replay_take_updates(input, false);
-      return true;
+    if (replay_next_update(input, first)) {
+      if (first->device_count > 0) {
+        nvtop_time now;
+        nvtop_get_current_time(&now);
+        replay_pace_from(input, first, now);
+        return true;
+      }
+      snapshot_free(first);
+      continue;
     }
     if (input->ended)
       return false;
@@ -1253,16 +1315,15 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
     if (interface != previous_interface)
       redraw = true;
 
-    // At each interval, show the latest update received, or the next one of a
-    // file. Without one, the charts wait rather than repeat old values. Once
-    // the input ended and its last update was shown for an interval, exit.
+    // At each interval, show the latest update due. Without one, the charts
+    // wait rather than repeat old values. Once the input ended and its last
+    // update was shown for an interval, exit.
     nvtop_time now;
     nvtop_get_current_time(&now);
     int interval = interface_update_interval(interface);
     double elapsed = nvtop_difftime(last_update, now) * 1000.;
     if (elapsed >= interval) {
-      if (input.regular_file)
-        replay_next_file_update(&input);
+      replay_advance(&input, now);
       bool updated = input.has_pending;
       if (updated) {
         unsigned shown = allDevCount;
@@ -1278,7 +1339,7 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
         input.has_pending = false;
         save_current_data_to_ring(&monitoredGpus, interface);
       }
-      if (!updated && input.ended) {
+      if (!updated && input.ended && !input.has_held) {
         ended = true;
         break;
       }
@@ -1298,7 +1359,8 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
     FD_ZERO(&readable);
     FD_SET(STDIN_FILENO, &readable);
     int max_fd = STDIN_FILENO;
-    bool watch_input = !input.regular_file && !input.ended;
+    // An update held waits for its time: the next ones can wait to be read
+    bool watch_input = !input.regular_file && !input.ended && !input.has_held;
     if (watch_input) {
       FD_SET(input.fd, &readable);
       if (input.fd > max_fd)
@@ -1307,8 +1369,8 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
     struct timeval wait = {.tv_sec = remaining / 1000, .tv_usec = (remaining % 1000) * 1000};
     int ready = select(max_fd + 1, &readable, NULL, NULL, &wait);
     if (ready > 0 && watch_input && FD_ISSET(input.fd, &readable)) {
-      replay_read(&input);
-      replay_take_updates(&input, false);
+      nvtop_get_current_time(&now);
+      replay_advance(&input, now);
     }
     // ncurses may hold keys it already read from the terminal: always ask it
     timeout(0);

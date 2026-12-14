@@ -209,7 +209,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET snapshotReaderTests PROPERTY C_STANDARD 11)
   target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotReaderTests)
-  foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
+  foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format parse_time
                     parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
                     roundtrip_no_host)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
@@ -247,7 +247,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Records the label of the shortcut bar that the replay sets
   target_link_options(replayTests PRIVATE "-Wl,--wrap=interface_set_shortcut_bar_label")
   add_sanitizers(replayTests)
-  foreach(test_case match_order missing_and_extra match_position wait_first_update file_updates
+  foreach(test_case match_order missing_and_extra match_position wait_first_update busy_pipe file_updates pace
                     local_options join join_without_pci join_other_machine label)
     add_test(NAME Replay.${test_case} COMMAND replayTests ${test_case})
   endforeach()

@@ -225,6 +225,24 @@ static int test_parse_format(void) {
   return EXIT_SUCCESS;
 }
 
+// The times are read whatever their origin, and left out when they are not
+// milliseconds a double holds exactly
+static int test_parse_time(void) {
+  static const char timed[] = "{\"nvtop_snapshot_format_version\": 1, \"time\": 0, \"unix_time\": 1765000000123,"
+                              " \"devices\": []}";
+  static const char wrong[] = "{\"nvtop_snapshot_format_version\": 1, \"time\": -1, \"unix_time\": 1e16,"
+                              " \"devices\": []}";
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(timed, sizeof(timed) - 1, &snapshot, &error));
+  CHECK(snapshot.has_time && snapshot.time == 0 && snapshot.has_unix_time && snapshot.unix_time == 1765000000123ull);
+  snapshot_free(&snapshot);
+  CHECK(snapshot_parse(wrong, sizeof(wrong) - 1, &snapshot, &error));
+  CHECK(!snapshot.has_time && !snapshot.has_unix_time);
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
 // Values of an unexpected kind or out of range are left invalid, like null ones
 static int test_parse_unexpected(void) {
   static const char document[] =
@@ -434,8 +452,10 @@ static int check_roundtrip(const char *host) {
   size_t text_length = 0;
   FILE *output = open_memstream(&text, &text_length);
   CHECK(output);
-  // A host with a quote to escape, or none, which is left out
-  print_snapshot_record(output, host, &devices, false, &filter);
+  // A host with a quote to escape, or none, which is left out, with the times
+  // or without them
+  const struct snapshot_time time = {.time = 5, .unix_time = 1765000000123ull};
+  print_snapshot_record(output, host ? &time : NULL, host, &devices, false, &filter);
   CHECK(fclose(output) == 0);
 
   struct snapshot_framer framer;
@@ -451,6 +471,8 @@ static int check_roundtrip(const char *host) {
   free(text);
   CHECK(snapshot.format_version == NVTOP_SNAPSHOT_FORMAT_VERSION && snapshot.device_count == 2);
   CHECK(strcmp(snapshot.host, host ? host : "") == 0);
+  CHECK(snapshot.has_time == (host != NULL) && snapshot.has_unix_time == (host != NULL));
+  CHECK(!host || (snapshot.time == 5 && snapshot.unix_time == 1765000000123ull));
 
   const struct gpu_info *gpu = &snapshot.devices[0];
   const struct gpuinfo_static_info *static_info = &gpu->static_info;
@@ -630,6 +652,7 @@ static const struct {
     {"parse_limits", test_parse_limits},
     {"parse_invalid", test_parse_invalid},
     {"parse_format", test_parse_format},
+    {"parse_time", test_parse_time},
     {"parse_unexpected", test_parse_unexpected},
     {"parse_nulls", test_parse_nulls},
     {"parse_units", test_parse_units},

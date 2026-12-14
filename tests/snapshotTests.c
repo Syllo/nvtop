@@ -211,14 +211,21 @@ int main(int argc, char **argv) {
   CHECK(!ferror(diagnostics) && feof(diagnostics));
   fclose(diagnostics);
   CHECK(!strstr(json, "SDK "));
-  char header[400];
-  snprintf(header, sizeof(header), "{\n \"nvtop_snapshot_format_version\": 1,%s", host);
-  CHECK(strstr(json, header));
+  // The times, then the host written
+  const char *header = strstr(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"time\": ");
+  CHECK(header);
+  unsigned long long written_time, unix_time;
+  int header_length = 0;
+  CHECK(sscanf(header, "{\n \"nvtop_snapshot_format_version\": 1,\n \"time\": %llu,\n \"unix_time\": %llu,%n",
+               &written_time, &unix_time, &header_length) == 2 &&
+        header_length > 0);
+  unsigned long long now = (unsigned long long)time(NULL) * 1000;
+  CHECK(unix_time + 60000 > now && unix_time < now + 60000);
+  CHECK(strncmp(header + header_length, host, strlen(host)) == 0);
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none") || mode("hidden_host")) {
-    char empty[500];
-    snprintf(empty, sizeof(empty), "%s \"devices\": []\n}\n", header);
-    CHECK(result == EXIT_SUCCESS && strcmp(json, empty) == 0);
+    static const char empty[] = " \"devices\": []\n}\n";
+    CHECK(result == EXIT_SUCCESS && header == json && strcmp(header + header_length + strlen(host), empty) == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }

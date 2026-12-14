@@ -182,8 +182,9 @@ static bool open_pipe_input(const char *stream, struct replay_input *input, int 
 }
 
 // The first update listing devices sets them, even with an update without
-// devices right after it in the same read. What comes broken is counted. The
-// latest update that came with it is pending, without waiting for more input.
+// devices right after it in the same read. What comes broken is counted.
+// Without a time, the latest update that came with it is due at once, without
+// waiting for more input.
 static int test_wait_first_update(void) {
   struct replay_input input;
   struct snapshot first;
@@ -198,25 +199,26 @@ static int test_wait_first_update(void) {
   CHECK(first.device_count == 1 && strcmp(first.devices[0].static_info.device_name, "X") == 0);
   CHECK(input.invalid_updates == 1);
   snapshot_free(&first);
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  replay_advance(&input, now);
   CHECK(input.has_pending && input.pending.device_count == 1 && gpu_util(&input.pending.devices[0]) == 5);
-  CHECK(!input.ended);
+  CHECK(!input.ended && !input.has_held);
   // A writer killed in the middle of an update: the end of the input ends it
   static const char cut[] = RS "{\"nvtop_snapshot_format_version\": 1, \"dev";
   CHECK(write(writer, cut, sizeof(cut) - 1) == (ssize_t)(sizeof(cut) - 1));
   close(writer);
-  replay_read(&input);
-  replay_take_updates(&input, false);
-  CHECK(!input.ended && input.invalid_updates == 1);
-  replay_read(&input);
-  replay_take_updates(&input, false);
+  // A pipe is read once per call: the end comes with the next one
+  replay_advance(&input, now);
+  CHECK(!input.ended);
+  replay_advance(&input, now);
   CHECK(input.ended && !input.read_errno && input.invalid_updates == 2);
   replay_close(&input);
   // After a read error, the partial update is dropped rather than read
   CHECK(open_pipe_input(cut, &input, NULL));
   replay_read(&input);
-  replay_take_updates(&input, false);
   replay_end(&input, EIO);
-  replay_take_updates(&input, false);
+  replay_advance(&input, now);
   CHECK(input.ended && input.read_errno == EIO && input.invalid_updates == 0 && !input.has_pending);
   replay_close(&input);
   // Without a device, the input ends without a first update
@@ -231,7 +233,43 @@ static int test_wait_first_update(void) {
   return EXIT_SUCCESS;
 }
 
-// A file is read one update at a time
+// A pipe always readable, of updates without a time, is read once per call:
+// the interface still refreshes and reads the keys between the reads
+static int test_busy_pipe(void) {
+#ifdef F_SETPIPE_SZ
+  int fds[2];
+  CHECK(pipe(fds) == 0);
+  // More than one read takes, without the writer waiting
+  CHECK(fcntl(fds[1], F_SETPIPE_SZ, 1 << 20) >= (1 << 18));
+  static const char update[] = RS SNAPSHOT("[{\"gpu_util\": 7}]") "\n" RS;
+  size_t written = 0;
+  while (written < (1 << 17)) {
+    CHECK(write(fds[1], update, sizeof(update) - 1) == (ssize_t)(sizeof(update) - 1));
+    written += sizeof(update) - 1;
+  }
+  struct replay_input input = {.fd = fds[0], .path = "-"};
+  snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  replay_advance(&input, now);
+  CHECK(input.has_pending && gpu_util(&input.pending.devices[0]) == 7);
+  CHECK(replay_readable_now(&input));
+  // The next calls read the rest, then wait for the writer
+  unsigned calls = 1;
+  while (replay_readable_now(&input) && calls < 100) {
+    replay_advance(&input, now);
+    calls++;
+  }
+  CHECK(!replay_readable_now(&input) && calls >= 2);
+  replay_advance(&input, now);
+  CHECK(!input.ended);
+  close(fds[1]);
+  replay_close(&input);
+#endif
+  return EXIT_SUCCESS;
+}
+
+// A file without times is read one update per interval
 static int test_file_updates(void) {
   char path[] = "/tmp/nvtop-replay-test-XXXXXX";
   int fd = mkstemp(path);
@@ -245,15 +283,81 @@ static int test_file_updates(void) {
   unlink(path);
   CHECK(input.fd >= 0);
   snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+  nvtop_time now;
+  nvtop_get_current_time(&now);
   for (unsigned expected = 1; expected <= 3; ++expected) {
-    replay_next_file_update(&input);
+    replay_advance(&input, now);
     CHECK(input.has_pending && gpu_util(&input.pending.devices[0]) == expected);
     snapshot_free(&input.pending);
     input.has_pending = false;
   }
-  replay_next_file_update(&input);
-  CHECK(!input.has_pending && input.ended);
+  replay_advance(&input, now);
+  CHECK(!input.has_pending && !input.has_held && input.ended);
   replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
+// An update of the given time, in milliseconds, and GPU%
+#define TIMED(time, util)                                                                                              \
+  RS "{\"nvtop_snapshot_format_version\": 1, \"time\": " #time ", \"devices\": [{\"gpu_util\": " #util "}]}" RS
+
+// t0 + milliseconds
+static nvtop_time at(nvtop_time t0, unsigned milliseconds) {
+  long nanoseconds = t0.tv_nsec + (long)(milliseconds % 1000) * 1000000;
+  return (nvtop_time){t0.tv_sec + milliseconds / 1000 + nanoseconds / 1000000000l, nanoseconds % 1000000000l};
+}
+
+static unsigned pending_util(struct replay_input *input) {
+  unsigned util = input->has_pending ? gpu_util(&input->pending.devices[0]) : 0;
+  if (input->has_pending)
+    snapshot_free(&input->pending);
+  input->has_pending = false;
+  return util;
+}
+
+// The updates are due when the local time since the first advanced as much as
+// theirs: the latest due is pending, those late are due at once, the last of
+// them being the one shown, and the pace starts again from an update whose
+// time went back. From a file too.
+static int test_pace(void) {
+  static const char stream[] =
+      TIMED(1000, 1) TIMED(1500, 2) TIMED(2000, 3) TIMED(2500, 4) TIMED(3000, 5) TIMED(900, 6) TIMED(1000, 7);
+  for (unsigned file = 0; file < 2; ++file) {
+    struct replay_input input;
+    char path[] = "/tmp/nvtop-replay-test-XXXXXX";
+    if (file) {
+      int fd = mkstemp(path);
+      CHECK(fd >= 0);
+      CHECK(write(fd, stream, sizeof(stream) - 1) == (ssize_t)(sizeof(stream) - 1));
+      close(fd);
+      input = (struct replay_input){.fd = open(path, O_RDONLY), .path = path, .regular_file = true};
+      unlink(path);
+      CHECK(input.fd >= 0);
+      snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+    } else {
+      CHECK(open_pipe_input(stream, &input, NULL));
+    }
+    struct snapshot first;
+    CHECK(replay_wait_first_update(&input, &first) && first.has_time && first.time == 1000);
+    snapshot_free(&first);
+    nvtop_time t0 = input.local_start;
+    replay_advance(&input, at(t0, 499));
+    CHECK(pending_util(&input) == 0 && input.has_held);
+    replay_advance(&input, at(t0, 500));
+    CHECK(pending_util(&input) == 2);
+    // Late, after a stall: 2000 and 2500 are due, only the last is shown,
+    // and 3000 is not due yet
+    replay_advance(&input, at(t0, 1700));
+    CHECK(pending_util(&input) == 4 && input.has_held && input.held.time == 3000);
+    // 3000 is due, and 900 at once, its time going back, but not 1000
+    replay_advance(&input, at(t0, 2000));
+    CHECK(pending_util(&input) == 6 && input.has_held);
+    replay_advance(&input, at(t0, 2099));
+    CHECK(pending_util(&input) == 0);
+    replay_advance(&input, at(t0, 2100));
+    CHECK(pending_util(&input) == 7 && !input.has_held);
+    replay_close(&input);
+  }
   return EXIT_SUCCESS;
 }
 
@@ -409,7 +513,9 @@ static const struct {
     {"missing_and_extra", test_missing_and_extra},
     {"match_position", test_match_position},
     {"wait_first_update", test_wait_first_update},
+    {"busy_pipe", test_busy_pipe},
     {"file_updates", test_file_updates},
+    {"pace", test_pace},
     {"local_options", test_local_options},
     {"join", test_join},
     {"join_without_pci", test_join_without_pci},

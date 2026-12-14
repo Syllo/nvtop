@@ -19,7 +19,7 @@ static char *snapshot(struct list_head *devices) {
   FILE *out = tmpfile();
   if (!out)
     return NULL;
-  print_snapshot(out, NULL, devices, true, NULL);
+  print_snapshot(out, NULL, NULL, devices, true, NULL);
   fflush(out);
   long size = ftell(out);
   char *text = size >= 0 ? calloc((size_t)size + 1, 1) : NULL;
