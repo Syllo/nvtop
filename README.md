@@ -269,6 +269,23 @@ at the pace it was written, and the interface refreshes as often as `-l` writes
 window (F2), makes it refresh less often, never more. The processes of a
 replay belong to the other machine and cannot be killed.
 
+`nvtop-aggregate` merges the snapshots of several machines, so that one nvtop
+shows all their devices, each named after its machine (`GPU @host`):
+
+```bash
+nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+```
+
+Each source is a command, started again when it exits, or `@path` for a file or
+a named pipe: `nvtop-aggregate @a @b | nvtop -R -` shows two recordings of
+`nvtop -l` together, and redirecting the output instead of piping it records
+the merged stream. A machine that stops answering keeps its devices, without
+readings, and the others keep updating. Use `--log`: messages written to the
+terminal would draw over nvtop. The commands run without the terminal and
+cannot ask for a password in it, so use SSH keys; one that would ask fails, as
+the log tells. The merged view updates as often as the fastest machine: the
+`-d` of their `nvtop -l` sets it. See `man nvtop-aggregate` for the options.
+
 ### Reading the Display
 
 Devices without memory of their own (integrated GPUs and NPUs, and

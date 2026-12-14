@@ -8,6 +8,7 @@ project(nvtop VERSION 3.4.0
   LANGUAGES C CXX)
 
 option(NVTOP_BUILD_LAYOUT_PREVIEW "Build the interactive layout preview with simulated GPUs" OFF)
+option(NVTOP_BUILD_AGGREGATOR "Build nvtop-aggregate when the C++ compiler has C++17 and threads are available" ON)
 
 set(default_build_type "Release")
 # Default build type
@@ -246,6 +247,17 @@ install(FILES
   DESTINATION share/man/man1/
   PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
   RENAME nvtop.1)
+if(NVTOP_AGGREGATOR_BUILT)
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/manpage/nvtop-aggregate.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/manpage/nvtop-aggregate"
+    IMMEDIATE @ONLY)
+  install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/manpage/nvtop-aggregate"
+    DESTINATION share/man/man1/
+    PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+    RENAME nvtop-aggregate.1)
+endif()
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/desktop/nvtop.svg"
   DESTINATION share/icons/hicolor/scalable/apps

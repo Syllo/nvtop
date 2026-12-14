@@ -657,6 +657,37 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT)
   endforeach()
 endif()
 
+if(BUILD_TESTING AND NVTOP_AGGREGATOR_BUILT)
+  add_executable(aggregatorTests aggregatorTests.cpp ${nvtop_aggregator_core_sources})
+  target_include_directories(aggregatorTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(aggregatorTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(aggregatorTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET aggregatorTests PROPERTY C_STANDARD 11)
+  target_compile_features(aggregatorTests PRIVATE cxx_std_17)
+  target_link_libraries(aggregatorTests PRIVATE Threads::Threads m)
+  add_sanitizers(aggregatorTests)
+  foreach(test_case triple_buffer triple_buffer_threads label clear_readings merge merge_too_long)
+    add_test(NAME Aggregator.${test_case} COMMAND aggregatorTests ${test_case})
+  endforeach()
+
+  # The program against fake sources: naming, failures, restarts and its end,
+  # and nvtop --replay showing what it writes
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Aggregator.sources
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/aggregatorTests.py $<TARGET_FILE:nvtop-aggregate>)
+    set_tests_properties(Aggregator.sources PROPERTIES TIMEOUT 120)
+    # On its own, so that what it shows is reported whatever the time the
+    # others take
+    add_test(NAME Aggregator.replay
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/aggregatorTests.py $<TARGET_FILE:nvtop-aggregate>
+      --nvtop $<TARGET_FILE:nvtop> AggregatorTests.test_replay_shows_the_sources)
+    set_tests_properties(Aggregator.replay PROPERTIES TIMEOUT 60)
+  endif()
+endif()
+
 # The test target only runs the test programs. check builds the ones of this
 # directory first, then runs them all, for the configuration being built
 # (multi-configuration generators need it).
@@ -671,5 +702,9 @@ if (BUILD_TESTING)
   # The layout preview tests run the preview, which is built in src/
   if (TARGET nvtop-layout-preview)
     add_dependencies(check nvtop-layout-preview)
+  endif()
+  # The aggregator tests run the program, which is built in src/
+  if (TARGET nvtop-aggregate)
+    add_dependencies(check nvtop-aggregate)
   endif()
 endif()
