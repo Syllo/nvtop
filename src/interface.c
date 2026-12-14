@@ -621,7 +621,7 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
     exit(EXIT_FAILURE);
   }
 
-  uint64_t axis_ms = (uint64_t)options->update_interval * axis_samples;
+  uint64_t axis_ms = (uint64_t)interface_effective_update_interval(options) * axis_samples;
   nvtop_plot_draw_time_axis(plot->win, box_x + 1, cols, axis_ms, options->plot_left_to_right);
   wnoutrefresh(plot->win);
 }
@@ -3491,7 +3491,34 @@ bool interface_freeze_processes(struct nvtop_interface *interface) {
 
 extern inline void set_attribute_between(WINDOW *win, int startY, int startX, int endX, attr_t attr, short pair);
 
-int interface_update_interval(const struct nvtop_interface *interface) { return interface->options.update_interval; }
+int interface_update_interval(const struct nvtop_interface *interface) {
+  return interface_effective_update_interval(&interface->options);
+}
+
+// The time axis of the charts, drawn with their windows, tells the time
+// they show from the interval: they are laid out again at the next draw
+// when it changes, or once the setup window is closed. Their history is
+// kept.
+static void interface_update_interval_changed(struct nvtop_interface *interface, int previous) {
+  if (interface_update_interval(interface) != previous)
+    interface->relayout_pending = true;
+}
+
+void interface_set_update_interval(struct nvtop_interface *interface, int interval) {
+  int previous = interface_update_interval(interface);
+  interface->options.update_interval = interval;
+  interface_update_interval_changed(interface, previous);
+}
+
+void interface_set_stream_update_interval(struct nvtop_interface *interface, int interval) {
+  int previous = interface_update_interval(interface);
+  interface->options.stream_update_interval = interval;
+  interface_update_interval_changed(interface, previous);
+}
+
+bool interface_update_interval_edited(const struct nvtop_interface *interface) {
+  return interface->options.update_interval_edited;
+}
 
 unsigned interface_largest_gpu_name(struct list_head *devices) {
   struct gpu_info *gpuinfo;

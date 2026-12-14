@@ -475,8 +475,10 @@ static unsigned long long milliseconds_on(clockid_t clock) {
   return (unsigned long long)now.tv_sec * 1000ull + (unsigned long long)now.tv_nsec / 1000000ull;
 }
 
-struct snapshot_time snapshot_time_now(void) {
-  return (struct snapshot_time){.time = milliseconds_on(CLOCK_MONOTONIC), .unix_time = milliseconds_on(CLOCK_REALTIME)};
+struct snapshot_time snapshot_time_now(unsigned update_interval) {
+  return (struct snapshot_time){.time = milliseconds_on(CLOCK_MONOTONIC),
+                                .unix_time = milliseconds_on(CLOCK_REALTIME),
+                                .update_interval = update_interval};
 }
 
 void print_snapshot(FILE *output, const struct snapshot_time *time, const char *host, struct list_head *devices,
@@ -486,6 +488,7 @@ void print_snapshot(FILE *output, const struct snapshot_time *time, const char *
   json_number(&fields, "nvtop_snapshot_format_version", true, NVTOP_SNAPSHOT_FORMAT_VERSION);
   json_number(&fields, "time", time != NULL, time ? time->time : 0);
   json_number(&fields, "unix_time", time != NULL, time ? time->unix_time : 0);
+  json_number(&fields, "update_interval", time && time->update_interval, time ? time->update_interval : 0);
   json_string(&fields, "host", host && host[0] ? host : NULL);
   json_key(&fields, "devices");
   fputc('[', output);

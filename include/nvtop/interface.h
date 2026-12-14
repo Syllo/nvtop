@@ -72,7 +72,18 @@ bool interface_is_typing_filter(const struct nvtop_interface *interface);
 // True while a text editor should consume keys before the main shortcuts.
 bool interface_is_typing_text(const struct nvtop_interface *interface);
 
+// The interval the interface refreshes at: the one chosen, or that of the
+// stream replayed if longer
 int interface_update_interval(const struct nvtop_interface *interface);
+// The interval chosen, in milliseconds: the interface refreshes at it from
+// now on, or at that of the stream replayed if longer. What the
+// configuration saves is saved_update_interval, when set and the interval
+// was not changed in the setup window.
+void interface_set_update_interval(struct nvtop_interface *interface, int interval);
+// Whether the update interval was changed in the setup window
+bool interface_update_interval_edited(const struct nvtop_interface *interface);
+// In replay mode, the interval of the stream replayed, 0 for unknown
+void interface_set_stream_update_interval(struct nvtop_interface *interface, int interval);
 
 // Replaces the hostname shown at the right end of the shortcut bar; an empty
 // label shows nothing there

@@ -264,10 +264,10 @@ nvtop -R <(ssh -n host nvtop -l -d 10)
 ```
 
 Run `ssh` with `-n`, or it reads the keys meant for nvtop. A recording replays
-at the pace it was written, and each refresh shows the latest update. `-l`
-writes every 0.1 s by default and the interface refreshes every second: give
-both the same `-d` to see every update. The processes of a replay belong to the
-other machine and cannot be killed.
+at the pace it was written, and the interface refreshes as often as `-l` writes
+(`-d`, 0.1 s by default). A `-d` of its own, or an interval chosen in the setup
+window (F2), makes it refresh less often, never more. The processes of a
+replay belong to the other machine and cannot be killed.
 
 ### Reading the Display
 

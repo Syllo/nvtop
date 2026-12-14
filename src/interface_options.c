@@ -129,6 +129,9 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   interface_set_process_sort(options, process_memory);
   options->sort_descending_order = true;
   options->update_interval = 1000;
+  options->saved_update_interval = 0;
+  options->update_interval_edited = false;
+  options->stream_update_interval = 0;
   options->process_fields_displayed = 0;
   options->has_monitored_set_changed = false;
   options->show_startup_messages = true;
@@ -177,6 +180,11 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
       strcpy(options->config_file_location, default_path);
     }
   }
+}
+
+int interface_effective_update_interval(const nvtop_interface_option *options) {
+  return options->update_interval > options->stream_update_interval ? options->update_interval
+                                                                    : options->stream_update_interval;
 }
 
 bool interface_set_hidden_users(nvtop_interface_option *options, const char *input) {
@@ -674,7 +682,9 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   // General Options
   fprintf(config_file, "[%s]\n", general_section);
   fprintf(config_file, "%s = %s\n", general_value_use_color, boolean_string(options->use_color));
-  fprintf(config_file, "%s = %d\n", general_value_update_interval, options->update_interval);
+  fprintf(config_file, "%s = %d\n", general_value_update_interval,
+          options->saved_update_interval > 0 && !options->update_interval_edited ? options->saved_update_interval
+                                                                                 : options->update_interval);
   fprintf(config_file, "%s = %s\n", general_show_messages, boolean_string(options->show_startup_messages));
   fprintf(config_file, "%s = %s\n", general_group_headers_with_plots,
           boolean_string(options->group_headers_with_plots));

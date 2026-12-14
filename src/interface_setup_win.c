@@ -351,6 +351,23 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   int update_seconds = interface->options.update_interval / 1000;
   mvwprintw(interface->setup_win.single, setup_general_update_interval + 1, 0, "[%2u.%u] %s", update_seconds,
             update_deciseconds, setup_general_option_description[setup_general_update_interval]);
+  // A replay refreshes no more often than its stream: told when that is the
+  // interval used. Cleared first, for when it no longer is.
+  wclrtoeol(interface->setup_win.single);
+  int stream_interval = interface->options.stream_update_interval;
+  if (stream_interval > interface->options.update_interval) {
+    // In seconds, with the decimals it needs, at least one: the stream's
+    // interval is in milliseconds, not in the tenths of the setup window
+    unsigned milliseconds = (unsigned)stream_interval % 1000, decimals = 3, fraction = milliseconds;
+    while (decimals > 1 && fraction % 10 == 0) {
+      fraction /= 10;
+      decimals--;
+    }
+    wattr_set(interface->setup_win.single, A_NORMAL, yellow_color, NULL);
+    wprintw(interface->setup_win.single, " (using %u.%0*u, the stream's)", (unsigned)stream_interval / 1000,
+            (int)decimals, fraction);
+    wstandend(interface->setup_win.single);
+  }
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_general_update_interval) {
     mvwchgat(interface->setup_win.single, setup_general_update_interval + 1, 0, 6, A_STANDOUT, cyan_color, NULL);
@@ -1174,8 +1191,10 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
       // General Options
       if (interface->setup_win.selected_section == setup_general_selected) {
         if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
-          if (interface->options.update_interval <= 99800)
+          if (interface->options.update_interval <= 99800) {
             interface->options.update_interval += 100;
+            interface->options.update_interval_edited = true;
+          }
         }
       }
       // Header options
@@ -1199,8 +1218,10 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
       // General Options
       if (interface->setup_win.selected_section == setup_general_selected) {
         if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
-          if (interface->options.update_interval >= 200)
+          if (interface->options.update_interval >= 200) {
             interface->options.update_interval -= 100;
+            interface->options.update_interval_edited = true;
+          }
         }
       }
       // Header options

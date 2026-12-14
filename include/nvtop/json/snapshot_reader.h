@@ -64,6 +64,10 @@ enum snapshot_frame_result {
   snapshot_frame_not_sequence, // The input is no JSON text sequence, from then on
 };
 
+// The update_interval read, in milliseconds: that of nvtop -d
+#define SNAPSHOT_MIN_UPDATE_INTERVAL 100u
+#define SNAPSHOT_MAX_UPDATE_INTERVAL 99900u
+
 void snapshot_framer_init(struct snapshot_framer *framer, size_t max_length);
 void snapshot_framer_free(struct snapshot_framer *framer);
 // Adds received bytes. Returns false when out of memory.
@@ -79,9 +83,12 @@ enum snapshot_frame_result snapshot_framer_next(struct snapshot_framer *framer, 
 // left unset.
 struct snapshot {
   unsigned format_version; // nvtop_snapshot_format_version
-  // When the writer wrote it, in milliseconds (see struct snapshot_time)
-  bool has_time, has_unix_time;
+  // When the writer wrote it, and how often it writes, in milliseconds (see
+  // struct snapshot_time). An update_interval outside the range of nvtop -d
+  // is left out.
+  bool has_time, has_unix_time, has_update_interval;
   unsigned long long time, unix_time;
+  unsigned update_interval;
   char host[256]; // The machine of the devices, empty when not given
   unsigned device_count;
   struct gpu_info *devices;

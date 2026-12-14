@@ -221,6 +221,12 @@ int main(int argc, char **argv) {
         header_length > 0);
   unsigned long long now = (unsigned long long)time(NULL) * 1000;
   CHECK(unix_time + 60000 > now && unix_time < now + 60000);
+  // How often -l writes, 0.1 s without -d. -s writes once.
+  static const char interval[] = "\n \"update_interval\": 100,";
+  bool has_interval = strncmp(header + header_length, interval, sizeof(interval) - 1) == 0;
+  CHECK(has_interval == continuous());
+  if (has_interval)
+    header_length += (int)sizeof(interval) - 1;
   CHECK(strncmp(header + header_length, host, strlen(host)) == 0);
   // Without devices, the output stays valid JSON and the message goes to stderr
   if (mode("none") || mode("hidden_host")) {

@@ -1262,6 +1262,40 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
+// In replay mode, the interval of -d or of the replay is not saved: the
+// configuration keeps its own
+TEST(InterfaceOptions, SavedUpdateIntervalConfig) {
+  char config_path[] = "interface-options-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.update_interval = 100;
+  options.saved_update_interval = 2000;
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.update_interval, 2000);
+  // Otherwise, the interval shown is saved
+  options.update_interval = 300;
+  options.saved_update_interval = 0;
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.update_interval, 300);
+  // One changed in the setup window is saved, also in replay mode
+  options.update_interval = 400;
+  options.saved_update_interval = 2000;
+  options.update_interval_edited = true;
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_EQ(options.update_interval, 400);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 // F12 saves whether the hostname is shown as configured or chosen in the
 // setup window, not as NVTOP_HOSTNAME turned it on for the run
 TEST(InterfaceOptions, SavedShowHostnameConfig) {

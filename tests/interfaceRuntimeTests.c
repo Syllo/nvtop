@@ -425,6 +425,81 @@ cleanup:
   return failure == NULL;
 }
 
+// A replay refreshes no more often than its stream, whatever interval was
+// chosen, and the setup window tells when the stream's is used
+static bool check_stream_update_interval(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-stream-interval-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  options.update_interval = 500;
+  options.stream_update_interval = 2000;
+  interface = initialize_curses(1, 1, 0, options);
+  CHECK(interface_update_interval(interface) == 2000);
+  // The time axis of the charts follows the interval used
+  CHECK(interface->num_plots == 1);
+  char axis[256] = {0}, axis_twice[256] = {0}, axis_again[256] = {0};
+  int axis_row = getmaxy(interface->plots[0].win) - 1;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis, sizeof(axis) - 1);
+  interface_set_stream_update_interval(interface, 4000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_twice, sizeof(axis_twice) - 1);
+  CHECK(strcmp(axis, axis_twice) != 0);
+  interface_set_stream_update_interval(interface, 2000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) == 0);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  char line[256] = {0};
+  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 0.5] Update interval (seconds) (using 2.0, the stream's)"));
+  // In milliseconds, not in tenths: with the decimals it needs
+  const struct {
+    int interval;
+    const char *note;
+  } notes[] = {{150, "(using 0.15, the stream's)"}, {1025, "(using 1.025, the stream's)"}};
+  interface_set_update_interval(interface, 100);
+  for (unsigned i = 0; i < ARRAY_SIZE(notes); ++i) {
+    interface_set_stream_update_interval(interface, notes[i].interval);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+    CHECK(strstr(line, notes[i].note));
+  }
+  interface_set_update_interval(interface, 500);
+  interface_set_stream_update_interval(interface, 2000);
+  // A longer one chosen is used, without telling the stream's. The charts
+  // are laid out again once the setup window is closed.
+  interface_set_update_interval(interface, 2500);
+  CHECK(interface_update_interval(interface) == 2500);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 2.5] Update interval (seconds)") && !strstr(line, "stream"));
+  CHECK(interface->setup_win.visible);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) != 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
 static bool check_text_editor(void) {
   struct nvtop_interface *interface = NULL;
   char config_path[] = "/tmp/nvtop-hidden-users-XXXXXX";
@@ -1033,6 +1108,10 @@ int main(void) {
   }
   if (!check_add_keeps_memory_plot()) {
     fprintf(stderr, "Memory chart of added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_stream_update_interval()) {
+    fprintf(stderr, "Stream update interval check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   if (!check_text_editor()) {

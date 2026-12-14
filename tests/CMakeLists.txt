@@ -247,8 +247,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Records the label of the shortcut bar that the replay sets
   target_link_options(replayTests PRIVATE "-Wl,--wrap=interface_set_shortcut_bar_label")
   add_sanitizers(replayTests)
-  foreach(test_case match_order missing_and_extra match_position wait_first_update busy_pipe file_updates pace
-                    local_options join join_without_pci join_other_machine label)
+  foreach(test_case match_order missing_and_extra match_position wait_first_update busy_pipe file_updates pace pace_gap pace_live
+                    local_options join join_without_pci join_other_machine label faster_stream)
     add_test(NAME Replay.${test_case} COMMAND replayTests ${test_case})
   endforeach()
 endif()

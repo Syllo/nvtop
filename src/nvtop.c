@@ -406,7 +406,9 @@ static void install_signal_handlers(void) {
 // -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
 static void write_snapshot(FILE *output, const char *host, struct list_head *devices,
                            const struct nvtop_cli_options *cli) {
-  struct snapshot_time time = snapshot_time_now();
+  // As run_snapshot_mode waits between two snapshots of -l
+  struct snapshot_time time =
+      snapshot_time_now(cli->loop_snapshot ? (unsigned)(cli->update_interval_set ? cli->update_interval : 100) : 0);
   if (cli->loop_snapshot)
     print_snapshot_record(output, &time, host, devices, cli->hide_processes, &cli->process_filter);
   else
@@ -536,6 +538,8 @@ static void setup_interface_options(const struct nvtop_cli_options *cli, unsigne
     allDevicesOptions->meter_style = nvtop_meter_style_legacy;
   if (cli->use_fahrenheit)
     allDevicesOptions->temperature_in_fahrenheit = true;
+  if (cli->replay_path)
+    allDevicesOptions->saved_update_interval = allDevicesOptions->update_interval;
   if (cli->update_interval_set)
     allDevicesOptions->update_interval = cli->update_interval;
   allDevicesOptions->has_gpu_info_bar = allDevicesOptions->has_gpu_info_bar || cli->show_gpu_info_bar;
@@ -760,6 +764,21 @@ static char replay_vendor_name[] = "Replay";
 // stalled, is due at once, so that the replay catches up rather than falls
 // behind. An update without a time is due at once, or, from a file, which
 // holds all of its updates already, at the next interval.
+//
+// The pace starts again from an update:
+// - whose time went back, e.g. for two recordings one after the other;
+// - that comes long after the previous one, more than REPLAY_GAP_INTERVALS
+//   times the update_interval of the writer, e.g. a recording appended to
+//   another after a reboot, which would otherwise wait out the gap;
+// - that arrives early while the reader waited for the input: the writer
+//   cannot be ahead of the live stream it sends, so its clock runs faster
+//   than the local one, and the pace would fall behind more and more.
+//   A file never makes the reader wait: it is paced from its times.
+#define REPLAY_GAP_INTERVALS 10u
+// The longest gap between two updates when the writer did not tell its
+// update_interval
+#define REPLAY_LONGEST_GAP_WITHOUT_INTERVAL 5000u
+
 struct replay_input {
   int fd;
   const char *path;
@@ -782,6 +801,10 @@ struct replay_input {
   bool paced;
   nvtop_time local_start;
   unsigned long long stream_start, last_time;
+  // The update_interval of the writer, 0 until an update tells it
+  unsigned update_interval;
+  // What was received is used up: the next update arrives live
+  bool starved;
   // Problems reported once the terminal is restored
   unsigned invalid_updates, oversized_updates, unmatched_devices;
   const char *last_error;
@@ -930,12 +953,30 @@ static bool replay_next_update(struct replay_input *input, struct snapshot *upda
   return false;
 }
 
+// Whether an update of that time is due at now
+static bool replay_due(const struct replay_input *input, unsigned long long time, nvtop_time now) {
+  // In integers: an exact due time is not missed by a rounding
+  if (now.tv_sec < input->local_start.tv_sec ||
+      (now.tv_sec == input->local_start.tv_sec && now.tv_nsec < input->local_start.tv_nsec))
+    return false;
+  uint64_t local_elapsed = nvtop_difftime_u64(input->local_start, now);
+  return local_elapsed / UINT64_C(1000000) >= time - input->stream_start;
+}
+
 // Starts the pace again from the update, received at now, when it is the
-// first with a time or its time went back
-static void replay_pace_from(struct replay_input *input, const struct snapshot *update, nvtop_time now) {
+// first with a time, or for the reasons told with struct replay_input
+static void replay_pace_from(struct replay_input *input, const struct snapshot *update, nvtop_time now,
+                             bool arrived_after_wait) {
+  if (update->has_update_interval)
+    input->update_interval = update->update_interval;
   if (!update->has_time)
     return;
-  if (!input->paced || update->time < input->last_time) {
+  unsigned long long longest_gap = input->update_interval
+                                       ? (unsigned long long)REPLAY_GAP_INTERVALS * input->update_interval
+                                       : REPLAY_LONGEST_GAP_WITHOUT_INTERVAL;
+  bool restart = !input->paced || update->time < input->last_time || update->time - input->last_time > longest_gap ||
+                 (arrived_after_wait && !replay_due(input, update->time, now));
+  if (restart) {
     input->paced = true;
     input->local_start = now;
     input->stream_start = update->time;
@@ -946,12 +987,7 @@ static void replay_pace_from(struct replay_input *input, const struct snapshot *
 static bool replay_held_due(const struct replay_input *input, nvtop_time now) {
   if (!input->held.has_time)
     return !(input->regular_file && input->has_pending);
-  // In integers: an exact due time is not missed by a rounding
-  if (now.tv_sec < input->local_start.tv_sec ||
-      (now.tv_sec == input->local_start.tv_sec && now.tv_nsec < input->local_start.tv_nsec))
-    return false;
-  uint64_t local_elapsed = nvtop_difftime_u64(input->local_start, now);
-  return local_elapsed / UINT64_C(1000000) >= input->held.time - input->stream_start;
+  return replay_due(input, input->held.time, now);
 }
 
 // Whether a read would not wait: always for a file
@@ -985,16 +1021,40 @@ static void replay_advance(struct replay_input *input, nvtop_time now) {
     }
     struct snapshot update;
     if (replay_next_update(input, &update)) {
-      replay_pace_from(input, &update, now);
+      replay_pace_from(input, &update, now, input->starved);
+      input->starved = false;
       input->held = update;
       input->has_held = true;
       continue;
     }
-    if (input->ended || !replay_readable_now(input) || (read_once && !input->regular_file))
+    if (input->ended)
+      return;
+    bool readable = replay_readable_now(input);
+    if (!readable)
+      input->starved = true;
+    if (!readable || (read_once && !input->regular_file))
       return;
     replay_read(input);
     read_once = true;
   }
+}
+
+// Never more often than the stream, which would bring nothing new, and as
+// often while the user chose none: with -d, or in the setup window
+static void replay_follow_interval(const struct nvtop_cli_options *cli, struct nvtop_interface *interface,
+                                   unsigned update_interval) {
+  interface_set_stream_update_interval(interface, (int)update_interval);
+  if (!cli->update_interval_set && !interface_update_interval_edited(interface))
+    interface_set_update_interval(interface, (int)update_interval);
+}
+
+// A stream that got faster is followed once its updates are read, before
+// they are shown: they do not wait for the longer interval of the previous
+// ones. One that got slower is followed once shown.
+static void replay_follow_faster(const struct nvtop_cli_options *cli, struct nvtop_interface *interface,
+                                 const struct replay_input *input) {
+  if (input->update_interval && (int)input->update_interval < interface_update_interval(interface))
+    replay_follow_interval(cli, interface, input->update_interval);
 }
 
 // Waits until the input is readable, or a signal arrives
@@ -1019,7 +1079,7 @@ static bool replay_wait_first_update(struct replay_input *input, struct snapshot
       if (first->device_count > 0) {
         nvtop_time now;
         nvtop_get_current_time(&now);
-        replay_pace_from(input, first, now);
+        replay_pace_from(input, first, now, false);
         return true;
       }
       snapshot_free(first);
@@ -1288,6 +1348,14 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
   nvtop_interface_option allDevicesOptions;
   setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
   allDevicesOptions.imported_processes = true;
+  // The interface refreshes as often as the writer of the replay writes,
+  // or less often if given a longer -d. The configuration keeps its own
+  // interval.
+  if (first.has_update_interval) {
+    allDevicesOptions.stream_update_interval = (int)first.update_interval;
+    if (!cli->update_interval_set)
+      allDevicesOptions.update_interval = (int)first.update_interval;
+  }
   apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
   unsigned numMonitoredGpus =
       interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
@@ -1335,6 +1403,8 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
           break;
         }
         replay_set_label(&input, &input.pending, false);
+        if (input.pending.has_update_interval)
+          replay_follow_interval(cli, interface, input.pending.update_interval);
         snapshot_free(&input.pending);
         input.has_pending = false;
         save_current_data_to_ring(&monitoredGpus, interface);
@@ -1351,8 +1421,10 @@ static int run_replay_mode(const struct nvtop_cli_options *cli) {
       draw_gpu_info_ncurses(numMonitoredGpus, &monitoredGpus, interface);
     redraw = false;
 
+    replay_follow_faster(cli, interface, &input);
+
     // Wait for the next interval, a key or more input
-    int remaining = interval - (int)elapsed;
+    int remaining = interface_update_interval(interface) - (int)elapsed;
     if (remaining < 0)
       remaining = 0;
     fd_set readable;

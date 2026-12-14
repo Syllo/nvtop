@@ -229,17 +229,27 @@ static int test_parse_format(void) {
 // milliseconds a double holds exactly
 static int test_parse_time(void) {
   static const char timed[] = "{\"nvtop_snapshot_format_version\": 1, \"time\": 0, \"unix_time\": 1765000000123,"
-                              " \"devices\": []}";
+                              " \"update_interval\": 99900, \"devices\": []}";
   static const char wrong[] = "{\"nvtop_snapshot_format_version\": 1, \"time\": -1, \"unix_time\": 1e16,"
                               " \"devices\": []}";
   struct snapshot snapshot;
   const char *error = NULL;
   CHECK(snapshot_parse(timed, sizeof(timed) - 1, &snapshot, &error));
   CHECK(snapshot.has_time && snapshot.time == 0 && snapshot.has_unix_time && snapshot.unix_time == 1765000000123ull);
+  CHECK(snapshot.has_update_interval && snapshot.update_interval == 99900);
   snapshot_free(&snapshot);
   CHECK(snapshot_parse(wrong, sizeof(wrong) - 1, &snapshot, &error));
   CHECK(!snapshot.has_time && !snapshot.has_unix_time);
   snapshot_free(&snapshot);
+  // An update_interval outside the range of nvtop -d is left out
+  static const char *const absurd[] = {"99", "100000", "-1", "\"1000\""};
+  for (size_t i = 0; i < sizeof(absurd) / sizeof(absurd[0]); ++i) {
+    char document[128];
+    snprintf(document, sizeof(document),
+             "{\"nvtop_snapshot_format_version\": 1, \"update_interval\": %s, \"devices\": []}", absurd[i]);
+    CHECK(snapshot_parse(document, strlen(document), &snapshot, &error) && !snapshot.has_update_interval);
+    snapshot_free(&snapshot);
+  }
   return EXIT_SUCCESS;
 }
 
@@ -454,7 +464,7 @@ static int check_roundtrip(const char *host) {
   CHECK(output);
   // A host with a quote to escape, or none, which is left out, with the times
   // or without them
-  const struct snapshot_time time = {.time = 5, .unix_time = 1765000000123ull};
+  const struct snapshot_time time = {.time = 5, .unix_time = 1765000000123ull, .update_interval = 2000};
   print_snapshot_record(output, host ? &time : NULL, host, &devices, false, &filter);
   CHECK(fclose(output) == 0);
 
@@ -472,7 +482,8 @@ static int check_roundtrip(const char *host) {
   CHECK(snapshot.format_version == NVTOP_SNAPSHOT_FORMAT_VERSION && snapshot.device_count == 2);
   CHECK(strcmp(snapshot.host, host ? host : "") == 0);
   CHECK(snapshot.has_time == (host != NULL) && snapshot.has_unix_time == (host != NULL));
-  CHECK(!host || (snapshot.time == 5 && snapshot.unix_time == 1765000000123ull));
+  CHECK(!host || (snapshot.time == 5 && snapshot.unix_time == 1765000000123ull && snapshot.has_update_interval &&
+                  snapshot.update_interval == 2000));
 
   const struct gpu_info *gpu = &snapshot.devices[0];
   const struct gpuinfo_static_info *static_info = &gpu->static_info;

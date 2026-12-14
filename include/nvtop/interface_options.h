@@ -69,6 +69,17 @@ typedef struct nvtop_interface_option_struct {
   unsigned process_sort_count;                     // Number of active sort keys
   bool sort_descending_order;                       // Sort in descending order
   int update_interval;                              // Interval between interface update in milliseconds
+  // When positive, what the configuration file gets in place of
+  // update_interval: in replay mode, the interval of the configuration,
+  // rather than that of -d or of the replay
+  int saved_update_interval;
+  // The update interval was changed in the setup window: it is kept, and
+  // saved in place of saved_update_interval
+  bool update_interval_edited;
+  // In replay mode, the interval of the stream replayed, 0 when unknown or
+  // when not replaying: the interface refreshes no more often, as nothing
+  // new would come, and the time axis of the charts would be wrong
+  int stream_update_interval;
   process_field_displayed process_fields_displayed; // Which columns of the
                                                     // process list are displayed
   bool show_startup_messages;                       // True to show the startup messages
@@ -159,6 +170,10 @@ bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interfa
 // Normalize a comma separated list of nonempty names without internal whitespace.
 // Empty input clears the list. Invalid or overlong input leaves it unchanged.
 bool interface_set_hidden_users(nvtop_interface_option *options, const char *input);
+
+// The interval the interface refreshes at: update_interval, or
+// stream_update_interval if longer
+int interface_effective_update_interval(const nvtop_interface_option *options);
 
 // Set the only user whose processes are shown, trimming surrounding whitespace.
 // Empty input shows all users. A name with whitespace, control characters or

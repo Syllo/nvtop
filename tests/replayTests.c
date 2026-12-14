@@ -253,7 +253,7 @@ static int test_busy_pipe(void) {
   nvtop_get_current_time(&now);
   replay_advance(&input, now);
   CHECK(input.has_pending && gpu_util(&input.pending.devices[0]) == 7);
-  CHECK(replay_readable_now(&input));
+  CHECK(replay_readable_now(&input) && !input.starved);
   // The next calls read the rest, then wait for the writer
   unsigned calls = 1;
   while (replay_readable_now(&input) && calls < 100) {
@@ -262,7 +262,7 @@ static int test_busy_pipe(void) {
   }
   CHECK(!replay_readable_now(&input) && calls >= 2);
   replay_advance(&input, now);
-  CHECK(!input.ended);
+  CHECK(input.starved && !input.ended);
   close(fds[1]);
   replay_close(&input);
 #endif
@@ -300,6 +300,26 @@ static int test_file_updates(void) {
 // An update of the given time, in milliseconds, and GPU%
 #define TIMED(time, util)                                                                                              \
   RS "{\"nvtop_snapshot_format_version\": 1, \"time\": " #time ", \"devices\": [{\"gpu_util\": " #util "}]}" RS
+
+// The same, from a writer telling it writes every 0.1 s
+#define TIMED_EVERY_100(time, util)                                                                                    \
+  RS "{\"nvtop_snapshot_format_version\": 1, \"time\": " #time ", \"update_interval\": 100, \"devices\": "             \
+     "[{\"gpu_util\": " #util "}]}" RS
+
+// A file holding stream
+static bool open_file_input(const char *stream, struct replay_input *input) {
+  char path[] = "/tmp/nvtop-replay-test-XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0)
+    return false;
+  size_t length = strlen(stream);
+  bool written = write(fd, stream, length) == (ssize_t)length;
+  close(fd);
+  *input = (struct replay_input){.fd = open(path, O_RDONLY), .path = "file", .regular_file = true};
+  unlink(path);
+  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
+  return written && input->fd >= 0;
+}
 
 // t0 + milliseconds
 static nvtop_time at(nvtop_time t0, unsigned milliseconds) {
@@ -361,8 +381,67 @@ static int test_pace(void) {
   return EXIT_SUCCESS;
 }
 
-// Local monitoring starts with processes it may signal, whatever the memory
-// of its options held before
+// The pace starts again from an update long after the previous one, more
+// than 10 update_interval of its writer or 5 s without one, as when a
+// recording follows another after a reboot
+static int test_pace_gap(void) {
+  struct replay_input input;
+  struct snapshot first;
+  CHECK(open_file_input(
+      TIMED_EVERY_100(1000, 1) TIMED_EVERY_100(1100, 2) TIMED_EVERY_100(2100, 3) TIMED_EVERY_100(90000, 4), &input));
+  CHECK(replay_wait_first_update(&input, &first) && input.update_interval == 100);
+  snapshot_free(&first);
+  nvtop_time t0 = input.local_start;
+  // A gap of 10 intervals is waited
+  replay_advance(&input, at(t0, 100));
+  CHECK(pending_util(&input) == 2 && input.has_held && input.held.time == 2100);
+  // More: due at once
+  replay_advance(&input, at(t0, 1100));
+  CHECK(pending_util(&input) == 4 && !input.has_held && input.stream_start == 90000);
+  replay_close(&input);
+  // Without an update_interval
+  CHECK(open_file_input(TIMED(1000, 1) TIMED(5000, 2) TIMED(10001, 3), &input));
+  CHECK(replay_wait_first_update(&input, &first) && input.update_interval == 0);
+  snapshot_free(&first);
+  t0 = input.local_start;
+  replay_advance(&input, at(t0, 3999));
+  CHECK(pending_util(&input) == 0 && input.has_held);
+  replay_advance(&input, at(t0, 4000));
+  CHECK(pending_util(&input) == 3 && input.stream_start == 10001);
+  replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
+// An update that arrives early while the reader waited for the input starts
+// the pace again, so that a writer whose clock runs fast does not fall
+// behind more and more. One that arrives late keeps the pace, so that the
+// updates after it catch up.
+static int test_pace_live(void) {
+  struct replay_input input;
+  struct snapshot first;
+  int writer;
+  CHECK(open_pipe_input(TIMED_EVERY_100(1000, 1), &input, &writer));
+  CHECK(replay_wait_first_update(&input, &first));
+  snapshot_free(&first);
+  nvtop_time t0 = input.local_start;
+  replay_advance(&input, at(t0, 50));
+  CHECK(pending_util(&input) == 0 && input.starved);
+  static const char early[] = TIMED_EVERY_100(1200, 2);
+  CHECK(write(writer, early, sizeof(early) - 1) == (ssize_t)(sizeof(early) - 1));
+  replay_advance(&input, at(t0, 150));
+  CHECK(pending_util(&input) == 2 && input.stream_start == 1200 && input.starved);
+  // Due at 250 and 350: late, with the second one already there
+  static const char late[] = TIMED_EVERY_100(1300, 3) TIMED_EVERY_100(1400, 4);
+  CHECK(write(writer, late, sizeof(late) - 1) == (ssize_t)(sizeof(late) - 1));
+  replay_advance(&input, at(t0, 600));
+  CHECK(pending_util(&input) == 4 && input.stream_start == 1200);
+  close(writer);
+  replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
+// Local monitoring starts with processes it may signal, and saves the interval
+// it shows, whatever the memory of its options held before
 static int test_local_options(void) {
   struct gpu_info device = {0};
   LIST_HEAD(devices);
@@ -371,9 +450,11 @@ static int test_local_options(void) {
   memset(&options, 0xff, sizeof(options));
   alloc_interface_options_internals(NULL, 1, &devices, &options);
   bool imported = options.imported_processes;
+  // F12 saves the interval shown
+  int saved_interval = options.saved_update_interval;
   free(options.gpu_specific_opts);
   free(options.config_file_location);
-  CHECK(!imported);
+  CHECK(!imported && saved_interval == 0);
   return EXIT_SUCCESS;
 }
 
@@ -505,6 +586,35 @@ static int test_label(void) {
   return EXIT_SUCCESS;
 }
 
+// A stream that gets faster is followed once its update is read, before it
+// is shown, also past a -d that is not reached; one that gets slower once
+// shown
+static int test_faster_stream(void) {
+  struct nvtop_cli_options cli = {0};
+  struct nvtop_interface interface = {.options = {.update_interval = 3000, .stream_update_interval = 3000}};
+  struct replay_input input;
+  CHECK(open_pipe_input(RS "{\"nvtop_snapshot_format_version\": 1, \"update_interval\": 100, \"devices\": []}\n" RS,
+                        &input, NULL));
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  replay_advance(&input, now);
+  CHECK(input.has_pending && input.update_interval == 100);
+  replay_follow_faster(&cli, &interface, &input);
+  CHECK(interface_update_interval(&interface) == 100 && interface.options.stream_update_interval == 100);
+  input.update_interval = 5000;
+  replay_follow_faster(&cli, &interface, &input);
+  CHECK(interface_update_interval(&interface) == 100);
+  // -d 1 is kept, the stream's interval of 3 s is not
+  cli.update_interval_set = true;
+  interface.options.update_interval = 1000;
+  interface.options.stream_update_interval = 3000;
+  input.update_interval = 100;
+  replay_follow_faster(&cli, &interface, &input);
+  CHECK(interface_update_interval(&interface) == 1000 && interface.options.update_interval == 1000);
+  replay_close(&input);
+  return EXIT_SUCCESS;
+}
+
 static const struct {
   const char *name;
   int (*run)(void);
@@ -516,11 +626,14 @@ static const struct {
     {"busy_pipe", test_busy_pipe},
     {"file_updates", test_file_updates},
     {"pace", test_pace},
+    {"pace_gap", test_pace_gap},
+    {"pace_live", test_pace_live},
     {"local_options", test_local_options},
     {"join", test_join},
     {"join_without_pci", test_join_without_pci},
     {"join_other_machine", test_join_other_machine},
     {"label", test_label},
+    {"faster_stream", test_faster_stream},
 };
 
 int main(int argc, char **argv) {
