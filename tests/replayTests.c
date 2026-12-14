@@ -177,7 +177,7 @@ static bool open_pipe_input(const char *stream, struct replay_input *input, int 
   else
     close(fds[1]);
   *input = (struct replay_input){.fd = fds[0], .path = "-"};
-  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
+  snapshot_framer_init(&input->framer, SNAPSHOT_MAX_UPDATE_LENGTH);
   return written;
 }
 
@@ -248,7 +248,7 @@ static int test_busy_pipe(void) {
     written += sizeof(update) - 1;
   }
   struct replay_input input = {.fd = fds[0], .path = "-"};
-  snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+  snapshot_framer_init(&input.framer, SNAPSHOT_MAX_UPDATE_LENGTH);
   nvtop_time now;
   nvtop_get_current_time(&now);
   replay_advance(&input, now);
@@ -282,7 +282,7 @@ static int test_file_updates(void) {
   struct replay_input input = {.fd = open(path, O_RDONLY), .path = path, .regular_file = true};
   unlink(path);
   CHECK(input.fd >= 0);
-  snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+  snapshot_framer_init(&input.framer, SNAPSHOT_MAX_UPDATE_LENGTH);
   nvtop_time now;
   nvtop_get_current_time(&now);
   for (unsigned expected = 1; expected <= 3; ++expected) {
@@ -317,7 +317,7 @@ static bool open_file_input(const char *stream, struct replay_input *input) {
   close(fd);
   *input = (struct replay_input){.fd = open(path, O_RDONLY), .path = "file", .regular_file = true};
   unlink(path);
-  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
+  snapshot_framer_init(&input->framer, SNAPSHOT_MAX_UPDATE_LENGTH);
   return written && input->fd >= 0;
 }
 
@@ -353,7 +353,7 @@ static int test_pace(void) {
       input = (struct replay_input){.fd = open(path, O_RDONLY), .path = path, .regular_file = true};
       unlink(path);
       CHECK(input.fd >= 0);
-      snapshot_framer_init(&input.framer, REPLAY_MAX_UPDATE_LENGTH);
+      snapshot_framer_init(&input.framer, SNAPSHOT_MAX_UPDATE_LENGTH);
     } else {
       CHECK(open_pipe_input(stream, &input, NULL));
     }

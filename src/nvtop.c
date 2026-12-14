@@ -741,10 +741,7 @@ static int run_interactive_mode(const struct nvtop_cli_options *cli) {
  * read from a file, a named pipe or stdin, instead of the local devices.
  */
 
-// Largest update kept, far above what nvtop writes for real systems (about
-// 360 KiB for 8 GPUs of 100 processes each), which bounds the memory a
-// malformed or hostile input can take. Longer ones are skipped.
-#define REPLAY_MAX_UPDATE_LENGTH (4u << 20)
+// Updates longer than SNAPSHOT_MAX_UPDATE_LENGTH are skipped
 
 // The layout has room for that many devices, the most an update can hold.
 // They are the most shown over the whole replay, as devices join it.
@@ -767,18 +764,13 @@ static char replay_vendor_name[] = "Replay";
 //
 // The pace starts again from an update:
 // - whose time went back, e.g. for two recordings one after the other;
-// - that comes long after the previous one, more than REPLAY_GAP_INTERVALS
+// - that comes long after the previous one, more than SNAPSHOT_GAP_INTERVALS
 //   times the update_interval of the writer, e.g. a recording appended to
 //   another after a reboot, which would otherwise wait out the gap;
 // - that arrives early while the reader waited for the input: the writer
 //   cannot be ahead of the live stream it sends, so its clock runs faster
 //   than the local one, and the pace would fall behind more and more.
 //   A file never makes the reader wait: it is paced from its times.
-#define REPLAY_GAP_INTERVALS 10u
-// The longest gap between two updates when the writer did not tell its
-// update_interval
-#define REPLAY_LONGEST_GAP_WITHOUT_INTERVAL 5000u
-
 struct replay_input {
   int fd;
   const char *path;
@@ -836,7 +828,7 @@ static bool replay_keyboard_from_terminal(void) {
 // for the writer of a named pipe
 static bool replay_open(const char *path, struct replay_input *input) {
   *input = (struct replay_input){.fd = -1, .path = path};
-  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
+  snapshot_framer_init(&input->framer, SNAPSHOT_MAX_UPDATE_LENGTH);
   if (strcmp(path, "-") == 0) {
     if (isatty(STDIN_FILENO)) {
       fprintf(stderr, "Error: stdin is a terminal, pipe the output of nvtop -l into nvtop --replay -\n");
@@ -972,8 +964,8 @@ static void replay_pace_from(struct replay_input *input, const struct snapshot *
   if (!update->has_time)
     return;
   unsigned long long longest_gap = input->update_interval
-                                       ? (unsigned long long)REPLAY_GAP_INTERVALS * input->update_interval
-                                       : REPLAY_LONGEST_GAP_WITHOUT_INTERVAL;
+                                       ? (unsigned long long)SNAPSHOT_GAP_INTERVALS * input->update_interval
+                                       : SNAPSHOT_LONGEST_GAP_WITHOUT_INTERVAL;
   bool restart = !input->paced || update->time < input->last_time || update->time - input->last_time > longest_gap ||
                  (arrived_after_wait && !replay_due(input, update->time, now));
   if (restart) {
@@ -1251,7 +1243,7 @@ static void replay_report(const struct replay_input *input) {
     fprintf(stderr, "%u update(s) of the replay could not be read: %s\n", input->invalid_updates, input->last_error);
   if (input->oversized_updates)
     fprintf(stderr, "%u update(s) of the replay longer than %u MiB were skipped\n", input->oversized_updates,
-            REPLAY_MAX_UPDATE_LENGTH >> 20);
+            SNAPSHOT_MAX_UPDATE_LENGTH >> 20);
   if (input->unmatched_devices)
     fprintf(stderr, "%u device(s) past the first %u shown in the replay were not shown\n", input->unmatched_devices,
             REPLAY_MAX_DEVICES);
