@@ -361,6 +361,8 @@ static bool read_process(const cJSON *object, const struct gpu_info *device, str
       process->type = gpu_process_compute;
     else if (strcmp(kind->valuestring, "graphic & compute") == 0)
       process->type = gpu_process_graphical_compute;
+    else if (strcmp(kind->valuestring, "idle") == 0)
+      process->type = gpu_process_idle;
   }
 
   READ_PROCESS(read_percent, "gpu_usage", gpu_usage);

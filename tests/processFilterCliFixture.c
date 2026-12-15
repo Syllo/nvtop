@@ -44,7 +44,7 @@ static void refresh_dynamic(struct gpu_info *device) { (void)device; }
 static void refresh_processes(struct gpu_info *device) {
   const enum gpu_process_type types[] = {gpu_process_graphical, gpu_process_compute, gpu_process_graphical_compute,
                                          gpu_process_unknown,   gpu_process_compute, gpu_process_graphical,
-                                         gpu_process_unknown,   gpu_process_compute};
+                                         gpu_process_unknown,   gpu_process_idle};
   const char *users[] = {"root", "demo", "demo", "root", "root", "demon", NULL, "demo"};
   unsigned first = device == &devices[0] ? 0 : 4;
   memset(device->processes, 0, 4 * sizeof(*device->processes));

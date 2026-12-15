@@ -53,6 +53,8 @@ struct callback_entry {
   unsigned device_nodes_count;
   bool active;
   bool scan_failed;
+  // The callback parsed a fdinfo of the pid being scanned
+  bool parsed_pid;
 };
 
 static unsigned registered_callback_entries;
@@ -275,6 +277,37 @@ static struct gpu_process *process_entry_for(struct gpu_info *gpu_info, unsigned
   return &gpu_info->processes[process_index];
 }
 
+// True if the driver reports engine usage for this process and all of it is zero.
+static bool process_never_used_engines(struct gpu_process *process_info) {
+  bool reported = false;
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used)) {
+    reported = true;
+    if (process_info->gfx_engine_used)
+      return false;
+  }
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, compute_engine_used)) {
+    reported = true;
+    if (process_info->compute_engine_used)
+      return false;
+  }
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, enc_engine_used)) {
+    reported = true;
+    if (process_info->enc_engine_used)
+      return false;
+  }
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, dec_engine_used)) {
+    reported = true;
+    if (process_info->dec_engine_used)
+      return false;
+  }
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_cycles)) {
+    reported = true;
+    if (process_info->gpu_cycles)
+      return false;
+  }
+  return reported;
+}
+
 // Increment for the number device FD tracked per process
 // 8 has been experimentally selected for being small while avoiding multiple allocations in most common cases
 #define FD_LINEAR_REALLOC_INC 8
@@ -335,6 +368,8 @@ void processinfo_sweep_fdinfos(void) {
     client_pid = atoi(proc_dent->d_name);
     if (!client_pid)
       goto next;
+    for (unsigned callback_idx = 0; callback_idx < registered_callback_entries; ++callback_idx)
+      callback_entries[callback_idx].parsed_pid = false;
 
     fd_dir_fd = openat(pid_dir_fd, "fd", O_DIRECTORY);
     if (fd_dir_fd < 0) {
@@ -445,8 +480,10 @@ void processinfo_sweep_fdinfos(void) {
 
       struct callback_entry *current_callback = NULL;
       processes_info_local.pid = client_pid;
-      if (run_callback(owner, fdinfo_file, &processes_info_local))
+      if (run_callback(owner, fdinfo_file, &processes_info_local)) {
         current_callback = owner;
+        owner->parsed_pid = true;
+      }
       bool vanished = !current_callback && fdinfo_read_vanished(fdinfo_file);
       fclose(fdinfo_file);
       if (!current_callback && !vanished) {
@@ -549,18 +586,24 @@ void processinfo_sweep_fdinfos(void) {
 
     // Default unknown workload types once all fds of this pid are merged: an
     // idle fd must not mark a process that uses compute on its other fds as
-    // graphical. NPU clients are compute by default; GPU clients graphical.
+    // graphical. Clients whose driver reports engine usage that is all zero are
+    // idle; otherwise NPU clients are compute by default, GPU clients graphical.
+    // A process none of whose fdinfo was read (the device was left alone, or its
+    // client is accounted under another pid) keeps an unknown type.
     // (The entry of the pid being scanned is always the last one.)
     for (unsigned callback_idx = 0; callback_idx < registered_callback_entries; ++callback_idx) {
       // Skip disabled callbacks: their parser did not run, so they hold no entry for this pid.
-      if (!callback_entries[callback_idx].active)
+      if (!callback_entries[callback_idx].active || !callback_entries[callback_idx].parsed_pid)
         continue;
       struct gpu_info *gpu_info = callback_entries[callback_idx].gpu_info;
       if (gpu_info->processes_count > 0) {
         struct gpu_process *process_info = &gpu_info->processes[gpu_info->processes_count - 1];
         if (process_info->pid == (pid_t)client_pid && process_info->type == gpu_process_unknown) {
           bool is_npu = gpu_info->vendor && gpu_info->vendor->processing_unit == gpu_processing_unit_npu;
-          process_info->type = is_npu ? gpu_process_compute : gpu_process_graphical;
+          if (process_never_used_engines(process_info))
+            process_info->type = gpu_process_idle;
+          else
+            process_info->type = is_npu ? gpu_process_compute : gpu_process_graphical;
         }
       }
     }

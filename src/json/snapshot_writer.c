@@ -226,6 +226,8 @@ static const char *process_kind_name(enum gpu_process_type type) {
     return "compute";
   case gpu_process_graphical_compute:
     return "graphic & compute";
+  case gpu_process_idle:
+    return "idle";
   default:
     return NULL;
   }

@@ -328,7 +328,7 @@ static struct gpu_vendor roundtrip_npu_vendor = {.name = "QCOM-NPU", .processing
 // What the backend of the GPU answers, as if it was itself read back
 static struct gpuinfo_imported roundtrip_imported;
 static struct gpu_info roundtrip_devices[2];
-static struct gpu_process roundtrip_processes[2];
+static struct gpu_process roundtrip_processes[3];
 static struct gpu_sriov_function roundtrip_functions[2];
 
 static void fill_roundtrip_devices(struct list_head *devices) {
@@ -396,7 +396,7 @@ static void fill_roundtrip_devices(struct list_head *devices) {
                                                        .total_memory = 4ULL << 30};
   gpu->sriov_function_count = 2;
   gpu->sriov_functions = roundtrip_functions;
-  gpu->processes_count = 2;
+  gpu->processes_count = 3;
   gpu->processes = roundtrip_processes;
   struct gpu_process *process = &roundtrip_processes[0];
   process->pid = 4242;
@@ -412,6 +412,9 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   process->pid = 17;
   process->sriov_function = 1;
   process->type = gpu_process_compute;
+  process = &roundtrip_processes[2];
+  process->pid = 23;
+  process->type = gpu_process_idle;
 
   // An integrated NPU sharing the system memory, while suspended
   struct gpu_info *npu = &roundtrip_devices[1];
@@ -511,7 +514,7 @@ static int test_roundtrip(void) {
   CHECK(function->decoder_valid && function->decoder_rate == 4);
   CHECK(function->total_memory_valid && function->total_memory == 4ULL << 30 && !function->memory_valid);
 
-  CHECK(gpu->processes_query_succeeded && gpu->processes_count == 2);
+  CHECK(gpu->processes_query_succeeded && gpu->processes_count == 3);
   const struct gpu_process *process = &gpu->processes[0];
   CHECK(process->pid == 4242 && process->sriov_function == 0 && process->type == gpu_process_graphical_compute);
   // The tab is written escaped, and read back as a control character replaced
@@ -526,6 +529,7 @@ static int test_roundtrip(void) {
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res) && process->cpu_memory_res == 3ul << 30);
   process = &gpu->processes[1];
   CHECK(process->pid == 17 && process->sriov_function == 1 && process->type == gpu_process_compute);
+  CHECK(gpu->processes[2].pid == 23 && gpu->processes[2].type == gpu_process_idle);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && !process->cmdline);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && !GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res));
 
@@ -551,7 +555,7 @@ static int test_roundtrip(void) {
   INIT_LIST_HEAD(&destination.list);
   snapshot_move_device(&destination, &snapshot.devices[0]);
   CHECK(destination.vendor == &roundtrip_vendor && destination.list.next == &destination.list);
-  CHECK(destination.processes_count == 2 && snapshot.devices[0].processes_count == 0);
+  CHECK(destination.processes_count == 3 && snapshot.devices[0].processes_count == 0);
   CHECK(!snapshot.devices[0].processes && !snapshot.devices[0].sriov_functions);
   // The interface empties the process list of an unmonitored device this way:
   // its processes must still be freed (checked by the leak sanitizer)

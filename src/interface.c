@@ -879,6 +879,8 @@ static void initialize_colors(const unsigned char plot_color_idx[MAX_LINES_PER_P
   init_pair(blue_color, COLOR_BLUE, background_color);
   init_pair(magenta_color, COLOR_MAGENTA, background_color);
   nvtop_meter_init_colors();
+  // Grey is bright black; with only 8 colours, grey_attr() dims the default colour instead.
+  init_pair(grey_color, COLORS >= 16 ? 8 : background_color == -1 ? -1 : COLOR_WHITE, background_color);
   static const short gpu_plot_pairs[MAX_LINES_PER_PLOT] = {
       gpu_util_plot_color, gpu_mem_plot_color, gpu_plot_color_3, gpu_plot_color_4};
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s)
@@ -893,6 +895,8 @@ static int sriov_header_suffix(const struct nvtop_interface *interface, unsigned
     return snprintf(buf, len, " PF+%uVF", gpu->sriov_function_count - 1);
   return 0;
 }
+// Attribute that goes with grey_color: dim when the terminal has no bright black.
+static attr_t grey_attr(void) { return COLORS >= 16 ? A_NORMAL : A_DIM; }
 
 struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devices_count, unsigned largest_device_name,
                                           nvtop_interface_option options) {
@@ -2384,6 +2388,12 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
       } else if (processes[i].process->type == gpu_process_graphical) {
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                             sizeof_process_field[process_type], "Graphic");
+      } else if (processes[i].process->type == gpu_process_idle) {
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            sizeof_process_field[process_type], "(idle)");
+      } else if (processes[i].process->type == gpu_process_unknown) {
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            sizeof_process_field[process_type], "N/A");
       } else {
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                             sizeof_process_field[process_type], "Compute");
@@ -2519,6 +2529,11 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         } else if (processes[i].process->type == gpu_process_graphical) {
           set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
                                 end_col_process_type - (int)process->offset_column, 0, yellow_color);
+        } else if (processes[i].process->type == gpu_process_idle) {
+          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
+                                end_col_process_type - (int)process->offset_column, grey_attr(), grey_color);
+        } else if (processes[i].process->type == gpu_process_unknown) {
+          // Shown in the default colour, like the other unknown values
         } else {
           set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
                                 end_col_process_type - (int)process->offset_column, 0, magenta_color);

@@ -31,9 +31,9 @@ class ProcessFilterCliTests(unittest.TestCase):
         for arguments, expected in (
             ([], list(range(8))),
             (["--type", "graphics"], [0, 2, 3, 5, 6]),
-            (["--type", "compute"], [1, 2, 3, 4, 6, 7]),
+            (["--type", "compute"], [1, 2, 3, 4, 6]),
             (["--type", "compute", "--type", "all"], list(range(8))),
-            (["--type", "graphics", "--type", "compute"], [1, 2, 3, 4, 6, 7]),
+            (["--type", "graphics", "--type", "compute"], [1, 2, 3, 4, 6]),
             (["--type", "compute", "--type", "graphics"], [0, 2, 3, 5, 6]),
         ):
             with self.subTest(arguments=arguments):

@@ -248,6 +248,7 @@ enum gpu_process_type {
   gpu_process_graphical = 1,
   gpu_process_compute = 2,
   gpu_process_graphical_compute = 3,
+  gpu_process_idle = 4, // has the GPU open but never used any of its engines
   gpu_process_type_count,
 };
 

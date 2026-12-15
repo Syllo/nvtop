@@ -143,7 +143,8 @@ static bool write_fixture(const char *suffix, const char *contents);
 
 // A fdinfo reading "reused" (or "reused-drm") stands for a descriptor whose
 // number was reused for a non-DRM file (or another device's DRM node) between
-// the sweep's stat and the fdinfo read.
+// the sweep's stat and the fdinfo read. An optional "engines <gfx> <compute>"
+// line after the memory line gives the engine usage.
 static bool parse_fixture(struct gpu_info *device, FILE *fp, struct gpu_process *process) {
   char line[64], name[32];
   unsigned long long memory, shared;
@@ -162,6 +163,11 @@ static bool parse_fixture(struct gpu_info *device, FILE *fp, struct gpu_process 
     SET_GPUINFO_PROCESS(process, gpu_memory_usage, memory);
   if (fields == 3)
     SET_GPUINFO_PROCESS(process, gpu_memory_shared, shared);
+  unsigned long long gfx, compute;
+  if (fgets(line, sizeof(line), fp) && sscanf(line, "engines %llu %llu", &gfx, &compute) == 2) {
+    SET_GPUINFO_PROCESS(process, gfx_engine_used, gfx);
+    SET_GPUINFO_PROCESS(process, compute_engine_used, compute);
+  }
   // Unrelated errno changes must not turn a later directory EOF into a failure.
   errno = EIO;
   return true;
@@ -417,7 +423,7 @@ int main(void) {
   CHECK(valid_memory == 80);
 
   // Skipping device reads still lists every holder, including duplicate fds,
-  // without opening fdinfo or reporting old memory/usage for those holders.
+  // without opening fdinfo or reporting old memory/usage or a type for those holders.
   devices[INTEL].device_reads_skipped = true;
   fdinfo_opens = 0;
   sweep();
@@ -426,6 +432,7 @@ int main(void) {
   for (unsigned i = 0; i < devices[INTEL].processes_count; ++i) {
     CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_memory_usage));
     CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_usage));
+    CHECK(devices[INTEL].processes[i].type == gpu_process_unknown);
   }
   devices[INTEL].device_reads_skipped = false;
   sweep();
@@ -483,6 +490,22 @@ int main(void) {
   CHECK(devices[INTEL].processes_count == 0);
   CHECK(remove_fixture("proc/4194400/fd/6") && remove_fixture("proc/4194400/fdinfo/6"));
   failed_path = NULL;
+
+  // A process of unknown type is idle when the driver reports engine usage and
+  // all of it is zero, and graphical when it used an engine or the driver
+  // reports no engine usage.
+  CHECK(write_fixture("proc/4194400/fd/3", "128"));
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\nengines 0 0\n"));
+  sweep();
+  CHECK(devices[INTEL].processes_count == 1);
+  CHECK(devices[INTEL].processes[0].type == gpu_process_idle);
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\nengines 5 0\n"));
+  sweep();
+  CHECK(devices[INTEL].processes[0].type == gpu_process_graphical);
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\n"));
+  sweep();
+  CHECK(devices[INTEL].processes[0].type == gpu_process_graphical);
+  CHECK(remove_fixture("proc/4194400/fd/3") && remove_fixture("proc/4194400/fdinfo/3"));
 
   // A non-DRM accel node is dispatched like a DRM node: register its single
   // node, reach the callback for a process holding that fd, and default an

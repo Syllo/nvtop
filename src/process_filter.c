@@ -41,7 +41,11 @@ bool process_matches_options(const struct gpu_process *process, const nvtop_inte
   unsigned type_mask = (options->show_graphical_processes ? gpu_process_graphical : 0) |
                        (options->show_compute_processes ? gpu_process_compute : 0);
   // Processes of unknown type are always shown, there is nothing to filter on.
-  if (process->type != gpu_process_unknown && !(process->type & type_mask))
+  // Idle processes are neither graphical nor compute: they are shown unless a type is filtered out.
+  if (process->type == gpu_process_idle) {
+    if (type_mask != (gpu_process_graphical | gpu_process_compute))
+      return false;
+  } else if (process->type != gpu_process_unknown && !(process->type & type_mask))
     return false;
   if (options->filter_user_name[0] && (!GPUINFO_PROCESS_FIELD_VALID(process, user_name) || !process->user_name ||
                                        strcmp(process->user_name, options->filter_user_name) != 0))

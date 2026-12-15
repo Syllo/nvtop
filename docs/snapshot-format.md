@@ -187,7 +187,7 @@ Each process is an object:
 | `pid` | integer |
 | `sriov_function` | integer, the `function` of `sriov_functions` the process runs on; only on a PF with VFs |
 | `cmdline` | string, the command line |
-| `kind` | `"graphic"`, `"compute"` or `"graphic & compute"` |
+| `kind` | `"graphic"`, `"compute"`, `"graphic & compute"` or `"idle"` |
 | `user` | string, the user name |
 | `gpu_usage` | percent of the device |
 | `gpu_mem_bytes_alloc` | bytes of device memory |
