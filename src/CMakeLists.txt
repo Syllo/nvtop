@@ -39,7 +39,7 @@ if(compiler_has_Wno_float_equal)
   set_source_files_properties(json/cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-float-equal)
 endif()
 
-add_executable(nvtop nvtop.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
+add_executable(nvtop nvtop.c nvtop_monitor.c nvtop_replay.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
 
 if(NVTOP_BUILD_LAYOUT_PREVIEW)
   add_executable(nvtop-layout-preview

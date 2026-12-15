@@ -13,6 +13,8 @@ static int snapshot_test_sleep(const struct timespec *delay, struct timespec *re
 #define gpuinfo_init_info_extraction snapshot_test_init
 #define nanosleep snapshot_test_sleep
 #include "../src/nvtop.c"
+#include "../src/nvtop_monitor.c"
+#include "../src/nvtop_replay.c"
 #undef nanosleep
 #undef gpuinfo_init_info_extraction
 #undef main

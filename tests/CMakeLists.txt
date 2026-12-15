@@ -123,7 +123,8 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
 
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
-        ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/nvtop_monitor.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
         ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE

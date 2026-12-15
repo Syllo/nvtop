@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The replay mode of nvtop.c, without a terminal: matching the devices of the
+// The replay mode of nvtop, without a terminal: matching the devices of the
 // updates, and taking the updates from a pipe or a file
 #define main nvtop_main
 #include "../src/nvtop.c"
+#include "../src/nvtop_monitor.c"
+#include "../src/nvtop_replay.c"
 #undef main
 
 #include "nvtop/interface_internal_common.h"
