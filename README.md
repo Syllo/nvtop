@@ -112,6 +112,14 @@ chmod u+x "nvtop-<version>-<arch>.AppImage"
 The AppImage requires glibc 2.28 or newer (for example, Ubuntu 20.04+, Debian 10+,
 or RHEL 8+) and your GPU drivers installed on the host.
 
+The AppImage also holds `nvtop-aggregate`: give `aggregate` as the first
+argument, or call it through a link named `nvtop-aggregate`:
+
+```bash
+./"nvtop-<version>-<arch>.AppImage" aggregate --log aggregate.log 'ssh -n a nvtop -l' 'ssh -n b nvtop -l' \
+  | ./"nvtop-<version>-<arch>.AppImage" -R -
+```
+
 ### Snap
 
 Install the Snap and connect the permissions for the features you need:
