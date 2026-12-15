@@ -292,7 +292,19 @@ readings, and the others keep updating. Use `--log`: messages written to the
 terminal would draw over nvtop. The commands run without the terminal and
 cannot ask for a password in it, so use SSH keys; one that would ask fails, as
 the log tells. The merged view updates as often as the fastest machine: the
-`-d` of their `nvtop -l` sets it. See `man nvtop-aggregate` for the options.
+`-d` of their `nvtop -l` sets it.
+
+`--save-config` keeps the sources and options in
+`~/.config/nvtop/aggregate.ini` (or `$XDG_CONFIG_HOME/nvtop/aggregate.ini`),
+so that the next times only `nvtop-aggregate | nvtop -R -` is needed:
+
+```bash
+nvtop-aggregate --save-config --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+nvtop-aggregate | nvtop -R -
+```
+
+`--config <file>` uses another file, e.g. one per group of machines. See
+`man nvtop-aggregate` for the options and the file.
 
 ### Reading the Display
 

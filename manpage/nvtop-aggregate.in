@@ -13,7 +13,9 @@ nvtop-aggregate \- merge the GPU stats of several machines for nvtop
 \fR[\fB\-\-retry\-for\fR \fIseconds\fR]
 \fR[\fB\-\-max\-failures\fR \fIn\fR]
 \fR[\fB\-\-log\fR \fIfile\fR]
-\fIsource\fR...
+\fR[\fB\-c\fR \fIfile\fR]
+\fR[\fB\-\-save\-config\fR]
+[\fIsource\fR...]
 
 .SH DESCRIPTION
 nvtop-aggregate reads the snapshots written by \fBnvtop \-l\fR from several sources and writes them as one stream, for \fBnvtop \-\-replay\fR to show all their devices together. Sources and output are JSON text sequences (RFC 7464), each snapshot after a record separator (RS, 0x1E); a sequence passed through a tool such as \fBjq \-\-seq\fR is read too. A source that sends anything else, such as the output of \fBnvtop \-s\fR, is stopped right away.
@@ -42,11 +44,35 @@ Stop reading a source after it sends \fIn\fR invalid snapshots in a row: not JSO
 .BR \-\-log =\fIfile\fR
 Write the messages of nvtop-aggregate and of the commands to \fIfile\fR rather than to stderr, where nvtop would draw over them.
 .TP
+.BR \-c ", " \-\-config =\fIfile\fR
+Read the configuration from \fIfile\fR rather than from the default file (see \fBCONFIGURATION FILE\fR). It must exist, unless \fB\-\-save\-config\fR writes it.
+.TP
+.BR \-\-save\-config
+Write the sources and options in effect, those of the configuration file and those of the command line over them, to the configuration file in place of its content, then run with them. Without a source, only save. Only the options set are written: the others keep their default, should it change. The relative paths of \fB\-\-log\fR and of the \fB@\fR\fIpath\fR sources are written absolute, as seen from the current directory; the commands run in the directory nvtop-aggregate is started from. The comments of the file are not kept. A link is kept: the file it points to is written, keeping its permissions, and its group when the user belongs to it. The configuration file must be a file: not a named pipe, nor \fB/dev/stdin\fR. The default file and its directory are created if needed.
+.TP
 .BR \-h ", " \-\-help
 Print the help and exit.
 .TP
 .BR \-v ", " \-\-version
 Print the version and exit.
+
+.SH CONFIGURATION FILE
+The sources and options can be kept in \fI$XDG_CONFIG_HOME/nvtop/aggregate.ini\fR, or \fI$HOME/.config/nvtop/aggregate.ini\fR when \fBXDG_CONFIG_HOME\fR is not set, which is read if it exists, or in the file given with \fB\-\-config\fR. The sources given on the command line replace those of the file, and the options given there override those of the file. \fB\-\-save\-config\fR writes it:
+.PP
+.nf
+.RS
+[Sources]
+Source = ssh -n gpu1 nvtop -l -d 10
+Source = ssh -n gpu2 nvtop -l -d 10
+Source = @/var/log/nvtop/gpu3
+
+[Options]
+Timeout = 10
+Log = /tmp/aggregate.log
+.RE
+.fi
+.PP
+Each \fBSource\fR is a source as on the command line. The options are \fBTimeout\fR, \fBRetryFor\fR, \fBMaxFailures\fR and \fBLog\fR, with the values of \fB\-t\fR, \fB\-\-retry\-for\fR, \fB\-\-max\-failures\fR and \fB\-\-log\fR. A line starting with \fB;\fR or \fB#\fR is a comment; there is no comment after a value, so that a command keeps its \fB;\fR. A line is at most 4096 bytes. An unknown section or key, an invalid value, or more than 64 sources stop nvtop-aggregate, telling the line.
 
 .SH EXAMPLES
 .TP
@@ -58,6 +84,11 @@ Show recordings of two machines together:
 .TP
 Record the merged stream, to replay it later with nvtop -R merged:
 .B nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' > merged
+.TP
+Save the sources and options, then watch them, the next times without giving them:
+.B nvtop-aggregate --save-config --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+.br
+.B nvtop-aggregate | nvtop -R -
 
 .SH NOTES
 The commands cannot ask for a password, nor to accept a host key: use SSH keys or an SSH agent, and connect once beforehand. A command that would ask fails, as told in the log, and is started again; ssh shows its graphical prompt instead when \fBSSH_ASKPASS\fR and \fBDISPLAY\fR are set.

@@ -643,6 +643,195 @@ class AggregatorTests(unittest.TestCase):
         aggregate.stop()
         self.assertEqual(sources_left(), "")
 
+    def write_config(self, directory, text):
+        path = os.path.join(directory, "aggregate.ini")
+        with open(path, "w") as config:
+            config.write(text)
+        return path
+
+    def test_config_file(self):
+        """The sources and options of a configuration file are used. Those of
+        the command line replace them."""
+        with tempfile.TemporaryDirectory() as directory:
+            # A " ;" in a command is no comment, nor an indented line a
+            # continuation
+            path = self.write_config(directory, "; The machines\n[Sources]\nSource = %s\n  Source = sleep 0 ; %s\n"
+                                     "\n[Options]\nTimeout = 1\nRetryFor = 0\n" % (fake("--host", "a"), fake("--host", "b")))
+            aggregate = Aggregate([], ["--config", path])
+            snapshot = aggregate.read(lambda s: len(s["devices"]) == 2)
+            self.assertEqual(sorted(names(snapshot)), ["GPU @a", "GPU @b"])
+            self.assertEqual(aggregate.stop(), 0)
+            aggregate = Aggregate([fake("--host", "c")], ["--config", path])
+            aggregate.read(lambda s: names(s) == ["GPU @c"])
+            time.sleep(1)
+            aggregate._receive()
+            self.assertTrue(all(names(s) == ["GPU @c"] for s in aggregate.snapshots))
+            self.assertEqual(aggregate.stop(), 0)
+        self.assertEqual(sources_left(), "")
+
+    def test_config_errors(self):
+        """A configuration file that cannot be read stops the aggregator,
+        telling where"""
+        with tempfile.TemporaryDirectory() as directory:
+            cases = [
+                ("[Options]\nTimeout = 1\nTimeot = 1\n", ":3: unknown key Timeot in section [Options]"),
+                ("[Options]\nTimeout = soon\n", ':2: invalid Timeout "soon"'),
+                ("[Sources]\nssh a nvtop -l\n", ":2: not KEY = VALUE"),
+                # 4096 bytes are read, the next line telling it, 4097 are not
+                ("[Sources]\nSource = " + "x" * (4096 - 9) + "\n[Options]\nTimeot = 1\n", ":4: unknown key Timeot"),
+                ("[Sources]\nSource = " + "x" * (4097 - 9) + "\n", ":2: not KEY = VALUE nor [SECTION], or longer than 4096 bytes"),
+                ("[Option]\n", ":1: unknown section [Option]"),
+                ("[Sources]\n" + "Source = true\n" * 65, ":66: too many sources, the most is 64"),
+            ]
+            for text, message in cases:
+                with self.subTest(text=text[:40]):
+                    path = self.write_config(directory, text)
+                    result = subprocess.run([AGGREGATE, "--config", path, "true"], capture_output=True, text=True,
+                                            timeout=10)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(path + message, result.stderr)
+            # A file given that does not exist, or that is no file: a named
+            # pipe is refused without waiting for a writer
+            fifo = os.path.join(directory, "fifo")
+            os.mkfifo(fifo)
+            for path, message in ((os.path.join(directory, "none.ini"), "none.ini: No such file or directory"),
+                                  (directory, directory + ": not a file"), (fifo, fifo + ": not a file"),
+                                  ("", "no configuration file")):
+                with self.subTest(path=path):
+                    result = subprocess.run([AGGREGATE, "--config", path, "true"], capture_output=True, text=True,
+                                            timeout=10)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(message, result.stderr)
+            # The log of the file
+            path = self.write_config(directory, "[Sources]\nSource = @%s/none\n[Options]\nLog = %s/file.log\n"
+                                     % (directory, directory))
+            result = subprocess.run([AGGREGATE, "--config", path], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            with open(os.path.join(directory, "file.log")) as log:
+                self.assertIn("cannot open it", log.read())
+
+    def test_save_config(self):
+        """--save-config writes the sources and options in effect, then runs
+        with them, or exits without a source. The default file is used
+        without --config."""
+        default = os.path.join(os.environ["XDG_CONFIG_HOME"], "nvtop", "aggregate.ini")
+        self.addCleanup(lambda: os.path.exists(default) and os.remove(default))
+        aggregate = Aggregate([fake("--host", "a")], ["--save-config", "--timeout", "2"])
+        aggregate.read(lambda s: names(s) == ["GPU @a"])
+        self.assertEqual(aggregate.stop(), 0)
+        with open(default) as config:
+            text = config.read()
+        self.assertIn("[Sources]\nSource = %s\n" % fake("--host", "a"), text)
+        # With the --log the tests give
+        self.assertIn("[Options]\nTimeout = 2\nLog = ", text)
+        # The defaults are not written
+        self.assertNotIn("RetryFor", text)
+        # An option saved alone keeps the file's sources, and runs with them
+        aggregate = Aggregate([], ["--save-config", "--max-failures", "3"])
+        aggregate.read(lambda s: names(s) == ["GPU @a"])
+        self.assertEqual(aggregate.stop(), 0)
+        with open(default) as config:
+            text = config.read()
+        self.assertIn("Source = %s\n" % fake("--host", "a"), text)
+        self.assertIn("Timeout = 2\nMaxFailures = 3\n", text)
+        # Read back without --config
+        aggregate = Aggregate([], [])
+        aggregate.read(lambda s: names(s) == ["GPU @a"])
+        self.assertEqual(aggregate.stop(), 0)
+        # Without a source, it only saves
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "options.ini")
+            result = subprocess.run([AGGREGATE, "--config", path, "--save-config", "--timeout", "3"],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("saved the configuration to " + path, result.stderr)
+            with open(path) as config:
+                self.assertIn("[Options]\nTimeout = 3\n", config.read())
+        # A source that would not read back the same is refused, as are more
+        # sources than are run, the file left as it was
+        for sources, message in ((["echo one\necho two"], "cannot save the source"),
+                                 (["true\f"], "cannot save the source"),
+                                 (["true %d" % i for i in range(65)], "too many sources, the most is 64")):
+            with self.subTest(sources=sources[:2]):
+                result = subprocess.run([AGGREGATE, "--save-config", *sources], capture_output=True, text=True,
+                                        timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                with open(default) as config:
+                    self.assertEqual(config.read(), text)
+        self.assertEqual(os.listdir(os.path.dirname(default)), ["aggregate.ini"])
+        self.assertEqual(sources_left(), "")
+
+    def test_save_config_paths(self):
+        """A link is kept and its target written, with its permissions.
+        Relative paths are saved absolute."""
+        with tempfile.TemporaryDirectory() as directory:
+            directory = os.path.realpath(directory)
+            os.mkdir(os.path.join(directory, "real"))
+            target = os.path.join(directory, "real", "a.ini")
+            with open(target, "w") as config:
+                config.write("[Options]\nTimeout = 1\n")
+            os.chmod(target, 0o640)
+            link = os.path.join(directory, "link.ini")
+            os.symlink(os.path.join("real", "a.ini"), link)
+            recording = os.path.join(directory, "recording")
+            subprocess.run(fake("--host", "a", "--count", "1", "--interval", "0") + " > " + shlex.quote(recording),
+                           shell=True, check=True)
+            # Run from the directory, with relative paths: the source ends,
+            # and the aggregator with it
+            result = subprocess.run([AGGREGATE, "--config", link, "--save-config", "--log", "rel.log", "@recording"],
+                                    cwd=directory, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.path.islink(link))
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+            with open(target) as config:
+                text = config.read()
+            self.assertIn("Source = @%s\n" % recording, text)
+            self.assertIn("Timeout = 1\nLog = %s\n" % os.path.join(directory, "rel.log"), text)
+            self.assertEqual(sorted(os.listdir(os.path.join(directory, "real"))), ["a.ini"])
+
+            def save(path, *options, cwd=directory):
+                return subprocess.run([AGGREGATE, "--config", path, "--save-config", "--timeout", "2", *options],
+                                      cwd=cwd, capture_output=True, text=True, timeout=10)
+
+            # A new file gets the permissions of the umask, also through a
+            # dangling link
+            os.symlink("new.ini", os.path.join(directory, "dangling.ini"))
+            old_umask = os.umask(0o027)
+            try:
+                result = save(os.path.join(directory, "dangling.ini"))
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.path.islink(os.path.join(directory, "dangling.ini")))
+            self.assertEqual(os.stat(os.path.join(directory, "new.ini")).st_mode & 0o777, 0o640)
+            # Links that go round
+            os.symlink("loop2.ini", os.path.join(directory, "loop1.ini"))
+            os.symlink("loop1.ini", os.path.join(directory, "loop2.ini"))
+            result = save(os.path.join(directory, "loop1.ini"))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("loop1.ini: Too many levels of symbolic links", result.stderr)
+            # The group of the file is kept, when the user has another
+            others = [group for group in os.getgroups() if group != os.getegid()]
+            if others:
+                os.chown(target, -1, others[0])
+                result = save(link)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(os.stat(target).st_gid, others[0])
+            # A relative path cannot be made absolute once the current
+            # directory is gone
+            gone = os.path.join(directory, "gone")
+            os.mkdir(gone)
+            with open(target) as config:
+                text = config.read()
+            result = subprocess.run(["sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" --config "$3" --save-config '
+                                     '--log l.log', "sh", gone, AGGREGATE, target], capture_output=True, text=True,
+                                    timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("cannot save the log l.log as an absolute path", result.stderr)
+            with open(target) as config:
+                self.assertEqual(config.read(), text)
+
     def test_last_readings_rate_limited(self):
         """The last readings of a source that ends are written, also when the
         next write comes after the timeout: without an update_interval, the
@@ -660,8 +849,12 @@ class AggregatorTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    AGGREGATE = sys.argv.pop(1)
+    AGGREGATE = os.path.abspath(sys.argv.pop(1))
     if len(sys.argv) > 2 and sys.argv[1] == "--nvtop":
         NVTOP = os.path.abspath(sys.argv[2])
         del sys.argv[1:3]
+    # The default configuration file of the tests, rather than that of the
+    # user
+    config_home = tempfile.TemporaryDirectory()
+    os.environ["XDG_CONFIG_HOME"] = config_home.name
     unittest.main(verbosity=2)

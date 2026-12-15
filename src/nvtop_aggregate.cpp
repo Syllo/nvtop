@@ -20,6 +20,7 @@
 // nvtop-aggregate: merges the snapshots of nvtop -l, JSON text sequences
 // (RFC 7464), from several sources into one sequence, for nvtop --replay.
 
+#include "nvtop/aggregator_config.hpp"
 #include "nvtop/aggregator_core.h"
 #include "nvtop/aggregator_source.hpp"
 #include "nvtop/version.h"
@@ -46,10 +47,6 @@
 
 namespace {
 
-// The layout of nvtop has room for that many devices: more sources than that
-// cannot all be shown
-constexpr unsigned max_sources = 64;
-
 volatile sig_atomic_t stop_signal = 0;
 // Ends the wait of the main thread, for a signal that comes after it checked
 // stop_signal, and before it waits
@@ -65,12 +62,17 @@ void handle_stop_signal(int signal) {
 }
 
 const char help_text[] =
-    "Usage: nvtop-aggregate [options] SOURCE...\n"
+    "Usage: nvtop-aggregate [options] [SOURCE...]\n"
     "Merges the snapshots of nvtop -l from several sources into one stream, for nvtop --replay. Sources\n"
     "and output are JSON text sequences (RFC 7464).\n"
     "\n"
     "A SOURCE is a command, run with sh -c and started again when it exits, such as\n"
     "'ssh host nvtop -l', or @PATH for a file or named pipe holding snapshots.\n"
+    "\n"
+    "The sources and options can be kept in a configuration file, by default\n"
+    "$XDG_CONFIG_HOME/nvtop/aggregate.ini or ~/.config/nvtop/aggregate.ini. The sources\n"
+    "given on the command line replace those of the file, and the options given there\n"
+    "override those of the file.\n"
     "\n"
     "Options:\n"
     "  -t --timeout <seconds>    Show the devices of a source without readings once it sent no\n"
@@ -84,32 +86,28 @@ const char help_text[] =
     "                            stopped for it. Default: 5.\n"
     "     --log <file>           Write the messages of the aggregator and of the commands to <file>\n"
     "                            rather than to stderr, which nvtop would draw over.\n"
+    "  -c --config <file>        Read the configuration from <file> rather than the default\n"
+    "                            one.\n"
+    "     --save-config          Write the sources and options in effect to the configuration\n"
+    "                            file, then run with them, or exit without a source.\n"
     "  -h --help                 Print this help and exit\n"
     "  -v --version              Print the version and exit\n"
     "\n"
     "Example: nvtop-aggregate --log aggregate.log 'ssh a nvtop -l' 'ssh b nvtop -l' | nvtop -R -\n";
 
-enum long_only_option { retry_for_option = 256, max_failures_option, log_option };
+enum long_only_option { retry_for_option = 256, max_failures_option, log_option, save_config_option };
 
 const struct option long_options[] = {
     {"timeout", required_argument, nullptr, 't'},
     {"retry-for", required_argument, nullptr, retry_for_option},
     {"max-failures", required_argument, nullptr, max_failures_option},
     {"log", required_argument, nullptr, log_option},
+    {"config", required_argument, nullptr, 'c'},
+    {"save-config", no_argument, nullptr, save_config_option},
     {"help", no_argument, nullptr, 'h'},
     {"version", no_argument, nullptr, 'v'},
     {nullptr, 0, nullptr, 0},
 };
-
-bool parse_number(const char *text, double max, double *value) {
-  char *end;
-  errno = 0;
-  double parsed = std::strtod(text, &end);
-  if (errno || end == text || *end || !(parsed >= 0.) || parsed > max)
-    return false;
-  *value = parsed;
-  return true;
-}
 
 [[noreturn]] void usage_error(const char *format, const char *argument) {
   std::fprintf(stderr, "nvtop-aggregate: ");
@@ -282,29 +280,42 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-  aggregator_settings settings;
-  const char *log_path = nullptr;
+  // The command line, laid over the configuration file
+  aggregator_config command_line;
+  const char *config_path = nullptr;
+  bool save_config = false;
   int option;
   double number;
-  while ((option = getopt_long(argc, argv, "+t:hv", long_options, nullptr)) != -1) {
+  unsigned count;
+  while ((option = getopt_long(argc, argv, "+t:c:hv", long_options, nullptr)) != -1) {
     switch (option) {
     case 't':
-      if (!parse_number(optarg, 1e6, &number) || number <= 0.)
+      if (!aggregator_parse_timeout(optarg, &number))
         usage_error("invalid timeout \"%s\"", optarg);
-      settings.timeout = milliseconds(number);
+      command_line.timeout = optarg;
       break;
     case retry_for_option:
-      if (!parse_number(optarg, 1e9, &number))
+      if (!aggregator_parse_retry_for(optarg, &number))
         usage_error("invalid retry time \"%s\"", optarg);
-      settings.retry_for = milliseconds(number);
+      command_line.retry_for = optarg;
       break;
     case max_failures_option:
-      if (!parse_number(optarg, 1e6, &number) || number < 1. || number != static_cast<unsigned>(number))
+      if (!aggregator_parse_max_failures(optarg, &count))
         usage_error("invalid number of failures \"%s\"", optarg);
-      settings.max_failures = static_cast<unsigned>(number);
+      command_line.max_failures = optarg;
       break;
     case log_option:
-      log_path = optarg;
+      if (!*optarg)
+        usage_error("%s", "no log file");
+      command_line.log = optarg;
+      break;
+    case 'c':
+      if (!*optarg)
+        usage_error("%s", "no configuration file");
+      config_path = optarg;
+      break;
+    case save_config_option:
+      save_config = true;
       break;
     case 'h':
       std::fputs(help_text, stdout);
@@ -317,10 +328,44 @@ int main(int argc, char **argv) {
       return EXIT_FAILURE;
     }
   }
-  if (optind == argc)
-    usage_error("%s", "no source to read");
-  if (static_cast<unsigned>(argc - optind) > max_sources)
+  for (int i = optind; i < argc; ++i)
+    command_line.sources.push_back(argv[i]);
+
+  // The default file may not exist, nor one that --save-config writes
+  aggregator_config config;
+  std::string path = config_path ? config_path : aggregator_default_config_path();
+  std::string config_error;
+  if (!path.empty() && !aggregator_read_config(path, !config_path || save_config, config, config_error)) {
+    std::fprintf(stderr, "nvtop-aggregate: %s\n", config_error.c_str());
+    return EXIT_FAILURE;
+  }
+  config.override_with(command_line);
+  // Before saving: a file that holds more could not be run
+  if (config.sources.size() > aggregator_max_sources)
     usage_error("%s", "too many sources, the most is 64");
+  if (save_config) {
+    if (path.empty())
+      usage_error("%s", "no configuration file to save to: HOME is not set, give one with --config");
+    if (!aggregator_write_config(path, !config_path, config, config_error)) {
+      std::fprintf(stderr, "nvtop-aggregate: %s\n", config_error.c_str());
+      return EXIT_FAILURE;
+    }
+    std::fprintf(stderr, "nvtop-aggregate: saved the configuration to %s\n", path.c_str());
+    if (config.sources.empty())
+      return EXIT_SUCCESS;
+  }
+
+  aggregator_settings settings;
+  // Checked as they were read
+  if (config.timeout && aggregator_parse_timeout(*config.timeout, &number))
+    settings.timeout = milliseconds(number);
+  if (config.retry_for && aggregator_parse_retry_for(*config.retry_for, &number))
+    settings.retry_for = milliseconds(number);
+  if (config.max_failures && aggregator_parse_max_failures(*config.max_failures, &count))
+    settings.max_failures = count;
+  const char *log_path = config.log ? config.log->c_str() : nullptr;
+  if (config.sources.empty())
+    usage_error("%s", "no source to read, on the command line or in the configuration file");
 
   // The messages of the commands, which inherit stderr, go there too
   if (log_path) {
@@ -352,10 +397,10 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
   std::vector<merged_source> sources;
-  sources.reserve(static_cast<size_t>(argc - optind));
-  for (int i = optind; i < argc; ++i) {
+  sources.reserve(config.sources.size());
+  for (size_t i = 0; i < config.sources.size(); ++i) {
     merged_source merged;
-    merged.input = std::make_unique<source>(static_cast<unsigned>(i - optind + 1), argv[i], settings, *wake);
+    merged.input = std::make_unique<source>(static_cast<unsigned>(i + 1), config.sources[i], settings, *wake);
     sources.push_back(std::move(merged));
   }
   // Before the threads of the sources start: returning once they run would

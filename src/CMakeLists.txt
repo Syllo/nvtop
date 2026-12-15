@@ -350,7 +350,14 @@ if(NVTOP_BUILD_AGGREGATOR AND UNIX)
       process_filter.c)
     list(TRANSFORM nvtop_aggregator_core_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     set(nvtop_aggregator_core_sources ${nvtop_aggregator_core_sources} PARENT_SCOPE)
-    add_executable(nvtop-aggregate nvtop_aggregate.cpp aggregator_source.cpp ${nvtop_aggregator_core_sources})
+    add_executable(nvtop-aggregate nvtop_aggregate.cpp aggregator_source.cpp aggregator_config.cpp ini.c
+      ${nvtop_aggregator_core_sources})
+    # Its configuration file holds commands: no inline comment cuts one at
+    # " ;", no indented line is taken for another source, a section is
+    # checked even without keys, and a line of more than 4096 bytes is an
+    # error rather than cut short
+    target_compile_definitions(nvtop-aggregate PRIVATE INI_ALLOW_INLINE_COMMENTS=0 INI_ALLOW_MULTILINE=0
+      INI_STOP_ON_FIRST_ERROR=1 INI_CALL_HANDLER_ON_NEW_SECTION=1 INI_MAX_LINE=4097)
     target_include_directories(nvtop-aggregate PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
     target_compile_definitions(nvtop-aggregate PRIVATE _GNU_SOURCE)
     if(HAS_REALLOCARRAY)
