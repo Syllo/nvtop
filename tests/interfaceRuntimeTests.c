@@ -857,8 +857,65 @@ cleanup:
   return failure == NULL;
 }
 
+// The hostname shows at the end of the shortcut bar once chosen in the setup
+// window, which F12 saves. A replay always shows its label.
+static bool check_show_hostname(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-show-hostname-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(!options.show_hostname && !options.saved_show_hostname);
+  interface = initialize_curses(1, 1, 0, options);
+  char line[256] = {0};
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  // F2, General, the last option
+  interface_key(KEY_F(2), interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 6; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 7, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Show the hostname") && line[1] != ' ');
+  CHECK(interface->options.show_hostname && interface->options.saved_show_hostname);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "@runtime-host"));
+  // Hidden again, but for the label of a replay
+  interface_toggle_show_hostname(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  interface_set_shortcut_bar_label("replaying @other-host");
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "replaying @other-host"));
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
+  // The name the shortcut bar shows when asked
+  setenv("NVTOP_HOSTNAME", "runtime-host", 1);
   unsigned cases = 0;
   for (unsigned grouped = 0; grouped < 2; ++grouped)
     for (unsigned extra_rows = 0; extra_rows <= 3; ++extra_rows)
@@ -896,6 +953,11 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  // After the others: the label of a replay stays
+  if (!check_show_hostname()) {
+    fprintf(stderr, "Show hostname check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   // Last: the NVLink probe keeps its flags for the layouts that follow

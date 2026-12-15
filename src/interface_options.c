@@ -135,6 +135,8 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->group_headers_with_plots = true;
   options->hide_device_headers = false;
   options->hide_plots = false;
+  options->show_hostname = false;
+  options->saved_show_hostname = false;
   options->filter_nvtop_pid = true;
   options->imported_processes = false;
   options->hide_processes_list = false;
@@ -315,6 +317,7 @@ static const char general_show_messages[] = "ShowInfoMessages";
 static const char general_group_headers_with_plots[] = "GroupHeadersWithPlots";
 static const char general_hide_device_headers[] = "HideDeviceHeaders";
 static const char general_hide_plots[] = "HidePlots";
+static const char general_show_hostname[] = "ShowHostname";
 
 static const char header_section[] = "HeaderOption";
 static const char header_value_use_fahrenheit[] = "UseFahrenheit";
@@ -421,6 +424,10 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, general_hide_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->hide_plots);
+    }
+    if (strcmp(name, general_show_hostname) == 0) {
+      parse_boolean_value(value, &ini_data->options->show_hostname);
+      ini_data->options->saved_show_hostname = ini_data->options->show_hostname;
     }
     if (strcmp(name, general_group_headers_with_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->group_headers_with_plots);
@@ -673,6 +680,7 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
           boolean_string(options->group_headers_with_plots));
   fprintf(config_file, "%s = %s\n", general_hide_device_headers, boolean_string(options->hide_device_headers));
   fprintf(config_file, "%s = %s\n", general_hide_plots, boolean_string(options->hide_plots));
+  fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->saved_show_hostname));
 
   // Header Options
   fprintf(config_file, "\n[%s]\n", header_section);

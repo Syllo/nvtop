@@ -50,6 +50,7 @@ enum setup_general_options {
   setup_general_group_headers_with_plots,
   setup_general_hide_device_headers,
   setup_general_hide_plots,
+  setup_general_show_hostname,
   setup_general_options_count
 };
 
@@ -59,7 +60,8 @@ static const char *setup_general_option_description[setup_general_options_count]
     "Update interval (seconds)",
     "Group device headers with their plots",
     "Hide device headers",
-    "Hide plots"};
+    "Hide plots",
+    "Show the hostname"};
 
 // Header Options
 
@@ -357,6 +359,7 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
                               interface->options.group_headers_with_plots);
   draw_setup_general_checkbox(interface, setup_general_hide_device_headers, interface->options.hide_device_headers);
   draw_setup_general_checkbox(interface, setup_general_hide_plots, interface->options.hide_plots);
+  draw_setup_general_checkbox(interface, setup_general_show_hostname, interface->options.show_hostname);
 
   wnoutrefresh(interface->setup_win.single);
 }
@@ -1034,7 +1037,7 @@ void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
     wstandend(window);
   }
   wclrtoeol(window);
-  draw_shortcut_bar_hostname(window);
+  draw_shortcut_bar_hostname(window, interface->options.show_hostname);
   wnoutrefresh(window);
 }
 
@@ -1240,6 +1243,8 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
         if (interface->setup_win.options_selected[0] == setup_general_hide_device_headers)
           interface->options.hide_device_headers = !interface->options.hide_device_headers;
+        if (interface->setup_win.options_selected[0] == setup_general_show_hostname)
+          interface_toggle_show_hostname(interface);
         if (interface->setup_win.options_selected[0] == setup_general_hide_plots) {
           interface->options.hide_plots = !interface->options.hide_plots;
           // No samples are kept while the charts are hidden, so drop the old

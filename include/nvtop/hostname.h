@@ -20,15 +20,15 @@
 #ifndef NVTOP_HOSTNAME_H__
 #define NVTOP_HOSTNAME_H__
 
-// The name of this machine as nvtop shows it at the end of the shortcut bar:
-// NVTOP_HOSTNAME when set, else gethostname. Empty when NVTOP_HOSTNAME is set
-// empty, which hides it, or the name is unknown. Resolved once, on the first
+#include <stdbool.h>
+
+// The name of this machine, which nvtop writes in its snapshots and shows at
+// the end of the shortcut bar when asked: NVTOP_HOSTNAME when not empty, else
+// gethostname. Empty when the name is unknown. Resolved once, on the first
 // call.
 const char *local_hostname(void);
 
-// The name of this machine as nvtop writes it in its snapshots: the same,
-// but NVTOP_HOSTNAME set empty does not hide it. A reader needs it to tell
-// the machines apart. Empty when the name is unknown.
-const char *snapshot_hostname(void);
+// Whether NVTOP_HOSTNAME names this machine: the interface then shows the name
+bool hostname_overridden(void);
 
 #endif // NVTOP_HOSTNAME_H__

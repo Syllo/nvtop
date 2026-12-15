@@ -230,7 +230,9 @@ enum device_field {
 };
 
 // Draw the hostname right-aligned in the shortcut bar, if there is room left for it
-void draw_shortcut_bar_hostname(WINDOW *win);
+void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname);
+// From the setup window: shows or hides the hostname, and saves the choice
+void interface_toggle_show_hostname(struct nvtop_interface *interface);
 
 inline void set_attribute_between(WINDOW *win, int startY, int startX, int endX, attr_t attr, short pair) {
   int rows, cols;

@@ -151,20 +151,30 @@ bool nvtop_probe_mem_temp_list(struct list_head *devices) {
   return any_device_has_mem_temp;
 }
 
-// Hostname shown at the right end of the shortcut bar, '@' prefixed (see local_hostname). Resolved
-// once, on first draw.
+// Hostname shown at the right end of the shortcut bar, '@' prefixed (see local_hostname), when
+// show_hostname asks for it. Resolved once, on first draw. Or the label of a replay, always shown.
 static char nvtop_hostname[257];
 static bool nvtop_hostname_resolved = false;
+static bool nvtop_hostname_is_label = false;
 // The label changed since the shortcut bar was last drawn
 static bool nvtop_hostname_changed = false;
 
 void interface_set_shortcut_bar_label(const char *label) {
   snprintf(nvtop_hostname, sizeof(nvtop_hostname), "%s", label);
   nvtop_hostname_resolved = true;
+  nvtop_hostname_is_label = true;
   nvtop_hostname_changed = true;
 }
 
-void draw_shortcut_bar_hostname(WINDOW *win) {
+void interface_toggle_show_hostname(struct nvtop_interface *interface) {
+  interface->options.show_hostname = !interface->options.show_hostname;
+  interface->options.saved_show_hostname = interface->options.show_hostname;
+  nvtop_hostname_changed = true;
+}
+
+void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname) {
+  if (!nvtop_hostname_is_label && !show_hostname)
+    return;
   if (!nvtop_hostname_resolved) {
     const char *hostname = local_hostname();
     // No hostname shows nothing, not a lone '@'
@@ -2916,7 +2926,7 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
     break;
   }
   wclrtoeol(win);
-  draw_shortcut_bar_hostname(win);
+  draw_shortcut_bar_hostname(win, interface->options.show_hostname);
   wnoutrefresh(win);
   option_window->previous_state = current_state;
   option_window->previous_list_shown = list_shown;

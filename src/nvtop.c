@@ -428,7 +428,7 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   }
   if (allDevCount == 0) {
     // Keep the output valid JSON: a snapshot without devices
-    write_snapshot(snapshot_output, snapshot_hostname(), &monitoredGpus, cli);
+    write_snapshot(snapshot_output, local_hostname(), &monitoredGpus, cli);
     fprintf(stderr, "No GPU to monitor.\n");
     close_snapshot_output(snapshot_output);
     return EXIT_SUCCESS;
@@ -460,7 +460,7 @@ static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
     gpuinfo_refresh_processes(&monitoredGpus);
     gpuinfo_utilisation_rate(&monitoredGpus);
     gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-    write_snapshot(snapshot_output, snapshot_hostname(), &monitoredGpus, cli);
+    write_snapshot(snapshot_output, local_hostname(), &monitoredGpus, cli);
     // Deliver JSON to pipes before waiting for SDK workers during shutdown.
     fflush(snapshot_output);
   } while (cli->loop_snapshot && !signal_exit);
@@ -525,6 +525,10 @@ static void setup_interface_options(const struct nvtop_cli_options *cli, unsigne
   }
   if (cli->reverse_plot_direction)
     allDevicesOptions->plot_left_to_right = true;
+  // A name given to this machine is shown, for this run: F12 saves the
+  // choice of the configuration, or of the setup window
+  if (hostname_overridden())
+    allDevicesOptions->show_hostname = true;
   if (cli->legacy_plot)
     allDevicesOptions->plot_style = nvtop_plot_style_line;
   if (cli->legacy_bars)

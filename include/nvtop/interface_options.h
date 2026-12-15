@@ -75,6 +75,12 @@ typedef struct nvtop_interface_option_struct {
   bool group_headers_with_plots;                    // Place each device header above its chart
   bool hide_device_headers;                         // Hide the device information panels
   bool hide_plots;                                  // Hide charts while keeping the selected metrics
+  // Show the name of this machine at the end of the shortcut bar. A replay
+  // always shows what it replays.
+  bool show_hostname;
+  // What F12 saves for show_hostname: that of the configuration, or the one
+  // chosen in the setup window, not the one NVTOP_HOSTNAME turned on
+  bool saved_show_hostname;
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
   // The processes come from another system (replay): their PIDs are not those
   // of local processes, so nothing may signal them or compare them with the

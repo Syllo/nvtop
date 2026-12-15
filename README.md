@@ -197,6 +197,10 @@ If headers or plots look misplaced, use the optional simulated
 [layout preview to reproduce and report the problem](#reporting-layout-problems).
 It also lets you explore layouts with more GPUs than your machine has.
 
+To show the name of the machine at the end of the shortcut bar, enable
+**Show the hostname** in **F2 → General**, or set `NVTOP_HOSTNAME` to the name
+to show for the run.
+
 To hide panels, enable **Hide device headers** or **Hide plots** in
 **F2 → General**, or **Don't display the process list** in **F2 → Processes**.
 The layout updates when you leave setup; **F12** saves the settings. Hiding

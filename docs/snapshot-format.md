@@ -17,10 +17,8 @@ interface.
 }
 ```
 
-`host` is the name of the machine of the devices, as nvtop shows it at the end
-of the shortcut bar: `NVTOP_HOSTNAME` when set, else the host name. Set empty,
-`NVTOP_HOSTNAME` hides the name in the interface only: the snapshots still
-write the host name.
+`host` is the name of the machine of the devices: `NVTOP_HOSTNAME` when set and
+not empty, else the host name.
 
 `nvtop_snapshot_format_version` changes only when a program reading the
 snapshots could not notice the change on its own: a key removed or renamed, or a

@@ -1262,6 +1262,36 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
+// F12 saves whether the hostname is shown as configured or chosen in the
+// setup window, not as NVTOP_HOSTNAME turned it on for the run
+TEST(InterfaceOptions, SavedShowHostnameConfig) {
+  char config_path[] = "interface-options-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.show_hostname = true;
+  options.saved_show_hostname = false;
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_FALSE(options.show_hostname);
+  EXPECT_FALSE(options.saved_show_hostname);
+  options.show_hostname = true;
+  options.saved_show_hostname = true;
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  options.show_hostname = false;
+  options.saved_show_hostname = false;
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  EXPECT_TRUE(options.show_hostname);
+  EXPECT_TRUE(options.saved_show_hostname);
+
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, ProcessSortSelection) {
   nvtop_interface_option options = {};
   options.process_fields_displayed = process_default_displayed_field();
