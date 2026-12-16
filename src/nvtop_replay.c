@@ -665,7 +665,7 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
   nvtop_time last_update;
   nvtop_get_current_time(&last_update);
   bool ended = false, out_of_memory = false;
-  bool redraw = true;
+  bool redraw = true, key_handled = false;
   while (!signal_exit) {
     if (signal_resize_win || signal_cont_received)
       redraw = true;
@@ -718,7 +718,8 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
 
     // Wait for the next interval, a key or more input
     int remaining = interface_update_interval(interface) - (int)elapsed;
-    if (remaining < 0)
+    // The next key may be waiting already
+    if (remaining < 0 || key_handled)
       remaining = 0;
     fd_set readable;
     FD_ZERO(&readable);
@@ -737,10 +738,13 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
       nvtop_get_current_time(&now);
       replay_advance(&input, now);
     }
-    // ncurses may hold keys it already read from the terminal: always ask it
+    // ncurses may hold keys it already read from the terminal: always ask it.
+    // One key at a time, with the interface drawn in between: a click lands on
+    // what the screen shows after the keys before it.
     timeout(0);
-    int input_char;
-    while (!signal_exit && (input_char = getch()) != ERR) {
+    int input_char = signal_exit ? ERR : getch();
+    key_handled = input_char != ERR;
+    if (key_handled) {
       handle_input_key(input_char, interface);
       redraw = true;
     }

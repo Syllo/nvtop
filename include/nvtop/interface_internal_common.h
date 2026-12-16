@@ -109,6 +109,16 @@ struct device_window {
 };
 
 static const unsigned int option_window_size = 13;
+// The rows of the sort or signal window as last drawn: one option per row,
+// consecutive, the first one on first_row. An option is the row index of
+// selected_row.
+struct option_rows_drawn {
+  int first_row;
+  unsigned first_option;
+  unsigned count;
+  bool double_click; // A second click applies an option, as Enter does
+};
+
 struct option_window {
   enum nvtop_option_window_state state;
   enum nvtop_option_window_state previous_state;
@@ -121,6 +131,7 @@ struct option_window {
   WINDOW *option_win;
   bool last_key_was_number;
   unsigned int input_number;
+  struct option_rows_drawn rows_drawn;
 };
 
 struct text_entry_position {
@@ -132,16 +143,24 @@ struct text_entry_position {
 bool interface_edit_text(char *text, size_t capacity, struct text_entry_position *position, int key);
 void interface_draw_text_entry(WINDOW *window, const char *text, struct text_entry_position *position, int width);
 
+struct process_header_region {
+  short start, end; // Columns of the process window, end excluded
+  enum process_field field;
+};
+
 struct process_window {
   unsigned offset;
   unsigned offset_column;
   WINDOW *process_win;
   WINDOW *process_with_option_win;
   unsigned selected_row;
+  unsigned displayed_count; // Rows of the list as last drawn, the devices and VFs included
   pid_t selected_pid;
   char filter[64]; // Live filter query, empty string when no process is filtered out
   struct text_entry_position filter_position;
   struct option_window option_window;
+  struct process_header_region header_regions[process_field_count]; // As last drawn
+  unsigned header_region_count;
 };
 
 struct plot_window {
@@ -163,6 +182,23 @@ enum setup_window_section {
   setup_window_selection_count
 };
 
+enum setup_region_kind {
+  setup_region_section, // A section of the left column
+  setup_region_option,  // An option of the section shown
+  setup_region_value,   // A value listed for the option selected
+};
+
+// Something clickable in the setup window as last drawn.
+struct setup_region {
+  WINDOW *window;
+  short row;                    // Row in the window
+  short field_start, field_end; // Percentage field of a meter level option, [start, end)
+  enum setup_region_kind kind;
+  unsigned section;
+  unsigned option; // For an option, or the option whose values are listed
+  unsigned value;  // For a value
+};
+
 struct setup_window {
   unsigned indentation_level;
   enum setup_window_section selected_section;
@@ -178,7 +214,60 @@ struct setup_window {
   unsigned text_option;
   char text_edit[256];
   struct text_entry_position text_position;
+  struct setup_region *regions; // As last drawn
+  unsigned region_count;
+  unsigned region_capacity;
 };
+
+// A clickable span of the shortcut bar, in the columns of its window, and the
+// key a click on it stands for
+struct shortcut_region {
+  short start, end; // end excluded
+  int key;
+};
+
+#define MAX_SHORTCUT_REGIONS 16
+
+struct shortcut_regions {
+  unsigned count;
+  struct shortcut_region regions[MAX_SHORTCUT_REGIONS];
+};
+
+// What a click can land on and select, for a second click on the same target
+// soon after to be a double-click
+enum mouse_target_kind {
+  mouse_target_none,          // Nothing a double-click applies
+  mouse_target_sort_row,      // A row of the sort window
+  mouse_target_setup_section, // A section of the setup window
+  mouse_target_setup_option,  // An option of the section shown
+  mouse_target_setup_field,   // The second field of an option, such as the percentage of a meter level
+  mouse_target_setup_value,   // A value listed for the option selected
+};
+
+// The fields that do not apply to the kind are 0
+struct mouse_target {
+  enum mouse_target_kind kind;
+  unsigned section; // Of the setup window
+  unsigned row;     // In the sort window, or the option of the setup section
+  unsigned value;   // Of the setup option
+};
+
+static inline bool mouse_target_equal(struct mouse_target a, struct mouse_target b) {
+  return a.kind == b.kind && a.section == b.section && a.row == b.row && a.value == b.value;
+}
+
+struct mouse_click {
+  struct mouse_target target;
+  nvtop_time when;
+};
+
+struct bar_click {
+  nvtop_time when;
+  short start, end; // Columns of the shortcut clicked, as drawn then
+  bool active;      // A click on a shortcut armed the double-click guard
+};
+
+#define MAX_PENDING_MOUSE_EVENTS 16
 
 // Keep gpu information every 1 second for 10 minutes
 struct nvtop_interface {
@@ -193,6 +282,14 @@ struct nvtop_interface {
   struct device_window *devices_win;
   struct process_window process;
   WINDOW *shortcut_window;
+  struct shortcut_regions shortcut_regions; // Of the shortcut bar as last drawn
+  struct mouse_click last_click;
+  // The last click on a shortcut, for the second click of a double-click on it
+  // to be ignored
+  struct bar_click last_bar_click;
+  // The mouse events read but not handled yet, oldest first
+  MEVENT pending_mouse[MAX_PENDING_MOUSE_EVENTS];
+  unsigned pending_mouse_count;
   unsigned num_plots;
   unsigned extra_info_rows;            // Rows the current layout reserves for the extra GPU info bar
   // The SR-IOV functions shown in the device headers by the current layout,
@@ -233,6 +330,23 @@ enum device_field {
 void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname);
 // From the setup window: shows or hides the hostname, and saves the choice
 void interface_toggle_show_hostname(struct nvtop_interface *interface);
+// From the setup window: turns the mouse on or off, and saves the choice
+void interface_toggle_mouse_support(struct nvtop_interface *interface);
+
+// The shortcut bar is drawn again: forget where its entries were
+void interface_clear_shortcut_regions(struct nvtop_interface *interface);
+// A click from column start (included) to end (excluded) of the shortcut bar
+// stands for the key
+void interface_add_shortcut_region(struct nvtop_interface *interface, int start, int end, int key);
+
+// Selects what the click at (y, x), in screen cells, landed on in the setup
+// window, and returns it
+struct mouse_target handle_setup_win_click(struct nvtop_interface *interface, int y, int x);
+// The key a turn of the wheel stands for in the setup window: while a value
+// that + and - change is selected, those keys (up for +), else ERR. The
+// wheel does not move the selection there, or it would stop on such a value
+// and change it.
+int setup_win_wheel_key(const struct nvtop_interface *interface, bool up);
 
 inline void set_attribute_between(WINDOW *win, int startY, int startX, int endX, attr_t attr, short pair) {
   int rows, cols;

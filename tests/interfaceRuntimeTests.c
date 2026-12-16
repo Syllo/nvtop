@@ -1039,7 +1039,7 @@ static bool check_show_hostname(void) {
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
   CHECK(!strstr(line, "@runtime-host"));
-  // F2, General, the last option
+  // F2, General, Show the hostname
   interface_key(KEY_F(2), interface);
   interface_key(KEY_RIGHT, interface);
   for (unsigned i = 0; i < 6; ++i)
@@ -1067,6 +1067,173 @@ cleanup:
     clean_ncurses(interface);
   if (config_fd >= 0)
     close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
+// Turns of the wheel handled one after the other, before the list is drawn
+// again, as replay mode does: the selection stops at the last process. Only
+// with the wheel down, which version 1 of the ncurses mouse lacks.
+#ifdef BUTTON5_PRESSED
+static bool check_wheel_without_redraw(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpus[2] = {0};
+  struct gpu_process processes[8] = {0};
+  LIST_HEAD(devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    gpus[i].processes = &processes[i * 4];
+    gpus[i].processes_count = 4;
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  for (unsigned i = 0; i < 8; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 2, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(2, 2, 0, options);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  CHECK(interface->process.displayed_count == 8 && interface->process.selected_row == 0);
+  // The resizes of the checks before, never read, leave no room for the events
+  flushinp();
+  WINDOW *list = interface->process.process_win;
+  MEVENT event = {.y = getbegy(list) + 2, .x = getbegx(list) + 2, .bstate = BUTTON5_PRESSED};
+  for (unsigned i = 0; i < 3; ++i)
+    CHECK(ungetmouse(&event) == OK);
+  event.bstate = BUTTON4_PRESSED;
+  CHECK(ungetmouse(&event) == OK);
+  for (unsigned i = 0; i < 4; ++i)
+    CHECK(interface_mouse_event(interface) == ERR);
+  CHECK(interface->process.selected_row == 4);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+#endif
+
+// A double-click in the signal window only selects: the signal is sent with
+// Enter or its shortcut, as two delayed clicks could look like a double-click.
+static bool check_no_signal_on_double_click(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[2] = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  gpu.processes = processes;
+  gpu.processes_count = 2;
+  list_add_tail(&gpu.list, &devices);
+  // Beyond Linux's PID range: no process is ever signaled
+  for (unsigned i = 0; i < 2; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(9), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.option_window.state == nvtop_option_state_kill);
+  flushinp();
+  // The row of SIGHUP, after the title and Cancel
+  WINDOW *signals = interface->process.option_window.option_win;
+  MEVENT event = {.y = getbegy(signals) + 2, .x = getbegx(signals) + 1, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&event) == OK && ungetmouse(&event) == OK);
+  CHECK(interface_mouse_event(interface) == ERR && interface_mouse_event(interface) == ERR);
+  CHECK(interface->process.option_window.state == nvtop_option_state_kill);
+  CHECK(interface->process.option_window.selected_row == 1);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// A click elsewhere on the bar breaks the double-click guard: a later click
+// on the same shortcut acts again instead of being ignored.
+static bool check_click_elsewhere_resets_shortcut_double_click(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[2] = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  gpu.processes = processes;
+  gpu.processes_count = 2;
+  list_add_tail(&gpu.list, &devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->shortcut_regions.count > 0);
+  int col = -1;
+  for (unsigned i = 0; i < interface->shortcut_regions.count; ++i)
+    if (interface->shortcut_regions.regions[i].key == KEY_F(4)) {
+      col = interface->shortcut_regions.regions[i].start;
+      break;
+    }
+  CHECK(col >= 0);
+  flushinp();
+  WINDOW *bar = interface->shortcut_window;
+  MEVENT click_shortcut = {.y = getbegy(bar), .x = getbegx(bar) + col, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click_shortcut) == OK);
+  CHECK(interface_mouse_event(interface) == KEY_F(4));
+  WINDOW *list = interface->process.process_win;
+  MEVENT click_list = {.y = getbegy(list) + 1, .x = getbegx(list) + 2, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click_list) == OK);
+  CHECK(interface_mouse_event(interface) == ERR);
+  CHECK(ungetmouse(&click_shortcut) == OK);
+  CHECK(interface_mouse_event(interface) == KEY_F(4));
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// The mouse is on by default. Turned off in the setup window, F12 saves it;
+// turned off for the run, as --no-mouse does, it is not saved.
+static bool check_mouse_support_saved(void) {
+  char config_path[] = "/tmp/nvtop-mouse-support-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  CHECK(options.mouse_support && options.saved_mouse_support);
+  options.mouse_support = false;
+  CHECK(save_interface_options_to_config_file(1, &options));
+  CHECK(load_interface_options_from_config_file(1, &options));
+  CHECK(options.mouse_support && options.saved_mouse_support);
+  // From the setup window
+  struct nvtop_interface interface = {.options = options};
+  interface_toggle_mouse_support(&interface);
+  CHECK(!interface.options.mouse_support && !interface.options.saved_mouse_support);
+  CHECK(save_interface_options_to_config_file(1, &interface.options));
+  CHECK(load_interface_options_from_config_file(1, &options));
+  CHECK(!options.mouse_support && !options.saved_mouse_support);
+cleanup:
+  free(options.gpu_specific_opts);
+  free(options.config_file_location);
   unlink(config_path);
   return failure == NULL;
 }
@@ -1124,6 +1291,24 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#ifdef BUTTON5_PRESSED
+  if (!check_wheel_without_redraw()) {
+    fprintf(stderr, "Wheel without redraw check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#endif
+  if (!check_no_signal_on_double_click()) {
+    fprintf(stderr, "No signal on double-click check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_click_elsewhere_resets_shortcut_double_click()) {
+    fprintf(stderr, "Shortcut click reset check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_mouse_support_saved()) {
+    fprintf(stderr, "Mouse support check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   // After the others: the label of a replay stays

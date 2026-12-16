@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -60,6 +61,23 @@ class PreviewSession:
     def send(self, data):
         self.output = b""
         os.write(self.master, data)
+
+    def pump(self, seconds):
+        """Reads what the preview writes for that long. Unread, the terminal
+        fills up and the preview stops at its next write, then handles all
+        the input sent meanwhile at once."""
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            if select.select([self.master], [], [], remaining)[0]:
+                try:
+                    data = os.read(self.master, 65536)
+                except OSError as error:
+                    if error.errno == errno.EIO:
+                        break
+                    raise
+                if not data:
+                    break
+                self.output += data
 
     def resize(self, rows, cols):
         self.output = b""
@@ -859,6 +877,353 @@ class LayoutPreviewTests(unittest.TestCase):
                     self.assertNotIn(b"NVTOP_LAYOUT_REPORT", session.output)
                 finally:
                     self.assertEqual(session.close(), 0)
+
+
+# Mouse reports in the SGR encoding of xterm, from cells counted from zero
+WHEEL_UP, WHEEL_DOWN = 64, 65
+
+
+def mouse_report(button, x, y, release=False):
+    return b"\x1b[<%d;%d;%d%c" % (button, x + 1, y + 1, ord("m") if release else ord("M"))
+
+
+def click(x, y):
+    return mouse_report(0, x, y) + mouse_report(0, x, y, release=True)
+
+
+# What ncurses writes to turn the mouse reports of the terminal on and off
+MOUSE_ON, MOUSE_OFF = b"\x1b[?1006;1000h", b"\x1b[?1006;1000l"
+
+
+class MouseTests(unittest.TestCase):
+    ARGUMENTS = ["--gpus", "4"]
+    BAR = (
+        "SIMULATED | 4 GPUs | layout: grouped | F4: filter | d: dump & quit | t: switch layout | F2: setup | q: quit"
+    )
+    SETUP_BAR = "Enter: Toggle ESC: Exit Arrow keys: Navigate Menu"
+
+    @classmethod
+    def setUpClass(cls):
+        session = PreviewSession(cls.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            cls.layout = session.dump_report()
+        finally:
+            session.close()
+        cls.processes = cls.layout["processes"]
+        cls.bar = cls.layout["shortcuts"]
+        cls.setup = cls.layout["setup"]["bounds"]
+
+    def send_reports(self, session, data, pause=0.02):
+        """Returns what the preview wrote meanwhile."""
+        # One report at a time, as from a hand: ncurses keeps few events, and
+        # the releases take room too. The two clicks of a double-click stay
+        # well within its delay.
+        output = b""
+        for report in re.split(rb"(?=\x1b\[<)", data):
+            session.send(report)
+            session.pump(pause)
+            output += session.output
+        return output
+
+    def report_after(self, data, arguments=(), pause=0.02):
+        session = PreviewSession([*self.ARGUMENTS, *arguments])
+        try:
+            session.wait_for(b"SIMULATED")
+            self.startup_output = session.output
+            self.output = self.send_reports(session, data, pause)
+            return session.dump_report()
+        finally:
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
+            self.assertEqual(session.close(), 0)
+
+    def process_row(self, row):
+        return click(self.processes["x"] + 2, self.processes["y"] + 1 + row)
+
+    def bar_click(self, text, label):
+        return click(self.bar["x"] + text.index(label) + 1, self.bar["y"])
+
+    def open_setup(self):
+        return self.bar_click(self.BAR, "F2: setup")
+
+    # The category rows of the setup window, and the rows of the options next to them
+    def setup_category(self, category):
+        return click(self.setup["x"] + 1, self.setup["y"] + 1 + category)
+
+    def setup_option(self, option):
+        return click(self.setup["x"] + 14, self.setup["y"] + 1 + option)
+
+    def test_click_selects_a_process(self):
+        report = self.report_after(self.process_row(2))["process_list"]
+        self.assertEqual(report["rows"], 8)
+        self.assertEqual(report["selected_row"], 2)
+        self.assertGreater(report["selected_pid"], 0)
+
+    def test_click_after_resize(self):
+        # Resizing restores the terminal with endwin/refresh: mouse reports
+        # must be back on for the click to select a process.
+        session = PreviewSession(self.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            session.resize(52, 180)
+            session.wait_for(b"SIMULATED")
+            self.send_reports(session, self.process_row(2))
+            report = session.dump_report()["process_list"]
+            self.assertEqual(report["selected_row"], 2)
+        finally:
+            self.assertEqual(session.close(), 0)
+
+    def test_wheel_moves_the_selection(self):
+        list_x, list_y = self.processes["x"] + 2, self.processes["y"] + 2
+        wheel = mouse_report(WHEEL_DOWN, list_x, list_y) * 2 + mouse_report(WHEEL_UP, list_x, list_y)
+        # Over the charts, the wheel does nothing
+        wheel += mouse_report(WHEEL_DOWN, list_x, self.layout["plots"][0]["bounds"]["y"] + 1)
+        report = self.report_after(self.process_row(0) + wheel)["process_list"]
+        self.assertEqual(report["selected_row"], 3)
+        # Past the last process, the selection stays on it
+        report = self.report_after(mouse_report(WHEEL_DOWN, list_x, list_y) * 4)["process_list"]
+        self.assertEqual(report["selected_row"], 7)
+
+    def test_wheel_scrolls_a_long_list(self):
+        # 64 processes, more than the list shows
+        arguments = ["--gpus", "32", "--no-plot", "--no-headers"]
+        session = PreviewSession(arguments)
+        try:
+            session.wait_for(b"SIMULATED")
+            layout = session.dump_report()
+        finally:
+            session.close()
+        processes = layout["processes"]
+        visible = processes["height"] - 1
+        self.assertGreater(layout["process_list"]["rows"], visible + 6)
+        last_offset = layout["process_list"]["rows"] - visible
+        list_x, list_y = processes["x"] + 2, processes["y"] + 2
+        down, up = mouse_report(WHEEL_DOWN, list_x, list_y), mouse_report(WHEEL_UP, list_x, list_y)
+        # The list scrolls, and the selection with it, on the first row shown
+        report = self.report_after(down * 3 + up, arguments)["process_list"]
+        self.assertEqual((report["offset"], report["selected_row"]), (6, 6))
+        # At the end, the list stops and the selection goes on to the last process
+        report = self.report_after(down * (last_offset // 3 + 2), arguments)["process_list"]
+        self.assertEqual((report["offset"], report["selected_row"]), (last_offset, 3 * (last_offset // 3 + 2)))
+        report = self.report_after(down * (report["rows"] // 3 + 2), arguments)["process_list"]
+        self.assertEqual((report["offset"], report["selected_row"]), (last_offset, report["rows"] - 1))
+        # And back at the top
+        report = self.report_after(down * 4 + up * 6, arguments)["process_list"]
+        self.assertEqual((report["offset"], report["selected_row"]), (0, 0))
+
+    def test_header_click_sorts(self):
+        pid = click(self.processes["x"] + 1, self.processes["y"])
+        user = click(self.processes["x"] + 9, self.processes["y"])
+        default = self.layout["process_list"]
+        report = self.report_after(pid)["process_list"]
+        self.assertEqual((report["sort_field"], report["sort_descending"]), (0, default["sort_descending"]))
+        # Clicking the column sorted by reverses the order
+        report = self.report_after(pid + pid)["process_list"]
+        self.assertEqual((report["sort_field"], report["sort_descending"]), (0, not default["sort_descending"]))
+        report = self.report_after(pid + pid + user)["process_list"]
+        self.assertEqual((report["sort_field"], report["sort_descending"]), (1, not default["sort_descending"]))
+
+    def test_sort_window(self):
+        sort_pid = click(self.processes["x"] + 1, self.processes["y"] + 2)
+        report = self.report_after(b"\x1b[17~" + sort_pid)["process_list"]  # F6
+        self.assertEqual((report["option_window"], report["option_row"]), ("sort", 1))
+        # A double-click sorts, as Enter does
+        report = self.report_after(b"\x1b[17~" + sort_pid * 2)["process_list"]
+        self.assertEqual((report["option_window"], report["sort_field"]), ("hidden", 0))
+        # A double-click on Cancel in the window closes it
+        cancel = click(self.processes["x"] + 1, self.processes["y"] + 1)
+        report = self.report_after(b"\x1b[17~" + cancel * 2)["process_list"]
+        self.assertEqual((report["option_window"], report["sort_field"]), ("hidden", self.layout["process_list"]["sort_field"]))
+
+    # The shortcuts of nvtop's bar: the label and description of each take at
+    # least 8 columns for the description
+    def shortcut_columns(self, shortcuts, start=0):
+        columns = {}
+        for key, description in shortcuts:
+            end = start + len(key) + 2 + max(8, len(description))
+            columns[key] = (start, end)
+            start = end
+        return columns
+
+    def test_sort_window_shortcuts(self):
+        bar = self.shortcut_columns([("Enter", "Sort"), ("ESC", "Cancel"), ("+", "Ascending"), ("-", "Descending")])
+        def shortcut(key):
+            return click(self.bar["x"] + bar[key][0] + 1, self.bar["y"])
+        sort_pid = click(self.processes["x"] + 1, self.processes["y"] + 2)
+        default = self.layout["process_list"]
+        report = self.report_after(b"\x1b[17~" + sort_pid + shortcut("Enter"))["process_list"]
+        self.assertEqual((report["option_window"], report["sort_field"]), ("hidden", 0))
+        report = self.report_after(b"\x1b[17~" + sort_pid + shortcut("ESC"))["process_list"]
+        self.assertEqual((report["option_window"], report["sort_field"]), ("hidden", default["sort_field"]))
+        report = self.report_after(b"\x1b[17~" + shortcut("+"))["process_list"]
+        self.assertEqual((report["option_window"], report["sort_descending"]), ("sort", False))
+        # Clicks soon after one another on other shortcuts all act
+        report = self.report_after(b"\x1b[17~" + shortcut("+") + shortcut("-"))["process_list"]
+        self.assertEqual((report["option_window"], report["sort_descending"]), ("sort", True))
+        # A double-click on the same one acts once
+        report = self.report_after(b"\x1b[17~" + shortcut("-") + shortcut("+") * 2)["process_list"]
+        self.assertEqual((report["option_window"], report["sort_descending"]), ("sort", False))
+
+    def filter_bar(self):
+        # Filter: , the query, then the hint at the end of the bar
+        hint_start = self.bar["width"] - 1 - len("  Enter: Apply  ESC: Clear")
+        return {"Enter": hint_start + 2, "ESC": hint_start + 16}
+
+    def test_filter_shortcuts(self):
+        apply = click(self.bar["x"] + self.filter_bar()["Enter"] + 1, self.bar["y"])
+        clear = click(self.bar["x"] + self.filter_bar()["ESC"] + 1, self.bar["y"])
+        report = self.report_after(b"\x1bOSnone" + apply)["process_list"]  # F4
+        self.assertEqual((report["option_window"], report["rows"]), ("hidden", 0))
+        report = self.report_after(b"\x1bOSnone" + clear)["process_list"]
+        self.assertEqual((report["option_window"], report["rows"]), ("hidden", 8))
+
+    def test_double_click_on_the_bar(self):
+        # With a query applied, nvtop's bar starts with it
+        apply = click(self.bar["x"] + self.filter_bar()["Enter"] + 1, self.bar["y"])
+        bar = self.shortcut_columns(
+            [("F2", "Setup"), ("F4", "Filter"), ("F6", "Sort")], len("Filter: demo  ")
+        )
+        # The start of F6, where the sort window shows + next
+        sort = click(self.bar["x"] + bar["F6"][0] + 1, self.bar["y"])
+        session = PreviewSession(self.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            self.send_reports(session, b"\x1bOSdemo" + apply)
+            session.pump(0.4)
+            self.send_reports(session, sort + sort)
+            report = session.dump_report()["process_list"]
+        finally:
+            if session.process.poll() is None:
+                os.kill(session.process.pid, signal.SIGTERM)
+            self.assertEqual(session.close(), 0)
+        # The second click, on + once the window is open, is ignored
+        self.assertEqual((report["option_window"], report["sort_descending"]), ("sort", True))
+
+    def test_setup_selection_and_toggle(self):
+        report = self.report_after(self.open_setup())["setup"]
+        self.assertTrue(report["visible"])
+        # A click on a category shows it, on an option selects it
+        report = self.report_after(self.open_setup() + self.setup_category(2) + self.setup_option(1))["setup"]
+        self.assertEqual((report["section"], report["level"], report["selected"][0]), (2, 1, 1))
+        # A double-click toggles: reverse the plots
+        report = self.report_after(self.open_setup() + self.setup_category(2) + self.setup_option(0) * 2)
+        self.assertEqual(report["pending"], {"plot_left_to_right": True})
+        # Two clicks far apart are not a double-click
+        report = self.report_after(self.open_setup() + self.setup_category(2) + self.setup_option(0) * 2, pause=0.4)
+        self.assertEqual(report["pending"], {})
+        # Clicking below the options selects nothing
+        report = self.report_after(self.open_setup() + self.setup_option(30))["setup"]
+        self.assertEqual(report["level"], 0)
+
+    def test_setup_values_of_a_split_option(self):
+        # GPU 0 in the Chart section lists its metrics on the right, from the third row
+        gpu0 = self.setup_option(8)
+        encoder = click(self.setup["x"] + 11 + 26 + 2 + 1, self.setup["y"] + 2 + 2)
+        report = self.report_after(self.open_setup() + self.setup_category(2) + gpu0 + encoder)
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"]), (2, [8, 2]))
+        report = self.report_after(self.open_setup() + self.setup_category(2) + gpu0 + encoder * 2)
+        masks = [device["metrics_mask"] for device in self.layout["devices"]]
+        masks[0] |= 1 << 2
+        self.assertEqual(report["pending"], {"metrics_masks": masks})
+
+    def wheel(self, button, row):
+        return mouse_report(button, self.setup["x"] + 14, self.setup["y"] + 1 + row)
+
+    def test_wheel_changes_the_value_selected(self):
+        interval = self.layout["update_interval"]
+        # While the update interval is selected, the wheel is + and -,
+        # wherever it is in the setup window
+        select_interval = self.open_setup() + self.setup_option(2)
+        report = self.report_after(select_interval + self.wheel(WHEEL_UP, 2) * 2 + self.wheel(WHEEL_DOWN, 20))
+        self.assertEqual(report["update_interval"], interval + 100)
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"][0]), (1, 2))
+        # Another option selected, it does nothing: the selection does not move
+        # onto the interval to change it
+        report = self.report_after(select_interval + self.setup_option(3) + self.wheel(WHEEL_UP, 3) * 2)
+        self.assertEqual(report["update_interval"], interval)
+        self.assertEqual(report["setup"]["selected"][0], 3)
+        report = self.report_after(self.open_setup() + self.wheel(WHEEL_DOWN, 0))
+        self.assertEqual((report["setup"]["section"], report["setup"]["level"]), (0, 0))
+        # The percentage of the yellow meter level, in the Devices section
+        yellow = self.layout["meter_levels"]["yellow_from"]
+        percentage = click(self.setup["x"] + 12 + 5, self.setup["y"] + 1 + 7)
+        report = self.report_after(self.open_setup() + self.setup_category(1) + percentage + self.wheel(WHEEL_UP, 7))
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"][0]), (2, 7))
+        self.assertEqual(report["meter_levels"]["yellow_from"], min(yellow + 5, 100))
+        # Its checkbox is not a value: the wheel does nothing
+        report = self.report_after(
+            self.open_setup() + self.setup_category(1) + self.setup_option(7) + self.wheel(WHEEL_UP, 7)
+        )
+        self.assertEqual(report["meter_levels"]["yellow_from"], yellow)
+        self.assertEqual(report["setup"]["selected"][0], 7)
+        # A key of several to sort by, in the Process List section: the wheel
+        # raises or lowers its priority. PID, added after the default key,
+        # goes first.
+        default = self.layout["process_list"]["sort_field"]
+        pid = click(self.setup["x"] + 11 + 26 + 2 + 1, self.setup["y"] + 1)
+        add_pid = self.open_setup() + self.setup_category(3) + self.setup_option(9) + pid * 2
+        report = self.report_after(add_pid + self.wheel(WHEEL_UP, 0))
+        self.assertEqual(report["process_list"]["sort_field"], 0)
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"]), (2, [9, 0]))
+        report = self.report_after(add_pid + self.wheel(WHEEL_DOWN, 0))
+        self.assertEqual(report["process_list"]["sort_field"], default)
+
+    def test_double_click_on_a_toggle_shortcut(self):
+        # Group device headers with their plots, toggled once by a
+        # double-click on Enter: Toggle
+        toggle = self.bar_click(self.SETUP_BAR, "Enter: Toggle")
+        report = self.report_after(self.open_setup() + self.setup_option(3) + toggle * 2)
+        self.assertEqual(report["pending"], {"layout": "original"})
+        # Also when the mouse moves a little between the two clicks
+        moved = click(self.bar["x"] + self.SETUP_BAR.index("Enter: Toggle") + 3, self.bar["y"])
+        report = self.report_after(self.open_setup() + self.setup_option(3) + toggle + moved)
+        self.assertEqual(report["pending"], {"layout": "original"})
+
+    def test_setup_shortcut_bar(self):
+        escape = self.bar_click(self.SETUP_BAR, "ESC: Exit")
+        report = self.report_after(self.open_setup() + escape)
+        self.assertFalse(report["setup"]["visible"])
+
+    def test_turning_the_mouse_off(self):
+        mouse_option = self.setup_option(7)
+        report = self.report_after(self.open_setup() + mouse_option * 2 + self.setup_category(2))
+        self.assertIn(MOUSE_ON, self.startup_output)
+        # Before the report, written once the interface ends, which turns them off too
+        self.assertIn(MOUSE_OFF, self.output)
+        self.assertFalse(report["mouse_support"])
+        self.assertEqual(report["setup"]["section"], 0)
+        report = self.report_after(self.open_setup() + self.process_row(2), ["--no-mouse"])
+        self.assertNotIn(MOUSE_ON, self.startup_output + self.output)
+        self.assertFalse(report["mouse_support"])
+        self.assertFalse(report["setup"]["visible"])
+        self.assertEqual(report["process_list"]["selected_row"], 0)
+
+    def test_escape_then_click_keeps_the_click(self):
+        # Escape closes the sort window, then the click selects a process
+        report = self.report_after(b"\x1b[17~" + b"\x1b" + self.process_row(2))["process_list"]
+        self.assertEqual((report["option_window"], report["selected_row"]), ("hidden", 2))
+
+    def test_escape_then_click(self):
+        # The click is not an Alt combination: Escape alone quits
+        session = PreviewSession(self.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            session.send(b"\x1b" + self.process_row(2))
+            session.finish()
+            self.assertNotIn(b"NVTOP_LAYOUT_REPORT", session.output)
+        finally:
+            self.assertEqual(session.close(), 0)
+
+    def test_quit_from_the_bar(self):
+        session = PreviewSession(self.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            session.send(self.bar_click(self.BAR, "q: quit"))
+            session.finish()
+            self.assertNotIn(b"NVTOP_LAYOUT_REPORT", session.output)
+        finally:
+            self.assertEqual(session.close(), 0)
 
 
 if __name__ == "__main__":
