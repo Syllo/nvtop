@@ -112,6 +112,14 @@ chmod u+x "nvtop-<version>-<arch>.AppImage"
 The AppImage requires glibc 2.28 or newer (for example, Ubuntu 20.04+, Debian 10+,
 or RHEL 8+) and your GPU drivers installed on the host.
 
+The AppImage also holds `nvtop-aggregate`: give `aggregate` as the first
+argument, or call it through a link named `nvtop-aggregate`:
+
+```bash
+./"nvtop-<version>-<arch>.AppImage" aggregate --log aggregate.log 'ssh -n a nvtop -l' 'ssh -n b nvtop -l' \
+  | ./"nvtop-<version>-<arch>.AppImage" -R -
+```
+
 ### Snap
 
 Install the Snap and connect the permissions for the features you need:
@@ -197,6 +205,10 @@ If headers or plots look misplaced, use the optional simulated
 [layout preview to reproduce and report the problem](#reporting-layout-problems).
 It also lets you explore layouts with more GPUs than your machine has.
 
+To show the name of the machine at the end of the shortcut bar, enable
+**Show the hostname** in **F2 → General**, or set `NVTOP_HOSTNAME` to the name
+to show for the run.
+
 To hide panels, enable **Hide device headers** or **Hide plots** in
 **F2 → General**, or **Don't display the process list** in **F2 → Processes**.
 The layout updates when you leave setup; **F12** saves the settings. Hiding
@@ -240,8 +252,59 @@ man nvtop
 ```
 
 For scripting, `nvtop --snapshot` (`-s`) prints a JSON snapshot and
-`nvtop --loop` (`-l`) prints snapshots repeatedly. Snapshots report both GPU
-temperatures, as `temp` and `hotspot_temp`.
+`nvtop --loop` (`-l`) prints snapshots repeatedly, as a JSON text sequence
+(RFC 7464): each snapshot is between two record separators (RS, `0x1E`), which
+`jq --seq` reads. Each snapshot is an object with the format version,
+`nvtop_snapshot_format_version`, the `host` name of the machine, and the list
+of `devices`. The format version changes only when keys are removed or renamed, or
+values change meaning; new keys can appear without it changing. Snapshots
+report both GPU temperatures, as `temp` and `hotspot_temp`. Measurements are
+JSON numbers in SI units (temperatures in millikelvin, clocks in hertz, power in
+milliwatts, memory in bytes); [docs/snapshot-format.md](docs/snapshot-format.md)
+describes every key.
+
+`nvtop --replay` (`-R`) shows the snapshots of `-l` in the interface instead of
+the local devices, from a file, a named pipe or `-` for stdin. For example, to
+watch the devices of another machine:
+
+```bash
+nvtop -R <(ssh -n host nvtop -l -d 10)
+```
+
+Run `ssh` with `-n`, or it reads the keys meant for nvtop. A recording replays
+at the pace it was written, and the interface refreshes as often as `-l` writes
+(`-d`, 0.1 s by default). A `-d` of its own, or an interval chosen in the setup
+window (F2), makes it refresh less often, never more. The processes of a
+replay belong to the other machine and cannot be killed.
+
+`nvtop-aggregate` merges the snapshots of several machines, so that one nvtop
+shows all their devices, each named after its machine (`GPU @host`):
+
+```bash
+nvtop-aggregate --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+```
+
+Each source is a command, started again when it exits, or `@path` for a file or
+a named pipe: `nvtop-aggregate @a @b | nvtop -R -` shows two recordings of
+`nvtop -l` together, and redirecting the output instead of piping it records
+the merged stream. A machine that stops answering keeps its devices, without
+readings, and the others keep updating. Use `--log`: messages written to the
+terminal would draw over nvtop. The commands run without the terminal and
+cannot ask for a password in it, so use SSH keys; one that would ask fails, as
+the log tells. The merged view updates as often as the fastest machine: the
+`-d` of their `nvtop -l` sets it.
+
+`--save-config` keeps the sources and options in
+`~/.config/nvtop/aggregate.ini` (or `$XDG_CONFIG_HOME/nvtop/aggregate.ini`),
+so that the next times only `nvtop-aggregate | nvtop -R -` is needed:
+
+```bash
+nvtop-aggregate --save-config --log aggregate.log 'ssh a nvtop -l -d 10' 'ssh b nvtop -l -d 10' | nvtop -R -
+nvtop-aggregate | nvtop -R -
+```
+
+`--config <file>` uses another file, e.g. one per group of machines. See
+`man nvtop-aggregate` for the options and the file.
 
 ### Reading the Display
 
@@ -267,9 +330,9 @@ changes the interactive display: snapshots always report the device memory in
 `system_free_memory`.
 
 `SYS-FAN` indicates that an integrated device has no fan of its own and relies
-on system cooling (snapshots report `"System Fan"`). Versions up to 3.4.0 showed
-`CPU-FAN` / `"CPU Fan"` instead. Metrics the hardware or driver does not
-provide appear as `N/A`.
+on system cooling (snapshots report `integrated_graphics` without `fan_speed` or
+`fan_rpm`). Versions up to 3.4.0 showed `CPU-FAN` instead. Metrics the hardware
+or driver does not provide appear as `N/A`.
 
 ## GPU and Accelerator Support
 

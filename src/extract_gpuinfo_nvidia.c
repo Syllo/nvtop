@@ -706,33 +706,19 @@ struct gpu_info_nvidia {
   // NVLink throughput via NVML API (data counters, aggregate across all links)
   unsigned long long nvlink_last_tx; // Cumulative aggregate TX for delta computation
   unsigned long long nvlink_last_rx; // Cumulative aggregate RX for delta computation
-  nvtop_time nvlink_last_poll_time;  // Timestamp for poll throttling
+  bool nvlink_last_tx_read;          // nvlink_last_tx holds the reading of the last poll
+  bool nvlink_last_rx_read;          // nvlink_last_rx holds the reading of the last poll
+  nvtop_time nvlink_last_poll_time;  // Timestamp of the last poll
 
   // NVLink CRC/ECC error baselines (cumulative since boot, tracked per-device).
   // All values come from nvmlDeviceGetFieldValues: flit CRC (field 38) and
   // data CRC (field 45) are summed per link, ECC (field 160) is a device aggregate.
-  unsigned long long baseline_errors;      // Cumulative flit CRC errors at last read
-  unsigned long long baseline_corrections; // Cumulative CRC data errors at last read
-  unsigned long long baseline_ecc_errors;  // Cumulative ECC data errors at last read
+  unsigned long long baseline_errors;      // Cumulative flit CRC errors at the first read
+  unsigned long long baseline_corrections; // Cumulative CRC data errors at the first read
+  unsigned long long baseline_ecc_errors;  // Cumulative ECC data errors at the first read
   bool baseline_errors_read;               // True after first read establishes the flit CRC baseline
   bool baseline_corrections_read;          // True after first read establishes the CRC data baseline
   bool baseline_ecc_errors_read;           // True after first read establishes the ECC baseline
-
-  // Display-ready CRC/ECC counts (computed in refresh_dynamic_info)
-  unsigned long long display_errors;      // Flit CRC errors since nvtop launch
-  unsigned long long display_corrections; // CRC data errors since nvtop launch
-  unsigned long long display_ecc_errors;  // ECC data errors since nvtop launch
-
-  // Cached NVLink hardware properties (probe once, reuse forever)
-  bool nvlink_probed;                   // true after first probe, regardless of result
-  unsigned int nvlink_cached_linkcount; // 0 = no NVLink links
-  unsigned int nvlink_cached_version;   // Marketing version, 0 = not yet probed
-
-  // Cached nvlink_info struct: populated during refresh_dynamic_info,
-  // returned by nvtop_get_nvlink_info in the draw path to avoid redundant
-  // NVML calls and CLI forks on every draw cycle.
-  struct nvlink_info cached_nvlink_info;
-  bool cached_nvlink_info_populated;
 };
 
 static LIST_HEAD(allocations);
@@ -745,16 +731,10 @@ static void gpuinfo_nvidia_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nvidia_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nvidia_get_running_processes(struct gpu_info *_gpu_info);
 
-// Forward declaration for nvlink_refresh_cached_info (defined later, called from refresh_dynamic_info)
-// Populates gpu_info->cached_nvlink_info with throughput + error data.
-static void nvlink_refresh_cached_info(struct gpu_info_nvidia *gpu_info, unsigned int linkCount);
-
-// Remap raw NVML NVLink protocol version to the marketing version (forward declaration)
+// Defined with the other NVLink functions below
+static void nvlink_populate_static_info(nvmlDevice_t device, struct gpuinfo_static_info *static_info);
+static void nvlink_refresh_dynamic_info(struct gpu_info_nvidia *gpu_info, unsigned int linkCount);
 static unsigned int nvlink_marketing_version(unsigned int raw_version);
-
-// Probe NVLink link count and version, caching results in gpu_info_nvidia to avoid
-// repeated NVML API calls on every refresh cycle. Returns cached linkCount (0 if no NVLink).
-unsigned nvlink_probe_and_cache(struct gpu_info_nvidia *gpu_info);
 
 struct gpu_vendor gpu_vendor_nvidia = {
     .init = gpuinfo_nvidia_init,
@@ -1303,6 +1283,15 @@ static void gpuinfo_nvidia_populate_static_info(struct gpu_info *_gpu_info) {
   // temperature against its slowdown threshold instead
   unsigned int hotspot_temp;
   gpu_info->has_hotspot_temp = nvidia_read_hotspot_temp(device, &hotspot_temp);
+
+  nvlink_populate_static_info(device, static_info);
+
+  // Consumer GPUs return NVML_ERROR_NOT_SUPPORTED for the volatile ECC counters,
+  // so the layout can skip the ECC field entirely
+  unsigned long long ecc_count;
+  static_info->ecc_supported =
+      nvmlDeviceGetTotalEccErrors && nvmlDeviceGetTotalEccErrors(device, NVML_MEMORY_ERROR_TYPE_CORRECTED,
+                                                                 NVML_VOLATILE_ECC, &ecc_count) == NVML_SUCCESS;
 }
 
 static void gpuinfo_nvidia_refresh_dynamic_info(struct gpu_info *_gpu_info) {
@@ -1521,19 +1510,10 @@ static void gpuinfo_nvidia_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     }
   }
 
-  // NVLink: refresh error counters, throughput, and populate cached nvlink_info
-  // GPUs are non-hot-swappable — all NVLink probing/computation happens here
-  // (refresh path), and nvtop_get_nvlink_info() just returns the cached copy
-  // in the draw path.
-  // "supported but no bridge" case: version is probed before link state, so
-  // cached_version > 0 means NVLink hardware exists even with linkCount == 0.
-  if (nvmlDeviceGetNvLinkState) {
-    unsigned int linkCount = nvlink_probe_and_cache(gpu_info);
-    if (linkCount > 0 || gpu_info->nvlink_cached_version > 0) {
-      // Throughput + cached info struct (handles 0-link case for display)
-      nvlink_refresh_cached_info(gpu_info, linkCount);
-    }
-  }
+  // NVLink throughput and error counts, over the links found with the static info
+  const struct gpuinfo_static_info *static_info = &gpu_info->base.static_info;
+  if (GPUINFO_STATIC_FIELD_VALID(static_info, nvlink_link_count) && static_info->nvlink_link_count > 0)
+    nvlink_refresh_dynamic_info(gpu_info, static_info->nvlink_link_count);
 }
 
 static void gpuinfo_nvidia_get_process_utilization(struct gpu_info_nvidia *gpu_info, unsigned num_processes_recovered,
@@ -1775,21 +1755,13 @@ static void gpuinfo_nvidia_get_running_processes(struct gpu_info *_gpu_info) {
 #define NVML_NVLINK_MAX_LINKS_INTERNAL 36
 #endif
 
-// Probe NVLink link count and version, caching results in gpu_info_nvidia to avoid
-// repeated NVML API calls on every refresh cycle. linkCount and version are static
-// hardware properties — once discovered, they never change during the process lifetime.
-// Returns the cached linkCount (0 if no NVLink).
-unsigned nvlink_probe_and_cache(struct gpu_info_nvidia *gpu_info) {
-  // Already probed — return cached result (even if linkcount is 0)
-  if (gpu_info->nvlink_probed)
-    return gpu_info->nvlink_cached_linkcount;
+// NVLink link count and version, static hardware properties. The device has
+// NVLink when either is found: the version is read even when no bridge is
+// connected, which leaves no active link.
+static void nvlink_populate_static_info(nvmlDevice_t device, struct gpuinfo_static_info *static_info) {
+  if (!nvmlDeviceGetNvLinkState)
+    return;
 
-  if (!nvmlDeviceGetNvLinkState) {
-    gpu_info->nvlink_probed = true;
-    return 0;
-  }
-
-  nvmlDevice_t device = gpu_info->gpuhandle;
   unsigned int linkCount = 0;
   unsigned int version = 0;
 
@@ -1801,6 +1773,8 @@ unsigned nvlink_probe_and_cache(struct gpu_info_nvidia *gpu_info) {
     nvmlReturn_t vret = nvmlDeviceGetNvLinkVersion(device, 0, &version);
     if (vret == NVML_SUCCESS)
       version = nvlink_marketing_version(version);
+    else
+      version = 0;
   }
 
   // Probe links. A link is counted only if nvmlDeviceGetNvLinkState succeeds
@@ -1821,29 +1795,10 @@ unsigned nvlink_probe_and_cache(struct gpu_info_nvidia *gpu_info) {
       break;
     }
   }
-  // Cache results
-  gpu_info->nvlink_probed = true;
-  gpu_info->nvlink_cached_linkcount = linkCount;
-  gpu_info->nvlink_cached_version = version;
-  return linkCount;
-}
-
-// Public getter for display-ready flit CRC / CRC data / ECC counts from a struct gpu_info.
-// Returns true if baseline has been established at least once.
-bool nvtop_get_nvlink_error_counts(struct gpu_info *_gpu_info, unsigned long long *out_errors,
-                                   unsigned long long *out_corrections, unsigned long long *out_ecc) {
-  // NVLink is an NVIDIA-only technology — skip non-NVIDIA GPUs immediately
-  if (strcmp(_gpu_info->vendor->name, "NVIDIA"))
-    return false;
-
-  struct gpu_info_nvidia *gpu_info = container_of(_gpu_info, struct gpu_info_nvidia, base);
-  if (!gpu_info->baseline_errors_read && !gpu_info->baseline_corrections_read && !gpu_info->baseline_ecc_errors_read) {
-    return false;
-  }
-  *out_errors = gpu_info->display_errors;
-  *out_corrections = gpu_info->display_corrections;
-  *out_ecc = gpu_info->display_ecc_errors;
-  return true;
+  if (linkCount > 0 || version > 0)
+    SET_GPUINFO_STATIC(static_info, nvlink_link_count, linkCount);
+  if (version > 0)
+    SET_GPUINFO_STATIC(static_info, nvlink_version, version);
 }
 
 // Remap raw NVML NVLink protocol version to the marketing version.
@@ -1872,30 +1827,9 @@ static unsigned int nvlink_marketing_version(unsigned int raw_version) {
   }
 }
 
-// Get NVLink info (version, link count, aggregate throughput via NVML API).
-// Populate cached_nvlink_info with link count, version, throughput, and
-// flit CRC / CRC data / ECC counts.
-// Called from refresh_dynamic_info on every refresh cycle (refresh path).
-// GPUs are non-hot-swappable, so all NVLink data is computed here and cached —
-// nvtop_get_nvlink_info() in the draw path just returns the cached copy.
-static void nvlink_refresh_cached_info(struct gpu_info_nvidia *gpu_info, unsigned int linkCount) {
-  struct nvlink_info *cache = &gpu_info->cached_nvlink_info;
-
-  cache->supported = true;
-  cache->num_links = linkCount;
-  cache->version = gpu_info->nvlink_cached_version;
-
-  // Throughput: skip entirely when there are 0 links (nothing to measure).
-  if (linkCount == 0) {
-    cache->has_throughput = false;
-    cache->aggregate_tx = 0;
-    cache->aggregate_rx = 0;
-    cache->total_errors = 0;
-    cache->total_corrections = 0;
-    cache->total_ecc_errors = 0;
-    gpu_info->cached_nvlink_info_populated = true;
-    return;
-  }
+// NVLink throughput and error counts of the active links, as dynamic info
+static void nvlink_refresh_dynamic_info(struct gpu_info_nvidia *gpu_info, unsigned int linkCount) {
+  struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
 
   // Throughput, CRC errors and ECC errors via NVML API in a single batched call.
   // DATA fields (138/139) report payload throughput (data only); RAW fields
@@ -1965,155 +1899,52 @@ static void nvlink_refresh_cached_info(struct gpu_info_nvidia *gpu_info, unsigne
     }
   }
 
-  // Throughput delta computation (TX + RX)
-  if (got_tx || got_rx) {
-    if (gpu_info->nvlink_last_poll_time.tv_sec > 0 && delta_s > 0) {
+  // Throughput: the change of the cumulative counters since the last poll
+  if (got_tx) {
+    if (gpu_info->nvlink_last_tx_read && delta_s > 0) {
       unsigned long long delta_tx = (new_tx >= gpu_info->nvlink_last_tx) ? new_tx - gpu_info->nvlink_last_tx : 0;
-      unsigned long long delta_rx = (new_rx >= gpu_info->nvlink_last_rx) ? new_rx - gpu_info->nvlink_last_rx : 0;
-      cache->aggregate_tx = (unsigned long long)((double)delta_tx / delta_s);
-      cache->aggregate_rx = (unsigned long long)((double)delta_rx / delta_s);
-      cache->has_throughput = true;
-    } else {
-      cache->has_throughput = false;
+      SET_GPUINFO_DYNAMIC(dynamic_info, nvlink_tx, (unsigned long long)((double)delta_tx / delta_s));
     }
     gpu_info->nvlink_last_tx = new_tx;
-    gpu_info->nvlink_last_rx = new_rx;
-  } else {
-    cache->has_throughput = false;
-    cache->aggregate_tx = 0;
-    cache->aggregate_rx = 0;
   }
+  gpu_info->nvlink_last_tx_read = got_tx;
+  if (got_rx) {
+    if (gpu_info->nvlink_last_rx_read && delta_s > 0) {
+      unsigned long long delta_rx = (new_rx >= gpu_info->nvlink_last_rx) ? new_rx - gpu_info->nvlink_last_rx : 0;
+      SET_GPUINFO_DYNAMIC(dynamic_info, nvlink_rx, (unsigned long long)((double)delta_rx / delta_s));
+    }
+    gpu_info->nvlink_last_rx = new_rx;
+  }
+  gpu_info->nvlink_last_rx_read = got_rx;
   gpu_info->nvlink_last_poll_time = current_time;
 
-  // Flit CRC errors (field 38) -- baseline subtraction shows errors since launch
+  // The error counters are cumulative since boot: the first reading is the
+  // baseline, and the counts shown are those since nvtop started
   if (got_flit_errors) {
     if (!gpu_info->baseline_errors_read) {
       gpu_info->baseline_errors = new_flit_errors;
-      gpu_info->display_errors = 0;
       gpu_info->baseline_errors_read = true;
-    } else {
-      gpu_info->display_errors =
-          new_flit_errors > gpu_info->baseline_errors ? new_flit_errors - gpu_info->baseline_errors : 0;
     }
+    SET_GPUINFO_DYNAMIC(dynamic_info, nvlink_flit_errors,
+                        new_flit_errors > gpu_info->baseline_errors ? new_flit_errors - gpu_info->baseline_errors : 0);
   }
-
-  // CRC data errors (field 45) -- same baseline subtraction pattern
   if (got_data_crc_errors) {
     if (!gpu_info->baseline_corrections_read) {
       gpu_info->baseline_corrections = new_data_crc_errors;
-      gpu_info->display_corrections = 0;
       gpu_info->baseline_corrections_read = true;
-    } else {
-      gpu_info->display_corrections = new_data_crc_errors > gpu_info->baseline_corrections
-                                          ? new_data_crc_errors - gpu_info->baseline_corrections
-                                          : 0;
     }
+    SET_GPUINFO_DYNAMIC(dynamic_info, nvlink_crc_errors,
+                        new_data_crc_errors > gpu_info->baseline_corrections
+                            ? new_data_crc_errors - gpu_info->baseline_corrections
+                            : 0);
   }
-
-  // ECC data errors (field 160) -- same baseline subtraction pattern
   if (got_ecc_errors) {
     if (!gpu_info->baseline_ecc_errors_read) {
       gpu_info->baseline_ecc_errors = new_ecc_errors;
-      gpu_info->display_ecc_errors = 0;
       gpu_info->baseline_ecc_errors_read = true;
-    } else {
-      gpu_info->display_ecc_errors =
-          new_ecc_errors > gpu_info->baseline_ecc_errors ? new_ecc_errors - gpu_info->baseline_ecc_errors : 0;
     }
+    SET_GPUINFO_DYNAMIC(dynamic_info, nvlink_ecc_errors,
+                        new_ecc_errors > gpu_info->baseline_ecc_errors ? new_ecc_errors - gpu_info->baseline_ecc_errors
+                                                                       : 0);
   }
-
-  // Flit CRC / CRC data / ECC counts from display-ready fields
-  cache->total_errors = gpu_info->display_errors;
-  cache->total_corrections = gpu_info->display_corrections;
-  cache->total_ecc_errors = gpu_info->display_ecc_errors;
-
-  gpu_info->cached_nvlink_info_populated = true;
-}
-
-// Return cached nvlink_info struct. Called from the draw path (draw_gpu_info_ncurses)
-// to avoid redundant NVML calls and CLI forks on every draw cycle.
-// GPUs are non-hot-swappable, so the cached struct is authoritative.
-// For the startup probe (nvtop_probe_nvlink_list) before refresh_dynamic_info has run,
-// falls back to computing on-demand.
-unsigned nvtop_get_nvlink_info(struct gpu_info *_gpu_info, struct nvlink_info *nvlink_info) {
-  if (!_gpu_info || !nvlink_info)
-    return 0;
-
-  // NVLink is an NVIDIA-only technology — skip non-NVIDIA GPUs immediately
-  if (strcmp(_gpu_info->vendor->name, "NVIDIA")) {
-    memset(nvlink_info, 0, sizeof(*nvlink_info));
-    return 0;
-  }
-
-  struct gpu_info_nvidia *gpu_info = container_of(_gpu_info, struct gpu_info_nvidia, base);
-
-  // If cached info is available (after first refresh), just return it.
-  // This is the fast path — eliminates all NVML calls and CLI forks in the draw path.
-  if (gpu_info->cached_nvlink_info_populated) {
-    memcpy(nvlink_info, &gpu_info->cached_nvlink_info, sizeof(*nvlink_info));
-    return nvlink_info->num_links;
-  }
-
-  // Fallback for startup probe (nvtop_probe_nvlink_list) before refresh_dynamic_info ran:
-  // Populate minimal info (link count + version, no throughput) to determine if NVLink exists.
-  // "supported but no bridge" case: version probed before link state, so set supported=true
-  // even when linkCount == 0 if we got a version reading.
-  if (!nvmlDeviceGetNvLinkState)
-    return 0;
-
-  memset(nvlink_info, 0, sizeof(*nvlink_info));
-
-  unsigned int linkCount = nvlink_probe_and_cache(gpu_info);
-
-  if (gpu_info->nvlink_cached_version > 0) {
-    // NVLink hardware detected (version read succeeded), even if no links active.
-    nvlink_info->supported = true;
-    nvlink_info->num_links = linkCount;
-    nvlink_info->version = gpu_info->nvlink_cached_version;
-  }
-
-  return nvlink_info->num_links;
-}
-
-// Reset all NVLink caches for a single GPU. Called when monitored device set changes.
-void nvtop_reset_nvlink_cache(struct gpu_info *_gpu_info) {
-  // NVLink is an NVIDIA-only technology — skip non-NVIDIA GPUs immediately
-  if (strcmp(_gpu_info->vendor->name, "NVIDIA"))
-    return;
-
-  struct gpu_info_nvidia *gpu_info = container_of(_gpu_info, struct gpu_info_nvidia, base);
-  gpu_info->nvlink_probed = false;
-  gpu_info->nvlink_cached_linkcount = 0;
-  gpu_info->nvlink_cached_version = 0;
-  gpu_info->cached_nvlink_info_populated = false;
-  memset(&gpu_info->cached_nvlink_info, 0, sizeof(gpu_info->cached_nvlink_info));
-  gpu_info->baseline_errors = 0;
-  gpu_info->baseline_corrections = 0;
-  gpu_info->baseline_ecc_errors = 0;
-  gpu_info->display_errors = 0;
-  gpu_info->display_corrections = 0;
-  gpu_info->display_ecc_errors = 0;
-  gpu_info->baseline_errors_read = false;
-  gpu_info->baseline_corrections_read = false;
-  gpu_info->baseline_ecc_errors_read = false;
-  gpu_info->nvlink_last_tx = 0;
-  gpu_info->nvlink_last_rx = 0;
-  gpu_info->nvlink_last_poll_time = (struct timespec){0};
-}
-
-// Memory ECC support: probe the volatile corrected ECC counter once. Consumer GPUs
-// return NVML_ERROR_NOT_SUPPORTED, so the layout can skip the ECC field entirely.
-bool nvtop_get_ecc_support(struct gpu_info *_gpu_info) {
-  // Memory ECC is an NVIDIA-specific NVML query
-  if (strcmp(_gpu_info->vendor->name, "NVIDIA"))
-    return false;
-
-  if (!nvmlDeviceGetTotalEccErrors)
-    return false;
-
-  struct gpu_info_nvidia *gpu_info = container_of(_gpu_info, struct gpu_info_nvidia, base);
-  unsigned long long ecc_count = 0;
-  nvmlReturn_t ret =
-      nvmlDeviceGetTotalEccErrors(gpu_info->gpuhandle, NVML_MEMORY_ERROR_TYPE_CORRECTED, NVML_VOLATILE_ECC, &ecc_count);
-  return ret == NVML_SUCCESS;
 }

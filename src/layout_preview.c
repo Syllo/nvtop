@@ -217,7 +217,7 @@ static void initialize_simulated_gpu(struct simulated_gpu *gpu, unsigned id, uns
   SET_GPUINFO_STATIC(info, temperature_slowdown_threshold, 90);
   SET_GPUINFO_STATIC(info, temperature_shutdown_threshold, 105);
   SET_GPUINFO_STATIC(info, n_shared_cores, 80);
-  SET_GPUINFO_STATIC(info, l2cache_size, 6144);
+  SET_GPUINFO_STATIC(info, l2cache_size, 6144 * 1024);
   SET_GPUINFO_STATIC(info, n_exec_engines, 4);
 
   static const char *clock_names[MAX_EXTRA_CLOCK_DOMAINS] = {"SM", "GFX", "MEM", "VID", "SOC", "XBAR", "SYS", "COPY"};
