@@ -34,6 +34,17 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned num_d
 
 void clean_ncurses(struct nvtop_interface *interface);
 
+// Whether the interface can take more devices now: not while the setup
+// window, which lists them, is open
+bool interface_can_add_devices(const struct nvtop_interface *interface);
+
+// Monitors the devices of added_opts (their linkedGpu), with these options,
+// after those monitored, which keep the history of their charts. Returns
+// false, leaving the interface and the lists as they were, when out of memory.
+bool interface_add_monitored_devices(struct nvtop_interface **interface, const nvtop_interface_gpu_opts *added_opts,
+                                     unsigned added, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                                     struct list_head *nonMonitoredGpus);
+
 void interface_check_monitored_gpu_change(struct nvtop_interface **interface, unsigned allDevCount,
                                           unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
                                           struct list_head *nonMonitoredGpus);
@@ -61,7 +72,18 @@ bool interface_is_typing_filter(const struct nvtop_interface *interface);
 // True while a text editor should consume keys before the main shortcuts.
 bool interface_is_typing_text(const struct nvtop_interface *interface);
 
+// The interval the interface refreshes at: the one chosen, or that of the
+// stream replayed if longer
 int interface_update_interval(const struct nvtop_interface *interface);
+// The interval chosen, in milliseconds: the interface refreshes at it from
+// now on, or at that of the stream replayed if longer. What the
+// configuration saves is saved_update_interval, when set and the interval
+// was not changed in the setup window.
+void interface_set_update_interval(struct nvtop_interface *interface, int interval);
+// Whether the update interval was changed in the setup window
+bool interface_update_interval_edited(const struct nvtop_interface *interface);
+// In replay mode, the interval of the stream replayed, 0 for unknown
+void interface_set_stream_update_interval(struct nvtop_interface *interface, int interval);
 
 // Replaces the hostname shown at the right end of the shortcut bar; an empty
 // label shows nothing there

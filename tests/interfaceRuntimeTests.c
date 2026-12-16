@@ -19,6 +19,7 @@
 
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
+#include "nvtop/interface_ring_buffer.h"
 
 #include <locale.h>
 #include <stdio.h>
@@ -264,6 +265,89 @@ cleanup:
   return failure == NULL;
 }
 
+// Devices added after those monitored: these keep their chart history and the
+// device not monitored keeps its options, after those of the added devices
+static bool check_add_monitored_devices(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[4] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 4; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  for (unsigned i = 0; i < 3; ++i)
+    list_add_tail(&gpus[i].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 3, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < 3; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  options.gpu_specific_opts[2].doNotMonitor = true;
+  unsigned monitored_count = interface_check_and_fix_monitored_gpus(3, &monitored, &not_monitored, &options);
+  CHECK(monitored_count == 2);
+  interface = initialize_curses(3, monitored_count, interface_largest_gpu_name(&monitored), options);
+  interface_ring_buffer *ring = &interface->saved_data_ring;
+  interface_ring_buffer_push(ring, 0, 0, 10);
+  interface_ring_buffer_push(ring, 1, 0, 20);
+  interface_ring_buffer_push(ring, 1, 0, 21);
+  CHECK(interface_can_add_devices(interface));
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[3]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  ring = &interface->saved_data_ring;
+  CHECK(monitored_count == 3 && interface->total_dev_count == 4 && interface->monitored_dev_count == 3);
+  CHECK(list_entry(monitored.prev, struct gpu_info, list) == &gpus[3]);
+  CHECK(list_first_entry(&not_monitored, struct gpu_info, list) == &gpus[2]);
+  const nvtop_interface_gpu_opts *opts = interface->options.gpu_specific_opts;
+  CHECK(opts[0].linkedGpu == &gpus[0] && opts[1].linkedGpu == &gpus[1]);
+  CHECK(opts[2].linkedGpu == &gpus[3] && !opts[2].doNotMonitor);
+  CHECK(opts[3].linkedGpu == &gpus[2] && opts[3].doNotMonitor);
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 1 && interface_ring_buffer_get(ring, 0, 0, 0) == 10);
+  CHECK(interface_ring_buffer_data_stored(ring, 1, 0) == 2 && interface_ring_buffer_get(ring, 1, 0, 1) == 21);
+  CHECK(interface_ring_buffer_data_stored(ring, 2, 0) == 0);
+  draw_gpu_info_ncurses(monitored_count, &monitored, interface);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
+// After devices are added, the memory chart of a device showing the system
+// memory keeps its history
+static bool check_add_keeps_memory_plot(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[2] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 2; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  gpus[0].static_info.memory_shared_with_host = true;
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_total_memory, 1000);
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_free_memory, 600);
+  list_add_tail(&gpus[0].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_add_draw_info(plot_gpu_mem_rate, 0);
+  options.gpu_specific_opts[0].show_system_memory = true;
+  unsigned monitored_count = 1;
+  interface = initialize_curses(1, monitored_count, interface_largest_gpu_name(&monitored), options);
+  save_current_data_to_ring(&monitored, interface);
+  CHECK(interface_ring_buffer_data_stored(&interface->saved_data_ring, 0, 0) == 1);
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[1]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  CHECK(interface->devices_win[0].memory_plot_system_memory && interface->devices_win[0].memory_plot_system_option);
+  save_current_data_to_ring(&monitored, interface);
+  const interface_ring_buffer *ring = &interface->saved_data_ring;
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 2 && interface_ring_buffer_get(ring, 0, 0, 0) == 40);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+
 static bool check_merged_plot_legends(enum nvtop_plot_style style, bool newest_left) {
   enum { devices = 4 };
   struct nvtop_interface *interface = NULL;
@@ -338,6 +422,81 @@ static bool check_hidden_users_view(struct nvtop_interface *interface, struct li
   CHECK(check_text_entry_view(window, row, col, getmaxx(window) - col - 1, interface->setup_win.text_edit,
                               &interface->setup_win.text_position));
 cleanup:
+  return failure == NULL;
+}
+
+// A replay refreshes no more often than its stream, whatever interval was
+// chosen, and the setup window tells when the stream's is used
+static bool check_stream_update_interval(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-stream-interval-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  options.update_interval = 500;
+  options.stream_update_interval = 2000;
+  interface = initialize_curses(1, 1, 0, options);
+  CHECK(interface_update_interval(interface) == 2000);
+  // The time axis of the charts follows the interval used
+  CHECK(interface->num_plots == 1);
+  char axis[256] = {0}, axis_twice[256] = {0}, axis_again[256] = {0};
+  int axis_row = getmaxy(interface->plots[0].win) - 1;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis, sizeof(axis) - 1);
+  interface_set_stream_update_interval(interface, 4000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_twice, sizeof(axis_twice) - 1);
+  CHECK(strcmp(axis, axis_twice) != 0);
+  interface_set_stream_update_interval(interface, 2000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) == 0);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  char line[256] = {0};
+  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 0.5] Update interval (seconds) (using 2.0, the stream's)"));
+  // In milliseconds, not in tenths: with the decimals it needs
+  const struct {
+    int interval;
+    const char *note;
+  } notes[] = {{150, "(using 0.15, the stream's)"}, {1025, "(using 1.025, the stream's)"}};
+  interface_set_update_interval(interface, 100);
+  for (unsigned i = 0; i < ARRAY_SIZE(notes); ++i) {
+    interface_set_stream_update_interval(interface, notes[i].interval);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+    CHECK(strstr(line, notes[i].note));
+  }
+  interface_set_update_interval(interface, 500);
+  interface_set_stream_update_interval(interface, 2000);
+  // A longer one chosen is used, without telling the stream's. The charts
+  // are laid out again once the setup window is closed.
+  interface_set_update_interval(interface, 2500);
+  CHECK(interface_update_interval(interface) == 2500);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 2.5] Update interval (seconds)") && !strstr(line, "stream"));
+  CHECK(interface->setup_win.visible);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) != 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
   return failure == NULL;
 }
 
@@ -857,8 +1016,65 @@ cleanup:
   return failure == NULL;
 }
 
+// The hostname shows at the end of the shortcut bar once chosen in the setup
+// window, which F12 saves. A replay always shows its label.
+static bool check_show_hostname(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-show-hostname-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(!options.show_hostname && !options.saved_show_hostname);
+  interface = initialize_curses(1, 1, 0, options);
+  char line[256] = {0};
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  // F2, General, the last option
+  interface_key(KEY_F(2), interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 6; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 7, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Show the hostname") && line[1] != ' ');
+  CHECK(interface->options.show_hostname && interface->options.saved_show_hostname);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "@runtime-host"));
+  // Hidden again, but for the label of a replay
+  interface_toggle_show_hostname(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  interface_set_shortcut_bar_label("replaying @other-host");
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "replaying @other-host"));
+cleanup:
+  if (interface)
+    clean_ncurses(interface);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
+  // The name the shortcut bar shows when asked
+  setenv("NVTOP_HOSTNAME", "runtime-host", 1);
   unsigned cases = 0;
   for (unsigned grouped = 0; grouped < 2; ++grouped)
     for (unsigned extra_rows = 0; extra_rows <= 3; ++extra_rows)
@@ -886,6 +1102,18 @@ int main(void) {
         fprintf(stderr, "Merged chart legend check failed: style=%u newest_left=%u: %s\n", styles[s], newest_left, failure);
         return EXIT_FAILURE;
       }
+  if (!check_add_monitored_devices()) {
+    fprintf(stderr, "Added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_add_keeps_memory_plot()) {
+    fprintf(stderr, "Memory chart of added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_stream_update_interval()) {
+    fprintf(stderr, "Stream update interval check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   if (!check_text_editor()) {
     fprintf(stderr, "Hidden users editor check failed: %s\n", failure);
     return EXIT_FAILURE;
@@ -896,6 +1124,11 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  // After the others: the label of a replay stays
+  if (!check_show_hostname()) {
+    fprintf(stderr, "Show hostname check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   // Last: the NVLink probe keeps its flags for the layouts that follow

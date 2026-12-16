@@ -19,38 +19,25 @@
  *
  */
 
-#include "nvtop/extract_gpuinfo.h"
-#include "nvtop/info_messages.h"
+#include "nvtop/hostname.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
-#include "nvtop/interface_layout_selection.h"
 #include "nvtop/interface_options.h"
-#include "nvtop/json/nvtop_json.h"
-#include "nvtop/time.h"
+#include "nvtop/nvtop_modes.h"
 #include "nvtop/version.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <getopt.h>
+#include <locale.h>
 #include <ncurses.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/select.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 
-#include <locale.h>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
-
-static volatile sig_atomic_t signal_exit = 0;
-static volatile sig_atomic_t signal_resize_win = 0;
-static volatile sig_atomic_t signal_cont_received = 0;
+volatile sig_atomic_t signal_exit = 0;
+volatile sig_atomic_t signal_resize_win = 0;
+volatile sig_atomic_t signal_cont_received = 0;
 
 static void exit_handler(int signum) {
   (void)signum;
@@ -65,36 +52,6 @@ static void resize_handler(int signum) {
 static void cont_handler(int signum) {
   (void)signum;
   signal_cont_received = 1;
-}
-
-static FILE *open_snapshot_output(void) {
-  fflush(stdout);
-  int fd = dup(STDOUT_FILENO);
-  if (fd < 0)
-    return NULL;
-  FILE *output = fdopen(fd, "w");
-  if (!output) {
-    close(fd);
-    return NULL;
-  }
-  // Keep diagnostics from SDKs on stderr, including logs from asynchronous
-  // workers. Snapshot JSON uses the saved stream for the entire backend
-  // lifetime; never switch stdout around individual queries or writes.
-  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
-    fclose(output);
-    return NULL;
-  }
-  return output;
-}
-
-static void close_snapshot_output(FILE *output) {
-  if (!output)
-    return;
-  // Backends have stopped before restoring stdout. Flush any buffered SDK
-  // diagnostics while their destination is still stderr.
-  fflush(stdout);
-  dup2(fileno(output), STDOUT_FILENO);
-  fclose(output);
 }
 
 static const char helpstring[] =
@@ -127,8 +84,8 @@ static const char helpstring[] =
     "(useful for scripting)\n"
     "  -l --loop                 : Output the current gpu stats without ncurses in a loop, as a JSON text\n"
     "                              sequence (RFC 7464)\n"
-    "  -R --replay <path>        : Show the stats written by -l: from a file, one update per refresh; from\n"
-    "                              a named pipe or - for stdin, the latest at each refresh\n"
+    "  -R --replay <path>        : Show the stats written by -l, from a file, a named pipe or - for stdin,\n"
+    "                              at the pace they were written\n"
     "                              (e.g. nvtop -R <(ssh -n host nvtop -l -d 10))\n"
     "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
     "     --user                 : Show only the processes of this user\n"
@@ -141,7 +98,7 @@ static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 // extract_npuinfo_qualcomm.c and extract_npuinfo_qaic.c.
 static const char *const npu_plot_vendor_names[] = {"QCOM-NPU", "Qualcomm Cloud AI"};
 
-static bool vendor_uses_npu_plots(const char *vendor_name) {
+bool vendor_uses_npu_plots(const char *vendor_name) {
   if (!vendor_name)
     return false;
   for (size_t i = 0; i < sizeof(npu_plot_vendor_names) / sizeof(npu_plot_vendor_names[0]); ++i) {
@@ -183,49 +140,6 @@ static const struct option long_opts[] = {
 };
 
 static const char opts[] = "hvd:c:CfE:pPrislR:XuMLBt:U:";
-
-// Some backends keep many file descriptors open, e.g. Intel xe opens a perf
-// counter per engine and per SR-IOV function, which can go past the usual soft
-// limit of 1024. Raise the soft limit to the hard limit, which needs no
-// privileges. On failure the limit is left as it was.
-static void raise_open_files_limit(void) {
-#ifdef __linux__
-  struct rlimit limit;
-  if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur < limit.rlim_max) {
-    limit.rlim_cur = limit.rlim_max;
-    (void)setrlimit(RLIMIT_NOFILE, &limit);
-  }
-#endif
-}
-
-// Everything the command line can ask for, before any mode is chosen
-struct nvtop_cli_options {
-  bool update_interval_set;
-  int update_interval; // In milliseconds
-  bool no_color;
-  bool use_fahrenheit;
-  bool hide_plot;
-  bool hide_headers;
-  bool hide_processes;
-  bool show_system_memory;
-  bool reverse_plot_direction;
-  bool legacy_plot;
-  bool legacy_bars;
-  bool encode_decode_timer_set;
-  double encode_decode_hide_time;
-  bool show_gpu_info_bar;
-  bool show_all_info_bar;
-  bool dynamic_memory_units;
-  bool show_snapshot;
-  bool loop_snapshot;
-  char *replay_path; // Path of the snapshots to show, "-" for stdin
-  char *custom_config_file_path;
-  char *filter_user;
-  char *hide_users;
-  bool filter_type_set;
-  // Holds the parsed process type, user and hidden users filters
-  nvtop_interface_option process_filter;
-};
 
 static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *cli) {
   *cli = (struct nvtop_cli_options){
@@ -402,80 +316,10 @@ static void install_signal_handlers(void) {
   }
 }
 
-// -s writes one JSON text. -l writes a JSON text sequence (RFC 7464).
-static void write_snapshot(FILE *output, struct list_head *devices, const struct nvtop_cli_options *cli) {
-  if (cli->loop_snapshot)
-    print_snapshot_record(output, devices, cli->hide_processes, &cli->process_filter);
-  else
-    print_snapshot(output, devices, cli->hide_processes, &cli->process_filter);
-}
-
-// Print the stats of the devices as JSON, once (-s) or at every interval (-l)
-static int run_snapshot_mode(const struct nvtop_cli_options *cli) {
-  raise_open_files_limit();
-  FILE *snapshot_output = open_snapshot_output();
-  if (!snapshot_output) {
-    perror("Cannot prepare snapshot output");
-    return EXIT_FAILURE;
-  }
-  unsigned allDevCount = 0;
-  LIST_HEAD(monitoredGpus);
-  if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus)) {
-    close_snapshot_output(snapshot_output);
-    return EXIT_FAILURE;
-  }
-  if (allDevCount == 0) {
-    // Keep the output valid JSON: a snapshot without devices
-    write_snapshot(snapshot_output, &monitoredGpus, cli);
-    fprintf(stderr, "No GPU to monitor.\n");
-    close_snapshot_output(snapshot_output);
-    return EXIT_SUCCESS;
-  }
-
-  struct gpu_info *device;
-  list_for_each_entry(device, &monitoredGpus, list) gpuinfo_set_device_monitored(device, true);
-  gpuinfo_populate_static_infos(&monitoredGpus);
-
-  // Always do a refresh followed by a short sleep to have valid cycle based
-  // metrics
-  gpuinfo_refresh_dynamic_info(&monitoredGpus);
-  gpuinfo_refresh_processes(&monitoredGpus);
-  gpuinfo_utilisation_rate(&monitoredGpus);
-  // Default to 0.1 sec
-  int update_interval = cli->update_interval_set ? cli->update_interval : 100;
-
-  do {
-#if _POSIX_C_SOURCE >= 199309L
-    struct timespec tv = {.tv_sec = update_interval / 1000, .tv_nsec = (update_interval % 1000) * 1000000};
-    nanosleep(&tv, &tv);
-#else
-    int sec = update_interval / 1000;
-    sleep(sec > 0 ? sec : 1);
-#endif
-    gpuinfo_refresh_dynamic_info(&monitoredGpus);
-    if (gpuinfo_exit_request())
-      break;
-    gpuinfo_refresh_processes(&monitoredGpus);
-    gpuinfo_utilisation_rate(&monitoredGpus);
-    gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-    write_snapshot(snapshot_output, &monitoredGpus, cli);
-    // Deliver JSON to pipes before waiting for SDK workers during shutdown.
-    fflush(snapshot_output);
-  } while (cli->loop_snapshot && !signal_exit);
-
-  gpuinfo_shutdown_info_extraction(&monitoredGpus);
-  close_snapshot_output(snapshot_output);
-  if (gpuinfo_exit_request()) {
-    fprintf(stderr, "%s\n", gpuinfo_exit_request());
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
-}
-
 // Load the saved preferences of the devices, then apply the command line on
 // top of them
-static void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDevCount,
-                                    struct list_head *monitoredGpus, nvtop_interface_option *allDevicesOptions) {
+void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDevCount, struct list_head *monitoredGpus,
+                             nvtop_interface_option *allDevicesOptions) {
   alloc_interface_options_internals(cli->custom_config_file_path, allDevCount, monitoredGpus, allDevicesOptions);
   load_interface_options_from_config_file(allDevCount, allDevicesOptions);
   struct gpu_info *dev;
@@ -523,12 +367,18 @@ static void setup_interface_options(const struct nvtop_cli_options *cli, unsigne
   }
   if (cli->reverse_plot_direction)
     allDevicesOptions->plot_left_to_right = true;
+  // A name given to this machine is shown, for this run: F12 saves the
+  // choice of the configuration, or of the setup window
+  if (hostname_overridden())
+    allDevicesOptions->show_hostname = true;
   if (cli->legacy_plot)
     allDevicesOptions->plot_style = nvtop_plot_style_line;
   if (cli->legacy_bars)
     allDevicesOptions->meter_style = nvtop_meter_style_legacy;
   if (cli->use_fahrenheit)
     allDevicesOptions->temperature_in_fahrenheit = true;
+  if (cli->replay_path)
+    allDevicesOptions->saved_update_interval = allDevicesOptions->update_interval;
   if (cli->update_interval_set)
     allDevicesOptions->update_interval = cli->update_interval;
   allDevicesOptions->has_gpu_info_bar = allDevicesOptions->has_gpu_info_bar || cli->show_gpu_info_bar;
@@ -539,8 +389,8 @@ static void setup_interface_options(const struct nvtop_cli_options *cli, unsigne
 // The system memory option is meaningful only for devices sharing their
 // memory with the host, so do not keep it set on dedicated devices. Needs the
 // static info of the devices.
-static void apply_system_memory_option(const struct nvtop_cli_options *cli, unsigned allDevCount,
-                                       nvtop_interface_option *allDevicesOptions) {
+void apply_system_memory_option(const struct nvtop_cli_options *cli, unsigned allDevCount,
+                                nvtop_interface_option *allDevicesOptions) {
   for (unsigned i = 0; i < allDevCount; ++i) {
     nvtop_interface_gpu_opts *gpu_opts = &allDevicesOptions->gpu_specific_opts[i];
     gpu_opts->show_system_memory = gpu_opts->linkedGpu->static_info.memory_shared_with_host &&
@@ -550,7 +400,7 @@ static void apply_system_memory_option(const struct nvtop_cli_options *cli, unsi
 
 // Apply a key read from the terminal. A key requesting to quit sets
 // signal_exit.
-static void handle_input_key(int input_char, struct nvtop_interface *interface) {
+void handle_input_key(int input_char, struct nvtop_interface *interface) {
   // An ESC followed by another key is an Alt combination: ignore it, also
   // while typing, so that it neither applies nor edits the text.
   if (input_char == 27) {
@@ -627,7 +477,7 @@ static void handle_input_key(int input_char, struct nvtop_interface *interface) 
 
 // Resize the windows after SIGWINCH, or after SIGCONT since the terminal may
 // have changed while stopped
-static void handle_pending_resize(struct nvtop_interface *interface) {
+void handle_pending_resize(struct nvtop_interface *interface) {
   if (signal_resize_win) {
     signal_resize_win = 0;
     update_window_size_to_terminal_size(interface);
@@ -636,582 +486,6 @@ static void handle_pending_resize(struct nvtop_interface *interface) {
     signal_cont_received = 0;
     update_window_size_to_terminal_size(interface);
   }
-}
-
-// The ncurses interface monitoring the local devices
-static int run_interactive_mode(const struct nvtop_cli_options *cli) {
-  raise_open_files_limit();
-  unsigned allDevCount = 0;
-  LIST_HEAD(monitoredGpus);
-  LIST_HEAD(nonMonitoredGpus);
-  if (!gpuinfo_init_info_extraction(&allDevCount, &monitoredGpus))
-    return EXIT_FAILURE;
-  if (allDevCount == 0) {
-    fprintf(stdout, "No GPU to monitor.\n");
-    return EXIT_SUCCESS;
-  }
-
-  unsigned numWarningMessages = 0;
-  const char **warningMessages;
-  get_info_messages(&monitoredGpus, &numWarningMessages, &warningMessages);
-
-  nvtop_interface_option allDevicesOptions;
-  setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
-
-  gpuinfo_populate_static_infos(&monitoredGpus);
-  apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
-  unsigned numMonitoredGpus =
-      interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
-
-  // Probe for NVLink and ECC support before layout computation
-  nvtop_probe_nvlink_list(&monitoredGpus);
-  nvtop_probe_ecc_list(&monitoredGpus);
-  nvtop_probe_mem_temp_list(&monitoredGpus);
-
-  if (allDevicesOptions.show_startup_messages) {
-    bool dont_show_again = show_information_messages(numWarningMessages, warningMessages);
-    if (dont_show_again) {
-      allDevicesOptions.show_startup_messages = false;
-      save_interface_options_to_config_file(allDevCount, &allDevicesOptions);
-    }
-  }
-
-  struct nvtop_interface *interface =
-      initialize_curses(allDevCount, numMonitoredGpus, interface_largest_gpu_name(&monitoredGpus), allDevicesOptions);
-  timeout(interface_update_interval(interface));
-
-  double time_slept = interface_update_interval(interface);
-  while (!signal_exit) {
-    handle_pending_resize(interface);
-    interface_check_monitored_gpu_change(&interface, allDevCount, &numMonitoredGpus, &monitoredGpus, &nonMonitoredGpus);
-    if (time_slept >= interface_update_interval(interface)) {
-      gpuinfo_refresh_dynamic_info(&monitoredGpus);
-      if (gpuinfo_exit_request())
-        break;
-      if (!interface_freeze_processes(interface)) {
-        gpuinfo_refresh_processes(&monitoredGpus);
-        gpuinfo_utilisation_rate(&monitoredGpus);
-        gpuinfo_fix_dynamic_info_from_process_info(&monitoredGpus);
-      } else {
-        // Keep GPU allocations frozen with the kill menu's process list, while
-        // still updating capacity from the current system memory availability.
-        struct gpu_info *device;
-        list_for_each_entry(device, &monitoredGpus, list) gpuinfo_fix_shared_memory_from_process_info(device);
-      }
-      save_current_data_to_ring(&monitoredGpus, interface);
-      timeout(interface_update_interval(interface));
-      time_slept = 0.;
-    } else {
-      int next_sleep = interface_update_interval(interface) - (int)time_slept;
-      timeout(next_sleep);
-    }
-    draw_gpu_info_ncurses(numMonitoredGpus, &monitoredGpus, interface);
-
-    nvtop_time time_before_sleep, time_after_sleep;
-    nvtop_get_current_time(&time_before_sleep);
-    int input_char = getch();
-    nvtop_get_current_time(&time_after_sleep);
-    time_slept += nvtop_difftime(time_before_sleep, time_after_sleep) * 1000;
-    handle_input_key(input_char, interface);
-  }
-
-  clean_ncurses(interface);
-  gpuinfo_shutdown_info_extraction(&monitoredGpus);
-
-  if (gpuinfo_exit_request()) {
-    fprintf(stderr, "%s\n", gpuinfo_exit_request());
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
-}
-
-/*
- * Replay mode: the interface shows the snapshots written by nvtop -l,
- * read from a file, a named pipe or stdin, instead of the local devices.
- */
-
-// Largest update kept, far above what nvtop writes for real systems (about
-// 360 KiB for 8 GPUs of 100 processes each), which bounds the memory a
-// malformed or hostile input can take. Longer ones are skipped.
-#define REPLAY_MAX_UPDATE_LENGTH (4u << 20)
-
-// The layout has room for that many devices, the most an update can hold
-_Static_assert(SNAPSHOT_MAX_DEVICES <= MAX_CHARTS, "replayed devices must fit the layout");
-
-// The name of the vendor of the replayed devices, which have no backend to
-// call. It matches none of the backends, which some helpers test before
-// handling a device. The name of the vendor in the snapshot is in
-// gpu_info.imported.
-static char replay_vendor_name[] = "Replay";
-
-struct replay_input {
-  int fd;
-  const char *path;
-  // A file holds all of its updates already: show one per interval. From
-  // anything else, show the latest update received at each interval.
-  bool regular_file;
-  // End of input, read error, or an input that is no JSON text sequence
-  // (framer.not_sequence): nothing more will arrive
-  bool ended;
-  int read_errno;
-  struct snapshot_framer framer;
-  // Latest valid update received and not yet shown
-  struct snapshot pending;
-  bool has_pending;
-  // Problems reported once the terminal is restored
-  unsigned invalid_updates, oversized_updates, unmatched_devices;
-  const char *last_error;
-  // The most left out of one update past the limits of snapshot_parse
-  unsigned dropped_devices, dropped_processes, dropped_functions;
-  // The newest nvtop_snapshot_format_version received
-  unsigned newest_format_version;
-};
-
-// Reads the keys from the terminal when stdin is something else, e.g. the
-// pipe the updates come from, as less does
-static bool replay_keyboard_from_terminal(void) {
-  if (isatty(STDIN_FILENO))
-    return true;
-  int tty = open("/dev/tty", O_RDWR | O_CLOEXEC);
-  if (tty < 0 || dup2(tty, STDIN_FILENO) < 0) {
-    fprintf(stderr, "Error: cannot open the terminal to read the keyboard (/dev/tty): %s\n", strerror(errno));
-    if (tty >= 0)
-      close(tty);
-    return false;
-  }
-  close(tty);
-  return true;
-}
-
-// Returns false on error, or when interrupted (signal_exit set) while waiting
-// for the writer of a named pipe
-static bool replay_open(const char *path, struct replay_input *input) {
-  *input = (struct replay_input){.fd = -1, .path = path};
-  snapshot_framer_init(&input->framer, REPLAY_MAX_UPDATE_LENGTH);
-  if (strcmp(path, "-") == 0) {
-    if (isatty(STDIN_FILENO)) {
-      fprintf(stderr, "Error: stdin is a terminal, pipe the output of nvtop -l into nvtop --replay -\n");
-      return false;
-    }
-    input->fd = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 0);
-    if (input->fd < 0) {
-      perror("Cannot read stdin");
-      return false;
-    }
-  } else {
-    // Opening a named pipe waits for its writer. A resize or SIGCONT meanwhile
-    // interrupts it: only an exit request stops waiting.
-    do
-      input->fd = open(path, O_RDONLY | O_CLOEXEC);
-    while (input->fd < 0 && errno == EINTR && !signal_exit);
-    if (input->fd < 0) {
-      if (!(errno == EINTR && signal_exit))
-        fprintf(stderr, "Error: cannot open %s: %s\n", path, strerror(errno));
-      return false;
-    }
-    // E.g. /dev/stdin or /dev/tty from a terminal: the keys would be taken for
-    // updates
-    if (isatty(input->fd)) {
-      fprintf(stderr, "Error: %s is a terminal, give nvtop --replay the output of nvtop -l\n", path);
-      close(input->fd);
-      input->fd = -1;
-      return false;
-    }
-  }
-  // Also when the path names stdin another way, e.g. /dev/stdin
-  if (!replay_keyboard_from_terminal()) {
-    close(input->fd);
-    input->fd = -1;
-    return false;
-  }
-  struct stat status;
-  input->regular_file = fstat(input->fd, &status) == 0 && S_ISREG(status.st_mode);
-  return true;
-}
-
-static void replay_close(struct replay_input *input) {
-  if (input->has_pending)
-    snapshot_free(&input->pending);
-  input->has_pending = false;
-  snapshot_framer_free(&input->framer);
-  if (input->fd >= 0)
-    close(input->fd);
-  input->fd = -1;
-}
-
-// Nothing more will arrive. A clean end of the input ends the last update
-// like an RS, for a writer that put none after it. After an error, reading or
-// waiting for the input, the last update may be partial: it is dropped.
-static void replay_end(struct replay_input *input, int read_errno) {
-  static const char separator = NVTOP_SNAPSHOT_RECORD_SEPARATOR;
-  input->read_errno = read_errno;
-  input->ended = true;
-  if (!read_errno && !snapshot_framer_append(&input->framer, &separator, 1))
-    input->read_errno = ENOMEM;
-}
-
-// Reads what is available, which does not wait once select reported the
-// input readable, nor ever for a file
-static void replay_read(struct replay_input *input) {
-  char chunk[65536];
-  ssize_t size = read(input->fd, chunk, sizeof(chunk));
-  if (size > 0) {
-    if (!snapshot_framer_append(&input->framer, chunk, (size_t)size))
-      replay_end(input, ENOMEM);
-    return;
-  }
-  if (size < 0 && (errno == EINTR || errno == EAGAIN))
-    return;
-  replay_end(input, size < 0 ? errno : 0);
-}
-
-static void replay_keep_most(unsigned *most, unsigned value) {
-  if (value > *most)
-    *most = value;
-}
-
-// Parses the complete updates received, the latest valid one becoming the
-// pending update. With only_one, stops at the first valid one. An input that
-// is no JSON text sequence ends the input.
-static void replay_take_updates(struct replay_input *input, bool only_one) {
-  const char *document;
-  size_t length;
-  enum snapshot_frame_result result;
-  while ((result = snapshot_framer_next(&input->framer, &document, &length)) != snapshot_frame_none) {
-    if (result == snapshot_frame_not_sequence) {
-      // Nothing of it can be shown: stop reading
-      input->ended = true;
-      return;
-    }
-    if (result == snapshot_frame_too_large) {
-      input->oversized_updates++;
-      continue;
-    }
-    struct snapshot update;
-    const char *error;
-    if (!snapshot_parse(document, length, &update, &error)) {
-      input->invalid_updates++;
-      input->last_error = error;
-      continue;
-    }
-    replay_keep_most(&input->dropped_devices, update.dropped_devices);
-    replay_keep_most(&input->dropped_processes, update.dropped_processes);
-    replay_keep_most(&input->dropped_functions, update.dropped_functions);
-    replay_keep_most(&input->newest_format_version, update.format_version);
-    if (input->has_pending)
-      snapshot_free(&input->pending);
-    input->pending = update;
-    input->has_pending = true;
-    if (only_one)
-      return;
-  }
-}
-
-// Waits until the input is readable, or a signal arrives
-static void replay_wait_readable(struct replay_input *input) {
-  fd_set readable;
-  FD_ZERO(&readable);
-  FD_SET(input->fd, &readable);
-  int ready = select(input->fd + 1, &readable, NULL, NULL, NULL);
-  if (ready > 0) {
-    replay_read(input);
-  } else if (ready < 0 && errno != EINTR) {
-    replay_end(input, errno);
-  }
-}
-
-// The next update of a file, when there is none pending
-static void replay_next_file_update(struct replay_input *input) {
-  while (!input->has_pending && !signal_exit) {
-    replay_take_updates(input, true);
-    if (input->has_pending || input->ended)
-      return;
-    replay_read(input);
-  }
-}
-
-// Waits for the first update listing devices, which sets the devices shown,
-// and moves it to *first. Returns false if the input ended without one, or on
-// exit request. The updates that came with it are taken too: the latest of
-// them is pending, for the first interval.
-static bool replay_wait_first_update(struct replay_input *input, struct snapshot *first) {
-  while (!signal_exit) {
-    // In order, so that a later update without devices cannot replace it
-    replay_take_updates(input, true);
-    if (input->has_pending) {
-      bool found = input->pending.device_count > 0;
-      if (found)
-        *first = input->pending;
-      else
-        snapshot_free(&input->pending);
-      input->pending = (struct snapshot){0};
-      input->has_pending = false;
-      if (!found)
-        continue;
-      // They wait for no more input. Those of a file come one per interval.
-      if (!input->regular_file)
-        replay_take_updates(input, false);
-      return true;
-    }
-    if (input->ended)
-      return false;
-    if (input->regular_file)
-      replay_read(input);
-    else
-      replay_wait_readable(input);
-  }
-  return false;
-}
-
-// A device of an update is the same as a device shown when both have the same
-// PCI address and name
-static bool replay_same_device(const struct gpu_info *shown, const struct gpu_info *update) {
-  if (!shown->pdev[0] || strcmp(shown->pdev, update->pdev) != 0)
-    return false;
-  bool shown_named = GPUINFO_STATIC_FIELD_VALID(&shown->static_info, device_name);
-  bool update_named = GPUINFO_STATIC_FIELD_VALID(&update->static_info, device_name);
-  return shown_named == update_named &&
-         (!shown_named || strcmp(shown->static_info.device_name, update->static_info.device_name) == 0);
-}
-
-// Gives the devices shown the data of their device in the update: the one
-// with the same PCI address and name, or else the one at the same position
-// with the same PCI address (or none either), for the devices without one.
-// A device missing from the update shows no readings rather than old ones.
-// The devices of the update that match none are counted, not shown.
-static void replay_apply_update(struct gpu_info *devices, unsigned count, struct snapshot *update,
-                                struct replay_input *input) {
-  unsigned update_count = update->device_count;
-  bool *taken = calloc(update_count ? update_count : 1, sizeof(*taken));
-  unsigned *source = malloc(count * sizeof(*source));
-  if (!taken || !source) {
-    free(taken);
-    free(source);
-    return;
-  }
-  for (unsigned i = 0; i < count; ++i) {
-    source[i] = update_count;
-    for (unsigned j = 0; j < update_count; ++j) {
-      if (!taken[j] && replay_same_device(&devices[i], &update->devices[j])) {
-        source[i] = j;
-        taken[j] = true;
-        break;
-      }
-    }
-  }
-  for (unsigned i = 0; i < count; ++i) {
-    if (source[i] == update_count && i < update_count && !taken[i] &&
-        strcmp(devices[i].pdev, update->devices[i].pdev) == 0) {
-      source[i] = i;
-      taken[i] = true;
-    }
-  }
-  unsigned matched = 0;
-  for (unsigned i = 0; i < count; ++i) {
-    if (source[i] < update_count) {
-      snapshot_move_device(&devices[i], &update->devices[source[i]]);
-      matched++;
-    } else {
-      // What the vendor answered describes the device: keep it
-      struct gpuinfo_imported *imported = devices[i].imported;
-      devices[i].imported = NULL;
-      snapshot_clear_device(&devices[i]);
-      devices[i].imported = imported;
-      if (imported)
-        imported->missing = true;
-      RESET_ALL(devices[i].dynamic_info.valid);
-      devices[i].processes_query_succeeded = false;
-    }
-  }
-  if (update_count - matched > input->unmatched_devices)
-    input->unmatched_devices = update_count - matched;
-  free(taken);
-  free(source);
-}
-
-static const char *replay_source_name(const struct replay_input *input) {
-  return strcmp(input->path, "-") == 0 ? "stdin" : input->path;
-}
-
-// Shown in place of the hostname in the shortcut bar
-static void replay_set_label(const struct replay_input *input) {
-  char label[256];
-  snprintf(label, sizeof(label), "replay %s", replay_source_name(input));
-  interface_set_shortcut_bar_label(label);
-}
-
-static void replay_report(const struct replay_input *input) {
-  if (input->framer.not_sequence)
-    fprintf(stderr,
-            "Error: %s is not the output of nvtop -l, a JSON text sequence (RFC 7464) starting with an RS (0x1E)\n",
-            replay_source_name(input));
-  if (input->invalid_updates)
-    fprintf(stderr, "%u update(s) of the replay could not be read: %s\n", input->invalid_updates, input->last_error);
-  if (input->oversized_updates)
-    fprintf(stderr, "%u update(s) of the replay longer than %u MiB were skipped\n", input->oversized_updates,
-            REPLAY_MAX_UPDATE_LENGTH >> 20);
-  if (input->unmatched_devices)
-    fprintf(stderr, "%u device(s) that were not in the first update of the replay were not shown\n",
-            input->unmatched_devices);
-  if (input->dropped_devices)
-    fprintf(stderr, "%u device(s) past the first %u of an update were not shown\n", input->dropped_devices,
-            SNAPSHOT_MAX_DEVICES);
-  if (input->dropped_processes)
-    fprintf(stderr, "%u process(es) past the first %u of a device were not shown\n", input->dropped_processes,
-            SNAPSHOT_MAX_PROCESSES);
-  if (input->dropped_functions)
-    fprintf(stderr, "%u SR-IOV function(s) past the first %u of a device were not shown\n", input->dropped_functions,
-            SNAPSHOT_MAX_SRIOV_FUNCTIONS);
-  if (input->newest_format_version > NVTOP_SNAPSHOT_FORMAT_VERSION)
-    fprintf(
-        stderr,
-        "The replay was written by a newer nvtop (snapshot format %u, this one reads %d): some of it may not show\n",
-        input->newest_format_version, NVTOP_SNAPSHOT_FORMAT_VERSION);
-  if (input->read_errno)
-    fprintf(stderr, "Reading the replay failed: %s\n", strerror(input->read_errno));
-}
-
-// The interface, showing the devices of the snapshots read from a file, a
-// named pipe or stdin
-static int run_replay_mode(const struct nvtop_cli_options *cli) {
-  struct replay_input input;
-  struct snapshot first;
-  if (!replay_open(cli->replay_path, &input)) {
-    snapshot_framer_free(&input.framer);
-    return signal_exit ? EXIT_SUCCESS : EXIT_FAILURE;
-  }
-  if (!replay_wait_first_update(&input, &first)) {
-    int status = signal_exit ? EXIT_SUCCESS : EXIT_FAILURE;
-    if (!signal_exit && !input.framer.not_sequence)
-      fprintf(stderr, "No device to show in %s\n", replay_source_name(&input));
-    replay_report(&input);
-    replay_close(&input);
-    return status;
-  }
-
-  // The first update sets the devices shown. Each has a vendor of its own,
-  // for the kind of processing unit the interface reads from it.
-  unsigned allDevCount = first.device_count;
-  struct gpu_info *devices = calloc(allDevCount, sizeof(*devices));
-  struct gpu_vendor *vendors = calloc(allDevCount, sizeof(*vendors));
-  if (!devices || !vendors) {
-    perror("Cannot allocate the replayed devices");
-    free(devices);
-    free(vendors);
-    snapshot_free(&first);
-    replay_close(&input);
-    return EXIT_FAILURE;
-  }
-  LIST_HEAD(monitoredGpus);
-  LIST_HEAD(nonMonitoredGpus);
-  for (unsigned i = 0; i < allDevCount; ++i) {
-    snapshot_move_device(&devices[i], &first.devices[i]);
-    vendors[i] =
-        (struct gpu_vendor){.name = replay_vendor_name, .processing_unit = devices[i].imported->processing_unit};
-    devices[i].vendor = &vendors[i];
-    list_add_tail(&devices[i].list, &monitoredGpus);
-  }
-  snapshot_free(&first);
-
-  // The startup messages are about the local drivers: none here
-  nvtop_interface_option allDevicesOptions;
-  setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
-  allDevicesOptions.imported_processes = true;
-  apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
-  unsigned numMonitoredGpus =
-      interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
-  nvtop_probe_ecc_list(&monitoredGpus);
-  nvtop_probe_nvlink_list(&monitoredGpus);
-  nvtop_probe_mem_temp_list(&monitoredGpus);
-
-  struct nvtop_interface *interface =
-      initialize_curses(allDevCount, numMonitoredGpus, interface_largest_gpu_name(&monitoredGpus), allDevicesOptions);
-  replay_set_label(&input);
-  save_current_data_to_ring(&monitoredGpus, interface);
-
-  nvtop_time last_update;
-  nvtop_get_current_time(&last_update);
-  bool ended = false;
-  bool redraw = true;
-  while (!signal_exit) {
-    if (signal_resize_win || signal_cont_received)
-      redraw = true;
-    handle_pending_resize(interface);
-    struct nvtop_interface *previous_interface = interface;
-    interface_check_monitored_gpu_change(&interface, allDevCount, &numMonitoredGpus, &monitoredGpus, &nonMonitoredGpus);
-    // The new windows were laid out after probing the new monitored set
-    if (interface != previous_interface)
-      redraw = true;
-
-    // At each interval, show the latest update received, or the next one of a
-    // file. Without one, the charts wait rather than repeat old values. Once
-    // the input ended and its last update was shown for an interval, exit.
-    nvtop_time now;
-    nvtop_get_current_time(&now);
-    int interval = interface_update_interval(interface);
-    double elapsed = nvtop_difftime(last_update, now) * 1000.;
-    if (elapsed >= interval) {
-      if (input.regular_file)
-        replay_next_file_update(&input);
-      bool updated = input.has_pending;
-      if (updated) {
-        replay_apply_update(devices, allDevCount, &input.pending, &input);
-        snapshot_free(&input.pending);
-        input.has_pending = false;
-        save_current_data_to_ring(&monitoredGpus, interface);
-      }
-      if (!updated && input.ended) {
-        ended = true;
-        break;
-      }
-      last_update = now;
-      elapsed = 0.;
-      redraw = true;
-    }
-    if (redraw)
-      draw_gpu_info_ncurses(numMonitoredGpus, &monitoredGpus, interface);
-    redraw = false;
-
-    // Wait for the next interval, a key or more input
-    int remaining = interval - (int)elapsed;
-    if (remaining < 0)
-      remaining = 0;
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(STDIN_FILENO, &readable);
-    int max_fd = STDIN_FILENO;
-    bool watch_input = !input.regular_file && !input.ended;
-    if (watch_input) {
-      FD_SET(input.fd, &readable);
-      if (input.fd > max_fd)
-        max_fd = input.fd;
-    }
-    struct timeval wait = {.tv_sec = remaining / 1000, .tv_usec = (remaining % 1000) * 1000};
-    int ready = select(max_fd + 1, &readable, NULL, NULL, &wait);
-    if (ready > 0 && watch_input && FD_ISSET(input.fd, &readable)) {
-      replay_read(&input);
-      replay_take_updates(&input, false);
-    }
-    // ncurses may hold keys it already read from the terminal: always ask it
-    timeout(0);
-    int input_char;
-    while (!signal_exit && (input_char = getch()) != ERR) {
-      handle_input_key(input_char, interface);
-      redraw = true;
-    }
-  }
-
-  clean_ncurses(interface);
-  if (ended)
-    fprintf(stderr, "The replay of %s ended\n", replay_source_name(&input));
-  replay_report(&input);
-  int status = input.read_errno ? EXIT_FAILURE : EXIT_SUCCESS;
-  for (unsigned i = 0; i < allDevCount; ++i)
-    snapshot_clear_device(&devices[i]);
-  free(devices);
-  free(vendors);
-  replay_close(&input);
-  return status;
 }
 
 int main(int argc, char **argv) {

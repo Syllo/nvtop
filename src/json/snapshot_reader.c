@@ -559,6 +559,14 @@ bool snapshot_parse(const char *document, size_t length, struct snapshot *snapsh
     *error = "the update is not a snapshot object with its nvtop_snapshot_format_version";
     goto done;
   }
+  // Below 2^53 milliseconds, some 285 000 years, a double holds them exactly
+  const unsigned long long longest_time = (1ull << 53) - 1;
+  snapshot->has_time = read_scaled(member(root, "time"), 1., longest_time, &snapshot->time);
+  snapshot->has_unix_time = read_scaled(member(root, "unix_time"), 1., longest_time, &snapshot->unix_time);
+  snapshot->has_update_interval = read_number(root, "update_interval", &snapshot->update_interval) &&
+                                  snapshot->update_interval >= SNAPSHOT_MIN_UPDATE_INTERVAL &&
+                                  snapshot->update_interval <= SNAPSHOT_MAX_UPDATE_INTERVAL;
+  read_string(root, "host", snapshot->host, sizeof(snapshot->host));
   const cJSON *devices = member(root, "devices");
   if (!cJSON_IsArray(devices)) {
     *error = "the update has no list of devices";

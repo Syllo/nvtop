@@ -123,7 +123,8 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
 
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
-        ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/nvtop_monitor.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
         ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE
@@ -153,6 +154,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -175,7 +177,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET snapshotTests PROPERTY C_STANDARD 11)
   target_link_libraries(snapshotTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotTests)
-  foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop none clock)
+  foreach(test_case ready dual idle missing partial video shared sriov loop logging logging_loop none clock hidden_host)
     add_test(NAME Snapshot.${test_case} COMMAND snapshotTests ${test_case})
   endforeach()
 
@@ -186,6 +188,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -207,8 +210,9 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET snapshotReaderTests PROPERTY C_STANDARD 11)
   target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotReaderTests)
-  foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format
-                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip)
+  foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format parse_time
+                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
+                    roundtrip_no_host)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 
@@ -219,6 +223,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
     ${PROJECT_SOURCE_DIR}/src/interface.c
     ${PROJECT_SOURCE_DIR}/src/process_filter.c
+    ${PROJECT_SOURCE_DIR}/src/hostname.c
     ${PROJECT_SOURCE_DIR}/src/json/snapshot_writer.c
     ${PROJECT_SOURCE_DIR}/src/interface_layout_selection.c
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
@@ -240,9 +245,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   set_property(TARGET replayTests PROPERTY C_STANDARD 11)
   target_link_libraries(replayTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+  # Records the label of the shortcut bar that the replay sets
+  target_link_options(replayTests PRIVATE "-Wl,--wrap=interface_set_shortcut_bar_label")
   add_sanitizers(replayTests)
-  foreach(test_case match_order missing_and_extra match_position wait_first_update file_updates
-                    local_options)
+  foreach(test_case match_order missing_and_extra match_position wait_first_update busy_pipe file_updates pace pace_gap pace_live
+                    local_options join join_without_pci join_other_machine label faster_stream)
     add_test(NAME Replay.${test_case} COMMAND replayTests ${test_case})
   endforeach()
 endif()
@@ -651,6 +658,37 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT)
   endforeach()
 endif()
 
+if(BUILD_TESTING AND NVTOP_AGGREGATOR_BUILT)
+  add_executable(aggregatorTests aggregatorTests.cpp ${nvtop_aggregator_core_sources})
+  target_include_directories(aggregatorTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(aggregatorTests PRIVATE _GNU_SOURCE)
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(aggregatorTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET aggregatorTests PROPERTY C_STANDARD 11)
+  target_compile_features(aggregatorTests PRIVATE cxx_std_17)
+  target_link_libraries(aggregatorTests PRIVATE Threads::Threads m)
+  add_sanitizers(aggregatorTests)
+  foreach(test_case triple_buffer triple_buffer_threads label clear_readings merge merge_too_long)
+    add_test(NAME Aggregator.${test_case} COMMAND aggregatorTests ${test_case})
+  endforeach()
+
+  # The program against fake sources: naming, failures, restarts and its end,
+  # and nvtop --replay showing what it writes
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Aggregator.sources
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/aggregatorTests.py $<TARGET_FILE:nvtop-aggregate>)
+    set_tests_properties(Aggregator.sources PROPERTIES TIMEOUT 120)
+    # On its own, so that what it shows is reported whatever the time the
+    # others take
+    add_test(NAME Aggregator.replay
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/aggregatorTests.py $<TARGET_FILE:nvtop-aggregate>
+      --nvtop $<TARGET_FILE:nvtop> AggregatorTests.test_replay_shows_the_sources)
+    set_tests_properties(Aggregator.replay PROPERTIES TIMEOUT 60)
+  endif()
+endif()
+
 # The test target only runs the test programs. check builds the ones of this
 # directory first, then runs them all, for the configuration being built
 # (multi-configuration generators need it).
@@ -665,5 +703,9 @@ if (BUILD_TESTING)
   # The layout preview tests run the preview, which is built in src/
   if (TARGET nvtop-layout-preview)
     add_dependencies(check nvtop-layout-preview)
+  endif()
+  # The aggregator tests run the program, which is built in src/
+  if (TARGET nvtop-aggregate)
+    add_dependencies(check nvtop-aggregate)
   endif()
 endif()

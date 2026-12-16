@@ -43,6 +43,10 @@ typedef struct interface_ring_buffer_st {
 void interface_alloc_ring_buffer(unsigned monitored_dev_count, unsigned per_device_data, unsigned buffer_size,
                                  interface_ring_buffer *ring_buffer);
 
+// Gives ring_buffer, which has no data yet, the history of the first devices
+// of history, which has the same layout, and frees history
+void interface_ring_buffer_take_history(interface_ring_buffer *ring_buffer, interface_ring_buffer *history);
+
 void interface_free_ring_buffer(interface_ring_buffer *buffer);
 
 inline unsigned interface_ring_buffer_data_stored(const interface_ring_buffer *buff, unsigned device,

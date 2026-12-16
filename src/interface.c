@@ -21,6 +21,7 @@
 
 #include "nvtop/common.h"
 #include "nvtop/extract_gpuinfo_common.h"
+#include "nvtop/hostname.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
 #include "nvtop/interface_internal_common.h"
@@ -150,31 +151,36 @@ bool nvtop_probe_mem_temp_list(struct list_head *devices) {
   return any_device_has_mem_temp;
 }
 
-// Hostname shown at the right end of the shortcut bar, '@' prefixed. Resolved once, on first draw.
-// NVTOP_HOSTNAME overrides it; setting it empty hides the hostname altogether.
+// Hostname shown at the right end of the shortcut bar, '@' prefixed (see local_hostname), when
+// show_hostname asks for it. Resolved once, on first draw. Or the label of a replay, always shown.
 static char nvtop_hostname[257];
 static bool nvtop_hostname_resolved = false;
+static bool nvtop_hostname_is_label = false;
 // The label changed since the shortcut bar was last drawn
 static bool nvtop_hostname_changed = false;
 
 void interface_set_shortcut_bar_label(const char *label) {
   snprintf(nvtop_hostname, sizeof(nvtop_hostname), "%s", label);
   nvtop_hostname_resolved = true;
+  nvtop_hostname_is_label = true;
   nvtop_hostname_changed = true;
 }
 
-void draw_shortcut_bar_hostname(WINDOW *win) {
+void interface_toggle_show_hostname(struct nvtop_interface *interface) {
+  interface->options.show_hostname = !interface->options.show_hostname;
+  interface->options.saved_show_hostname = interface->options.show_hostname;
+  nvtop_hostname_changed = true;
+}
+
+void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname) {
+  if (!nvtop_hostname_is_label && !show_hostname)
+    return;
   if (!nvtop_hostname_resolved) {
-    const char *hostname_override = getenv("NVTOP_HOSTNAME");
-    nvtop_hostname[0] = '@';
-    if (hostname_override)
-      snprintf(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1, "%s", hostname_override);
-    else if (gethostname(nvtop_hostname + 1, sizeof(nvtop_hostname) - 1) != 0)
-      nvtop_hostname[1] = '\0';
-    // gethostname is allowed to truncate without terminating the string
-    nvtop_hostname[sizeof(nvtop_hostname) - 1] = '\0';
-    // A lone '@' is no hostname
-    if (nvtop_hostname[1] == '\0')
+    const char *hostname = local_hostname();
+    // No hostname shows nothing, not a lone '@'
+    if (hostname[0])
+      snprintf(nvtop_hostname, sizeof(nvtop_hostname), "@%s", hostname);
+    else
       nvtop_hostname[0] = '\0';
     nvtop_hostname_resolved = true;
   }
@@ -615,7 +621,7 @@ static void initialize_gpu_mem_plot(struct plot_window *plot, struct window_posi
     exit(EXIT_FAILURE);
   }
 
-  uint64_t axis_ms = (uint64_t)options->update_interval * axis_samples;
+  uint64_t axis_ms = (uint64_t)interface_effective_update_interval(options) * axis_samples;
   nvtop_plot_draw_time_axis(plot->win, box_x + 1, cols, axis_ms, options->plot_left_to_right);
   wnoutrefresh(plot->win);
 }
@@ -2920,7 +2926,7 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
     break;
   }
   wclrtoeol(win);
-  draw_shortcut_bar_hostname(win);
+  draw_shortcut_bar_hostname(win, interface->options.show_hostname);
   wnoutrefresh(win);
   option_window->previous_state = current_state;
   option_window->previous_list_shown = list_shown;
@@ -3485,7 +3491,34 @@ bool interface_freeze_processes(struct nvtop_interface *interface) {
 
 extern inline void set_attribute_between(WINDOW *win, int startY, int startX, int endX, attr_t attr, short pair);
 
-int interface_update_interval(const struct nvtop_interface *interface) { return interface->options.update_interval; }
+int interface_update_interval(const struct nvtop_interface *interface) {
+  return interface_effective_update_interval(&interface->options);
+}
+
+// The time axis of the charts, drawn with their windows, tells the time
+// they show from the interval: they are laid out again at the next draw
+// when it changes, or once the setup window is closed. Their history is
+// kept.
+static void interface_update_interval_changed(struct nvtop_interface *interface, int previous) {
+  if (interface_update_interval(interface) != previous)
+    interface->relayout_pending = true;
+}
+
+void interface_set_update_interval(struct nvtop_interface *interface, int interval) {
+  int previous = interface_update_interval(interface);
+  interface->options.update_interval = interval;
+  interface_update_interval_changed(interface, previous);
+}
+
+void interface_set_stream_update_interval(struct nvtop_interface *interface, int interval) {
+  int previous = interface_update_interval(interface);
+  interface->options.stream_update_interval = interval;
+  interface_update_interval_changed(interface, previous);
+}
+
+bool interface_update_interval_edited(const struct nvtop_interface *interface) {
+  return interface->options.update_interval_edited;
+}
 
 unsigned interface_largest_gpu_name(struct list_head *devices) {
   struct gpu_info *gpuinfo;
@@ -3499,44 +3532,110 @@ unsigned interface_largest_gpu_name(struct list_head *devices) {
   return max_size;
 }
 
+// Lays the interface out again with the options, which it takes, for the
+// devices they monitor. With blank_screen, the screen is cleared first: the
+// gaps between the new windows would otherwise keep what the old layout drew
+// there, which no window covers.
+static void rebuild_interface(struct nvtop_interface **interface, nvtop_interface_option options_copy,
+                              unsigned allDevCount, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                              struct list_head *nonMonitoredGpus, bool blank_screen) {
+  memset(&(*interface)->options, 0, sizeof(options_copy));
+  // Reset the NVLink probe when the monitored device set changes — the user
+  // may have switched from an NVLink GPU to a non-NVLink one (or vice versa).
+  any_device_has_nvlink = false;
+  any_device_has_nvlink_active = false;
+  // Reset fan field to default width — it may have been compacted to 8 for
+  // NVLink-active layout. Without this, initialize_curses() below would
+  // allocate fan_speed windows at stale width 8.
+  sizeof_device_field[device_fan_speed] = 11;
+  *num_monitored_gpus =
+      interface_check_and_fix_monitored_gpus(allDevCount, monitoredGpus, nonMonitoredGpus, &options_copy);
+  // Probe the newly monitored devices before the windows are allocated.
+  // Reset the probes first so they get probed fresh, so that the any_device_has_*
+  // flags are correct when initialize_curses() calls initialize_all_windows() for
+  // layout decisions: the ECC and memory temperature probes only ever set their flag,
+  // which would keep room reserved for a device that is no longer monitored.
+  any_device_has_ecc = false;
+  any_device_has_mem_temp = false;
+  nvtop_probe_nvlink_list(monitoredGpus);
+  nvtop_probe_ecc_list(monitoredGpus);
+  nvtop_probe_mem_temp_list(monitoredGpus);
+  // The applied process filter is not an option: carry it into the new interface.
+  char filter[sizeof((*interface)->process.filter)];
+  memcpy(filter, (*interface)->process.filter, sizeof(filter));
+  struct text_entry_position filter_position = (*interface)->process.filter_position;
+  clean_ncurses(*interface);
+  // Taken by the refresh of initialize_curses, before the windows are drawn
+  if (blank_screen)
+    clear();
+  *interface =
+      initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
+  memcpy((*interface)->process.filter, filter, sizeof(filter));
+  (*interface)->process.filter_position = filter_position;
+  timeout(interface_update_interval(*interface));
+}
+
 void interface_check_monitored_gpu_change(struct nvtop_interface **interface, unsigned allDevCount,
                                           unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
                                           struct list_head *nonMonitoredGpus) {
   if (!(*interface)->setup_win.visible && (*interface)->options.has_monitored_set_changed) {
     nvtop_interface_option options_copy = (*interface)->options;
     options_copy.has_monitored_set_changed = false;
-    memset(&(*interface)->options, 0, sizeof(options_copy));
-    // Reset the NVLink probe when the monitored device set changes — the user
-    // may have switched from an NVLink GPU to a non-NVLink one (or vice versa).
-    any_device_has_nvlink = false;
-    any_device_has_nvlink_active = false;
-    // Reset fan field to default width — it may have been compacted to 8 for
-    // NVLink-active layout. Without this, initialize_curses() below would
-    // allocate fan_speed windows at stale width 8.
-    sizeof_device_field[device_fan_speed] = 11;
-    *num_monitored_gpus =
-        interface_check_and_fix_monitored_gpus(allDevCount, monitoredGpus, nonMonitoredGpus, &options_copy);
-    // Probe the newly monitored devices before the windows are allocated.
-    // Reset the probes first so they get probed fresh, so that the any_device_has_*
-    // flags are correct when initialize_curses() calls initialize_all_windows() for
-    // layout decisions: the ECC and memory temperature probes only ever set their flag,
-    // which would keep room reserved for a device that is no longer monitored.
-    any_device_has_ecc = false;
-    any_device_has_mem_temp = false;
-    nvtop_probe_nvlink_list(monitoredGpus);
-    nvtop_probe_ecc_list(monitoredGpus);
-    nvtop_probe_mem_temp_list(monitoredGpus);
-    // The applied process filter is not an option: carry it into the new interface.
-    char filter[sizeof((*interface)->process.filter)];
-    memcpy(filter, (*interface)->process.filter, sizeof(filter));
-    struct text_entry_position filter_position = (*interface)->process.filter_position;
-    clean_ncurses(*interface);
-    *interface =
-        initialize_curses(allDevCount, *num_monitored_gpus, interface_largest_gpu_name(monitoredGpus), options_copy);
-    memcpy((*interface)->process.filter, filter, sizeof(filter));
-    (*interface)->process.filter_position = filter_position;
-    timeout(interface_update_interval(*interface));
+    rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, false);
   }
+}
+
+bool interface_can_add_devices(const struct nvtop_interface *interface) { return !interface->setup_win.visible; }
+
+bool interface_add_monitored_devices(struct nvtop_interface **interface, const nvtop_interface_gpu_opts *added_opts,
+                                     unsigned added, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
+                                     struct list_head *nonMonitoredGpus) {
+  // The options follow the order of the lists: the devices monitored, those
+  // added, then those not monitored
+  unsigned old_count = (*interface)->total_dev_count, monitored = *num_monitored_gpus;
+  unsigned allDevCount = old_count + added;
+  nvtop_interface_gpu_opts *gpu_opts = calloc(allDevCount, sizeof(*gpu_opts));
+  struct memory_plot_state {
+    bool system_memory, system_option;
+    unsigned switch_samples;
+  } *memory_plots = malloc((monitored ? monitored : 1) * sizeof(*memory_plots));
+  if (!gpu_opts || !memory_plots) {
+    free(gpu_opts);
+    free(memory_plots);
+    return false;
+  }
+  nvtop_interface_option options_copy = (*interface)->options;
+  memcpy(gpu_opts, options_copy.gpu_specific_opts, monitored * sizeof(*gpu_opts));
+  memcpy(gpu_opts + monitored, added_opts, added * sizeof(*gpu_opts));
+  memcpy(gpu_opts + monitored + added, options_copy.gpu_specific_opts + monitored,
+         (old_count - monitored) * sizeof(*gpu_opts));
+  free(options_copy.gpu_specific_opts);
+  options_copy.gpu_specific_opts = gpu_opts;
+  for (unsigned i = 0; i < added; ++i)
+    list_add_tail(&added_opts[i].linkedGpu->list, monitoredGpus);
+  // The history of the charts is kept per monitored device, in the order of
+  // the list. The devices added follow those monitored, which keep their
+  // place: the history of the new interface starts with the old one.
+  interface_ring_buffer history = (*interface)->saved_data_ring;
+  (*interface)->saved_data_ring.ring_buffer[0] = (*interface)->saved_data_ring.ring_buffer[1] = NULL;
+  // So does the kind of memory the memory chart holds, or its next sample
+  // would empty it
+  for (unsigned i = 0; i < monitored; ++i) {
+    const struct device_window *dev_win = &(*interface)->devices_win[i];
+    memory_plots[i] = (struct memory_plot_state){dev_win->memory_plot_system_memory, dev_win->memory_plot_system_option,
+                                                 dev_win->memory_plot_switch_samples};
+  }
+  rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, true);
+  interface_ring_buffer_take_history(&(*interface)->saved_data_ring, &history);
+  unsigned kept = monitored < *num_monitored_gpus ? monitored : *num_monitored_gpus;
+  for (unsigned i = 0; i < kept; ++i) {
+    struct device_window *dev_win = &(*interface)->devices_win[i];
+    dev_win->memory_plot_system_memory = memory_plots[i].system_memory;
+    dev_win->memory_plot_system_option = memory_plots[i].system_option;
+    dev_win->memory_plot_switch_samples = memory_plots[i].switch_samples;
+  }
+  free(memory_plots);
+  return true;
 }
 
 static char dontShowAgain[] = "<Don't Show Again>";

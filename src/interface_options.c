@@ -129,12 +129,17 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   interface_set_process_sort(options, process_memory);
   options->sort_descending_order = true;
   options->update_interval = 1000;
+  options->saved_update_interval = 0;
+  options->update_interval_edited = false;
+  options->stream_update_interval = 0;
   options->process_fields_displayed = 0;
   options->has_monitored_set_changed = false;
   options->show_startup_messages = true;
   options->group_headers_with_plots = true;
   options->hide_device_headers = false;
   options->hide_plots = false;
+  options->show_hostname = false;
+  options->saved_show_hostname = false;
   options->filter_nvtop_pid = true;
   options->imported_processes = false;
   options->hide_processes_list = false;
@@ -175,6 +180,11 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
       strcpy(options->config_file_location, default_path);
     }
   }
+}
+
+int interface_effective_update_interval(const nvtop_interface_option *options) {
+  return options->update_interval > options->stream_update_interval ? options->update_interval
+                                                                    : options->stream_update_interval;
 }
 
 bool interface_set_hidden_users(nvtop_interface_option *options, const char *input) {
@@ -315,6 +325,7 @@ static const char general_show_messages[] = "ShowInfoMessages";
 static const char general_group_headers_with_plots[] = "GroupHeadersWithPlots";
 static const char general_hide_device_headers[] = "HideDeviceHeaders";
 static const char general_hide_plots[] = "HidePlots";
+static const char general_show_hostname[] = "ShowHostname";
 
 static const char header_section[] = "HeaderOption";
 static const char header_value_use_fahrenheit[] = "UseFahrenheit";
@@ -421,6 +432,10 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, general_hide_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->hide_plots);
+    }
+    if (strcmp(name, general_show_hostname) == 0) {
+      parse_boolean_value(value, &ini_data->options->show_hostname);
+      ini_data->options->saved_show_hostname = ini_data->options->show_hostname;
     }
     if (strcmp(name, general_group_headers_with_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->group_headers_with_plots);
@@ -667,12 +682,15 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   // General Options
   fprintf(config_file, "[%s]\n", general_section);
   fprintf(config_file, "%s = %s\n", general_value_use_color, boolean_string(options->use_color));
-  fprintf(config_file, "%s = %d\n", general_value_update_interval, options->update_interval);
+  fprintf(config_file, "%s = %d\n", general_value_update_interval,
+          options->saved_update_interval > 0 && !options->update_interval_edited ? options->saved_update_interval
+                                                                                 : options->update_interval);
   fprintf(config_file, "%s = %s\n", general_show_messages, boolean_string(options->show_startup_messages));
   fprintf(config_file, "%s = %s\n", general_group_headers_with_plots,
           boolean_string(options->group_headers_with_plots));
   fprintf(config_file, "%s = %s\n", general_hide_device_headers, boolean_string(options->hide_device_headers));
   fprintf(config_file, "%s = %s\n", general_hide_plots, boolean_string(options->hide_plots));
+  fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->saved_show_hostname));
 
   // Header Options
   fprintf(config_file, "\n[%s]\n", header_section);
