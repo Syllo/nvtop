@@ -1206,6 +1206,61 @@ cleanup:
   return failure == NULL;
 }
 
+// The probe detects the queue order, and next_mouse_event honors both possible
+// orders, whichever this ncurses returns.
+#ifdef BUTTON5_PRESSED
+static bool check_mouse_event_order_both_ways(void) {
+  struct nvtop_interface *interface = NULL;
+  // What the probe finds, restored after the orders forced here
+  enum mouse_event_order actual = interface_mouse_event_order();
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpus[2] = {0};
+  struct gpu_process processes[8] = {0};
+  LIST_HEAD(devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    gpus[i].processes = &processes[i * 4];
+    gpus[i].processes_count = 4;
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  for (unsigned i = 0; i < 8; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 2, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(2, 2, 0, options);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  actual = interface_mouse_event_order();
+  CHECK(actual == mouse_event_order_newest_first || actual == mouse_event_order_oldest_first);
+  const enum mouse_event_order orders[] = {mouse_event_order_newest_first, mouse_event_order_oldest_first};
+  for (unsigned o = 0; o < ARRAY_SIZE(orders); ++o) {
+    interface_set_mouse_event_order(orders[o]);
+    interface->process.selected_row = 0;
+    interface->process.offset = 0;
+    flushinp();
+    WINDOW *list = interface->process.process_win;
+    MEVENT event = {.y = getbegy(list) + 2, .x = getbegx(list) + 2, .bstate = BUTTON5_PRESSED};
+    for (unsigned i = 0; i < 3; ++i)
+      CHECK(ungetmouse(&event) == OK);
+    event.bstate = BUTTON4_PRESSED;
+    CHECK(ungetmouse(&event) == OK);
+    for (unsigned i = 0; i < 4; ++i)
+      CHECK(interface_mouse_event(interface) == ERR);
+    // Chronological order ends on the fourth row; reversed order on the seventh
+    CHECK(interface->process.selected_row == (orders[o] == actual ? 4 : 7));
+  }
+cleanup:
+  interface_set_mouse_event_order(actual);
+  if (interface)
+    clean_ncurses(interface);
+  return failure == NULL;
+}
+#endif
+
 // The mouse is on by default. Turned off in the setup window, F12 saves it;
 // turned off for the run, as --no-mouse does, it is not saved.
 static bool check_mouse_support_saved(void) {
@@ -1307,6 +1362,12 @@ int main(void) {
     fprintf(stderr, "Shortcut click reset check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
+#ifdef BUTTON5_PRESSED
+  if (!check_mouse_event_order_both_ways()) {
+    fprintf(stderr, "Mouse event order check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#endif
   if (!check_mouse_support_saved()) {
     fprintf(stderr, "Mouse support check failed: %s\n", failure);
     return EXIT_FAILURE;

@@ -172,6 +172,39 @@ void interface_toggle_show_hostname(struct nvtop_interface *interface) {
   nvtop_hostname_changed = true;
 }
 
+static enum mouse_event_order mouse_event_order = mouse_event_order_unknown;
+
+enum mouse_event_order interface_mouse_event_order(void) { return mouse_event_order; }
+
+void interface_set_mouse_event_order(enum mouse_event_order order) { mouse_event_order = order; }
+
+// Marks the events of the probe: real ones have the id 0 or the one of a gpm
+// mouse, and a row on the screen.
+#define MOUSE_PROBE_ID 0x6e76
+
+// Queues two marked events and sees which getmouse returns first. Terminal
+// reports join the queue only while getch reads them, which is not called in
+// between. The KEY_MOUSE keys that ungetmouse adds find no event once read,
+// and do nothing. Other events in the queue, from while the mouse was off,
+// are dropped. Without a mouse, getmouse never returns any, so it is not
+// probed.
+static void probe_mouse_event_order(void) {
+  if (mouse_event_order != mouse_event_order_unknown || !has_mouse())
+    return;
+  MEVENT probe = {.id = MOUSE_PROBE_ID, .x = 0, .y = -1, .bstate = BUTTON1_PRESSED};
+  bool pushed = ungetmouse(&probe) == OK;
+  probe.x = 1;
+  pushed = ungetmouse(&probe) == OK && pushed;
+  int first = -1;
+  MEVENT read;
+  while (getmouse(&read) == OK)
+    if (read.id == MOUSE_PROBE_ID && read.y == -1 && first < 0)
+      first = read.x;
+  // Without an answer, assume the older ncurses, and probe again next time
+  if (pushed && first >= 0)
+    mouse_event_order = first == 0 ? mouse_event_order_oldest_first : mouse_event_order_newest_first;
+}
+
 // Ask the terminal for the clicks and the wheel, or leave the mouse to it.
 // Reported when pressed, without waiting to tell clicks apart: double-clicks
 // are told by interface_mouse_event.
@@ -185,6 +218,8 @@ static void apply_mouse_support(const struct nvtop_interface *interface) {
   }
   mousemask(mask, NULL);
   mouseinterval(0);
+  if (mask)
+    probe_mouse_event_order();
 }
 
 void interface_toggle_mouse_support(struct nvtop_interface *interface) {
@@ -3688,19 +3723,20 @@ static int mouse_wheel(struct nvtop_interface *interface, int y, int x, bool up)
 }
 
 // The next mouse event, oldest first. Ncurses can read several at once for a
-// single KEY_MOUSE, and then hands them out newest first: they are kept here
-// in order, and KEY_MOUSE is pushed back for each one left, so that the
-// interface is drawn between them as when they come one by one.
+// single KEY_MOUSE, and hands them out in the order the probe found: they are
+// kept here oldest first, and KEY_MOUSE is pushed back for each one left, so
+// that the interface is drawn between them as when they come one by one.
 static bool next_mouse_event(struct nvtop_interface *interface, MEVENT *event) {
-  MEVENT newest_first[MAX_PENDING_MOUSE_EVENTS];
+  MEVENT read_events[MAX_PENDING_MOUSE_EVENTS];
   unsigned count = 0;
   MEVENT read;
   while (getmouse(&read) == OK)
     if (count < MAX_PENDING_MOUSE_EVENTS)
-      newest_first[count++] = read;
-  while (count-- > 0)
+      read_events[count++] = read;
+  bool reverse = mouse_event_order != mouse_event_order_oldest_first;
+  for (unsigned i = 0; i < count; ++i)
     if (interface->pending_mouse_count < MAX_PENDING_MOUSE_EVENTS)
-      interface->pending_mouse[interface->pending_mouse_count++] = newest_first[count];
+      interface->pending_mouse[interface->pending_mouse_count++] = read_events[reverse ? count - 1 - i : i];
   if (!interface->pending_mouse_count)
     return false;
   *event = interface->pending_mouse[0];

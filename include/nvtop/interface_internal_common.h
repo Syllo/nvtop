@@ -267,6 +267,14 @@ struct bar_click {
   bool active;      // A click on a shortcut armed the double-click guard
 };
 
+// The order in which getmouse returns events read together: newest first
+// before ncurses 6.5.20250913, oldest first since.
+enum mouse_event_order {
+  mouse_event_order_unknown,
+  mouse_event_order_newest_first,
+  mouse_event_order_oldest_first,
+};
+
 #define MAX_PENDING_MOUSE_EVENTS 16
 
 // Keep gpu information every 1 second for 10 minutes
@@ -338,6 +346,10 @@ void interface_clear_shortcut_regions(struct nvtop_interface *interface);
 // A click from column start (included) to end (excluded) of the shortcut bar
 // stands for the key
 void interface_add_shortcut_region(struct nvtop_interface *interface, int start, int end, int key);
+
+// Tests: inspect or force how getmouse orders events read together.
+enum mouse_event_order interface_mouse_event_order(void);
+void interface_set_mouse_event_order(enum mouse_event_order order);
 
 // Selects what the click at (y, x), in screen cells, landed on in the setup
 // window, and returns it
