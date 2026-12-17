@@ -95,6 +95,9 @@ typedef struct nvtop_interface_option_struct {
   bool imported_processes;
   bool show_graphical_processes;                    // Show the processes doing graphics work
   bool show_compute_processes;                      // Show the processes doing compute work
+  bool show_video_processes;                        // Show the processes only encoding or decoding
+  bool show_idle_processes;                         // Show the processes that have not used the device
+  bool show_unknown_processes;                      // Show the processes whose work the driver does not tell
   char filter_user_name[64];                        // Show only this user processes, empty string for all users
   char hide_user_names[256];                        // Comma separated users whose processes are hidden
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface

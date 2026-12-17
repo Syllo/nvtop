@@ -51,11 +51,18 @@ class ProcessFilterCliTests(unittest.TestCase):
     def test_type_and_repeated_type_options(self):
         for arguments, expected in (
             ([], list(range(8))),
-            (["--type", "graphics"], [0, 2, 3, 5, 6]),
-            (["--type", "compute"], [1, 2, 3, 4, 6]),
+            (["--type", "graphics"], [0, 2, 5]),
+            (["--type", "compute"], [1, 2]),
+            (["--type", "video"], [4, 5]),
+            (["--type", "idle"], [7]),
+            (["--type", "unknown"], [3, 6]),
+            (["--type", "compute,video"], [1, 2, 4, 5]),
+            (["--type", "graphics,unknown,graphics"], [0, 2, 3, 5, 6]),
+            (["--type", "idle,all"], list(range(8))),
+            (["-t", "unknown,idle"], [3, 6, 7]),
             (["--type", "compute", "--type", "all"], list(range(8))),
-            (["--type", "graphics", "--type", "compute"], [1, 2, 3, 4, 6]),
-            (["--type", "compute", "--type", "graphics"], [0, 2, 3, 5, 6]),
+            (["--type", "graphics", "--type", "compute"], [1, 2]),
+            (["--type", "compute", "--type", "graphics"], [0, 2, 5]),
         ):
             with self.subTest(arguments=arguments):
                 self.assert_processes(self.snapshot(*arguments), expected)
@@ -68,7 +75,8 @@ class ProcessFilterCliTests(unittest.TestCase):
             (["--hide-user", "root,demo,demon"], [6]),
             (["--hide-user", "root", "--hide-user", " "], list(range(8))),
             (["--type", "graphics", "--user", "demo"], [2]),
-            (["--type", "compute", "--hide-user", "root"], [1, 2, 6]),
+            (["--type", "compute", "--hide-user", "root"], [1, 2]),
+            (["--type", "compute,unknown", "--hide-user", "root"], [1, 2, 6]),
             (["--user", "missing"], []),
             (["--user", "demo", "--hide-user", "demo"], []),
         ):
@@ -86,6 +94,17 @@ class ProcessFilterCliTests(unittest.TestCase):
                 self.assertIn("nvtop: --hide-user", result.stderr)
                 self.assertNotIn("discovery attempted", result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_invalid_types_fail_before_gpu_discovery(self):
+        for value in ("", ",", "graphics,", ",compute", "graphic", "Graphics", "graphics,,idle", "graphics compute"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [NVTOP, "--type", value], capture_output=True, text=True,
+                    env={**os.environ, "NVTOP_TEST_NO_GPUS": "1"}, timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nvtop: the process types must be", result.stderr)
+                self.assertNotIn("discovery attempted", result.stderr)
 
     def test_missing_filter_values_name_the_option(self):
         for argument, message in (("-t", "nvtop: --type requires"), ("--type", "nvtop: --type requires"),
@@ -143,7 +162,7 @@ class ProcessFilterCliTests(unittest.TestCase):
                     text += character
                 self.assertTrue(text.startswith("\x1e{"))
                 snapshot = json.loads(text.strip("\x1e"))["devices"]
-                self.assert_processes(snapshot, [2, 5, 6])
+                self.assert_processes(snapshot, [2, 5])
             process.send_signal(signal.SIGINT)
             _, errors = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0, errors)
@@ -349,7 +368,10 @@ class InteractiveTests(unittest.TestCase):
                 saved = self.read_config()
                 for setting in ("UseFahrenheit = true", "MouseSupport = true", "ShowHostname = false",
                                 "UpdateInterval = 100", "ShowGraphicalProcesses = true",
-                                "ShowComputeProcesses = false", "FilterUser = root", "HideUsers = demo"):
+                                "ShowComputeProcesses = false", "FilterUser = root", "HideUsers = demo",
+                                # -t compute hides these for the run only
+                                "ShowVideoProcesses = true", "ShowIdleProcesses = true",
+                                "ShowUnknownProcesses = true"):
                     self.assertIn(setting, saved)
 
     def test_setup_changes_replace_temporary_overrides(self):
@@ -358,14 +380,14 @@ class InteractiveTests(unittest.TestCase):
         self.assertTrue(stopped)
         self.assertIn("MouseSupport = false", self.read_config())
         # Hide users in Processes: commit a replacement for the CLI filter.
-        stopped, _ = self.run_interface(["-U", "root"], [F2, DOWN * 3 + RIGHT + DOWN * 6 + b"\n",
+        stopped, _ = self.run_interface(["-U", "root"], [F2, DOWN * 3 + RIGHT + DOWN * 5 + b"\n",
                                                        b"\x15demo", b"\n", b"q"])
         self.assertTrue(stopped)
         self.assertIn("HideUsers = demo", self.read_config())
 
     def test_uncommitted_text_is_not_saved(self):
         # SIGINT exits while a draft is being typed; the applied filter stays.
-        stopped, _ = self.run_interface([], [F2, DOWN * 3 + RIGHT + DOWN * 6 + b"\n",
+        stopped, _ = self.run_interface([], [F2, DOWN * 3 + RIGHT + DOWN * 5 + b"\n",
                                             b"draft", signal.SIGINT])
         self.assertTrue(stopped)
         self.assert_unsaved()

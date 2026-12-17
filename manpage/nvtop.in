@@ -302,9 +302,12 @@ Use legacy line-drawing charts instead of finer Unicode lines.
 Use bracketed utilization meters.
 .SS Process filters
 .TP
-.BI \-t " type" ", \-\-type=" type
-Show \fBgraphics\fR, \fBcompute\fR or \fBall\fR processes (default: all).
-If repeated, the last value applies.
+.BI \-t " types" ", \-\-type=" types
+Show only the processes of these types, a comma separated list of
+\fBgraphics\fR, \fBcompute\fR, \fBvideo\fR (encoding or decoding),
+\fBidle\fR (the device is open but unused), \fBunknown\fR (the driver does
+not tell) and \fBall\fR (default). A process doing several kinds of work is
+shown if any of them is. If repeated, the last value applies.
 .TP
 .BI \-\-user= name
 Show only this user's processes.

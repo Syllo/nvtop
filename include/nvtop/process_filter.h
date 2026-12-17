@@ -29,4 +29,9 @@
 // process does without options
 bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options);
 
+// Shows only the process types of the comma separated list, of graphics,
+// compute, video, idle, unknown and all, as -t does. Returns false, leaving
+// the options unchanged, when the list holds anything else or no type.
+bool process_filter_set_types(nvtop_interface_option *options, const char *list);
+
 #endif // NVTOP_PROCESS_FILTER_H__

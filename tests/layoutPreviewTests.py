@@ -303,7 +303,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"General Options")
             session.send(b"jjjl")
             session.wait_for(b"Process List Options")
-            session.send(b"jjjjjj\n")
+            session.send(b"jjjjj\n")
             session.wait_for(b"Ctrl+U: Clear")
 
         try:
@@ -1176,10 +1176,10 @@ class MouseTests(unittest.TestCase):
         # goes first.
         default = self.layout["process_list"]["sort_field"]
         pid = click(self.setup["x"] + 11 + 26 + 2 + 1, self.setup["y"] + 1)
-        add_pid = self.open_setup() + self.setup_category(3) + self.setup_option(9) + pid * 2
+        add_pid = self.open_setup() + self.setup_category(3) + self.setup_option(8) + pid * 2
         report = self.report_after(add_pid + self.wheel(WHEEL_UP, 0))
         self.assertEqual(report["process_list"]["sort_field"], 0)
-        self.assertEqual((report["setup"]["level"], report["setup"]["selected"]), (2, [9, 0]))
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"]), (2, [8, 0]))
         report = self.report_after(add_pid + self.wheel(WHEEL_DOWN, 0))
         self.assertEqual(report["process_list"]["sort_field"], default)
 

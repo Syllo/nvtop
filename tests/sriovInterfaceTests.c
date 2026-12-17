@@ -73,7 +73,9 @@ static struct nvtop_interface test_interface(bool descending) {
   interface.options.process_sort_fields[0] = process_gpu_rate;
   interface.options.process_sort_count = 1;
   interface.options.sort_descending_order = descending;
-  interface.options.show_graphical_processes = interface.options.show_compute_processes = true;
+  interface.options.show_graphical_processes = interface.options.show_compute_processes =
+      interface.options.show_video_processes = interface.options.show_idle_processes =
+          interface.options.show_unknown_processes = true;
   interface.options.process_fields_displayed = process_default_displayed_field();
   return interface;
 }

@@ -417,7 +417,7 @@ static bool check_hidden_users_view(struct nvtop_interface *interface, struct li
   draw_gpu_info_ncurses(1, devices, interface);
   WINDOW *window = interface->setup_win.single;
   char line[256] = {0};
-  unsigned row = 7; // Hide users follows the six process toggles.
+  unsigned row = 6; // Hide users follows the four process toggles and the process types.
   mvwinnstr(window, row, 0, line, sizeof(line) - 1);
   const char *label = strstr(line, "Hide users: ");
   CHECK(label);
@@ -503,6 +503,8 @@ cleanup:
   return failure == NULL;
 }
 
+static bool window_has_text(WINDOW *window, const char *text);
+
 static bool check_text_editor(void) {
   struct nvtop_interface *interface = NULL;
   char config_path[] = "/tmp/nvtop-hidden-users-XXXXXX";
@@ -523,9 +525,30 @@ static bool check_text_editor(void) {
   for (unsigned i = 0; i < 3; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key(KEY_RIGHT, interface);
-  // Hide users follows the six process-list toggle options.
-  for (unsigned i = 0; i < 6; ++i)
+  // Process types shown follows the four process-list toggle options: Enter
+  // opens its list, where each type toggles.
+  for (unsigned i = 0; i < 4; ++i)
     interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  bool *type_toggles[] = {&interface->options.show_graphical_processes, &interface->options.show_compute_processes,
+                          &interface->options.show_video_processes, &interface->options.show_idle_processes,
+                          &interface->options.show_unknown_processes};
+  for (unsigned type = 0; type < ARRAY_SIZE(type_toggles); ++type) {
+    interface_key('\n', interface);
+    for (unsigned other = 0; other < ARRAY_SIZE(type_toggles); ++other)
+      CHECK(*type_toggles[other] == (other != type));
+    interface_key('\n', interface);
+    CHECK(*type_toggles[type]);
+    interface_key(KEY_DOWN, interface);
+  }
+  // Drawn, the cursor stays on the last type, and every type is still listed
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->setup_win.options_selected[1] == ARRAY_SIZE(type_toggles) - 1);
+  CHECK(window_has_text(interface->setup_win.split[1], "Graphical processes"));
+  CHECK(window_has_text(interface->setup_win.split[1], "Processes of unknown type"));
+  interface_key(KEY_LEFT, interface);
+  // Hide users follows it
+  interface_key(KEY_DOWN, interface);
   interface_key('\n', interface);
   CHECK(interface_is_typing_text(interface));
   const char *draft = " root , qdt , hjkl ";
@@ -954,7 +977,8 @@ static bool check_process_sorting(void) {
   }
 
   // Types sort unknown, idle, then video, graphic, compute, the pairs of
-  // them and all three.
+  // them and all three. Each type toggle hides its processes only, and a
+  // process doing several kinds of work shows while any of them is shown.
   const enum gpu_process_type graphic_video = (enum gpu_process_type)(gpu_process_graphical | gpu_process_video);
   const enum gpu_process_type compute_video = (enum gpu_process_type)(gpu_process_compute | gpu_process_video);
   const enum gpu_process_type mixed_types[] = {gpu_process_all_work,          gpu_process_idle, gpu_process_graphical,
@@ -976,6 +1000,27 @@ static bool check_process_sorting(void) {
   interface->options.sort_descending_order = false;
   if (!check_process_order(interface, &devices, compute_asc, 8))
     goto cleanup;
+  processes[6].type = gpu_process_graphical_compute;
+  bool *toggles[] = {&interface->options.show_graphical_processes, &interface->options.show_compute_processes,
+                     &interface->options.show_video_processes, &interface->options.show_idle_processes,
+                     &interface->options.show_unknown_processes};
+  const struct {
+    unsigned hidden; // Bits of the toggles turned off
+    int pids[8];
+    unsigned count;
+  } filters[] = {
+      {1u << 0, {210, 110, 500, 600, 800, 700, 410}, 7}, {1u << 1, {210, 110, 500, 310, 600, 800, 700, 410}, 8},
+      {1u << 2, {210, 110, 310, 600, 800, 700, 410}, 7}, {3u, {210, 110, 500, 600, 800, 410}, 6},
+      {6u, {210, 110, 310, 600, 700, 410}, 6},           {7u, {210, 110}, 2},
+      {1u << 3, {210, 500, 310, 600, 800, 700, 410}, 7}, {1u << 4, {110, 500, 310, 600, 800, 700, 410}, 7}};
+  for (unsigned i = 0; i < ARRAY_SIZE(filters); ++i) {
+    for (unsigned toggle = 0; toggle < ARRAY_SIZE(toggles); ++toggle)
+      *toggles[toggle] = !(filters[i].hidden & (1u << toggle));
+    if (!check_process_order(interface, &devices, filters[i].pids, filters[i].count))
+      goto cleanup;
+  }
+  for (unsigned toggle = 0; toggle < ARRAY_SIZE(toggles); ++toggle)
+    *toggles[toggle] = true;
   for (unsigned i = 0; i < 8; ++i)
     processes[i].type = gpu_process_compute;
 
@@ -1003,8 +1048,17 @@ static bool check_process_sorting(void) {
   for (unsigned i = 0; i < 3; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key(KEY_RIGHT, interface);
-  for (unsigned i = 0; i < 9; ++i) // Sort by
+  for (unsigned i = 0; i < 9; ++i) // Field Displayed
     interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  interface_key(KEY_UP, interface); // Sort by
+  draw_gpu_info_ncurses(2, &devices, interface);
+  // Sort by lists the 9 fields displayed, then its hint: none of the 11 of
+  // Field Displayed shows through the row between them
+  char row_text[64] = {0};
+  mvwinnstr(interface->setup_win.split[1], 10, 0, row_text, sizeof(row_text) - 1);
+  for (char *c = row_text; *c; ++c)
+    CHECK(*c == ' ');
   interface_key(KEY_RIGHT, interface);
   interface_key(KEY_DOWN, interface);
   interface_key(KEY_DOWN, interface); // Device Id

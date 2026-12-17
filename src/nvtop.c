@@ -24,6 +24,7 @@
 #include "nvtop/interface_common.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/nvtop_modes.h"
+#include "nvtop/process_filter.h"
 #include "nvtop/version.h"
 
 #include <getopt.h>
@@ -55,45 +56,45 @@ static void cont_handler(int signum) {
   signal_cont_received = 1;
 }
 
-static const char helpstring[] =
-    "Usage: nvtop [options]\n"
-    "\n"
-    "Display:\n"
-    "  -d, --delay=N               Refresh every N tenths of a second (10 = 1 s)\n"
-    "  -c, --config-file=FILE      Load and save preferences at FILE\n"
-    "  -p, --no-plot               Hide history charts\n"
-    "      --no-headers            Hide device headers\n"
-    "  -P, --no-processes          Hide the process list\n"
-    "      --no-mouse              Leave mouse input to the terminal\n"
-    "  -C, --no-color              Use monochrome output\n"
-    "  -u, --dynamic-memory-units  Scale process memory units automatically\n"
-    "  -M, --system-memory         Show system RAM for shared-memory devices\n"
-    "  -r, --reverse-abs           Show newest chart readings on the left\n"
-    "  -f, --freedom-unit          Show temperatures in Fahrenheit\n"
-    "  -i, --gpu-info              Show clock domains and NVLink errors\n"
-    "  -X, --all-info              Also show static specs and secondary clocks\n"
-    "  -E, --encode-hide=SECONDS   Hide idle encoder/decoder meters after SECONDS\n"
-    "                              (default 30; negative keeps them visible)\n"
-    "  -L, --legacy-plot           Use legacy line-drawing charts\n"
-    "  -B, --legacy-bars           Use bracketed utilization meters\n"
-    "\n"
-    "Process filters:\n"
-    "  -t, --type=TYPE             Show graphics, compute or all processes\n"
-    "      --user=NAME             Show only this user's processes\n"
-    "  -U, --hide-user=NAMES       Hide these users' processes (comma separated)\n"
-    "\n"
-    "Output and replay:\n"
-    "  -s, --snapshot              Print one JSON snapshot and exit\n"
-    "  -l, --loop                  Write JSON snapshots continuously (RFC 7464)\n"
-    "  -R, --replay=PATH           Display a stream written by -l, from a file,\n"
-    "                              a named pipe or - for stdin\n"
-    "                              e.g. nvtop -R <(ssh -n host nvtop -l -d 10)\n"
-    "\n"
-    "  -h, --help                  Print this help and exit\n"
-    "  -v, --version               Print the version and exit\n"
-    "\n"
-    "Press F1 inside nvtop for interactive help.\n"
-    "See 'man nvtop' for more information.\n";
+static const char helpstring[] = "Usage: nvtop [options]\n"
+                                 "\n"
+                                 "Display:\n"
+                                 "  -d, --delay=N               Refresh every N tenths of a second (10 = 1 s)\n"
+                                 "  -c, --config-file=FILE      Load and save preferences at FILE\n"
+                                 "  -p, --no-plot               Hide history charts\n"
+                                 "      --no-headers            Hide device headers\n"
+                                 "  -P, --no-processes          Hide the process list\n"
+                                 "      --no-mouse              Leave mouse input to the terminal\n"
+                                 "  -C, --no-color              Use monochrome output\n"
+                                 "  -u, --dynamic-memory-units  Scale process memory units automatically\n"
+                                 "  -M, --system-memory         Show system RAM for shared-memory devices\n"
+                                 "  -r, --reverse-abs           Show newest chart readings on the left\n"
+                                 "  -f, --freedom-unit          Show temperatures in Fahrenheit\n"
+                                 "  -i, --gpu-info              Show clock domains and NVLink errors\n"
+                                 "  -X, --all-info              Also show static specs and secondary clocks\n"
+                                 "  -E, --encode-hide=SECONDS   Hide idle encoder/decoder meters after SECONDS\n"
+                                 "                              (default 30; negative keeps them visible)\n"
+                                 "  -L, --legacy-plot           Use legacy line-drawing charts\n"
+                                 "  -B, --legacy-bars           Use bracketed utilization meters\n"
+                                 "\n"
+                                 "Process filters:\n"
+                                 "  -t, --type=TYPES            Show only these process types (comma separated):\n"
+                                 "                              graphics, compute, video, idle, unknown or all\n"
+                                 "      --user=NAME             Show only this user's processes\n"
+                                 "  -U, --hide-user=NAMES       Hide these users' processes (comma separated)\n"
+                                 "\n"
+                                 "Output and replay:\n"
+                                 "  -s, --snapshot              Print one JSON snapshot and exit\n"
+                                 "  -l, --loop                  Write JSON snapshots continuously (RFC 7464)\n"
+                                 "  -R, --replay=PATH           Display a stream written by -l, from a file,\n"
+                                 "                              a named pipe or - for stdin\n"
+                                 "                              e.g. nvtop -R <(ssh -n host nvtop -l -d 10)\n"
+                                 "\n"
+                                 "  -h, --help                  Print this help and exit\n"
+                                 "  -v, --version               Print the version and exit\n"
+                                 "\n"
+                                 "Press F1 inside nvtop for interactive help.\n"
+                                 "See 'man nvtop' for more information.\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -149,7 +150,11 @@ static const char opts[] = "hvd:c:CfE:pPrislR:XuMLBt:U:";
 static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *cli) {
   *cli = (struct nvtop_cli_options){
       .encode_decode_hide_time = -1.,
-      .process_filter = {.show_graphical_processes = true, .show_compute_processes = true},
+      .process_filter = {.show_graphical_processes = true,
+                         .show_compute_processes = true,
+                         .show_video_processes = true,
+                         .show_idle_processes = true,
+                         .show_unknown_processes = true},
   };
   opterr = 0;
   while (true) {
@@ -243,12 +248,11 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       cli->replay_path = optarg;
       break;
     case 't':
-      if (strcmp(optarg, "graphics") != 0 && strcmp(optarg, "compute") != 0 && strcmp(optarg, "all") != 0) {
-        fprintf(stderr, "nvtop: the process type must be one of graphics, compute or all\n");
+      if (!process_filter_set_types(&cli->process_filter, optarg)) {
+        fprintf(stderr, "nvtop: the process types must be a comma separated list of graphics, compute, video,"
+                        " idle, unknown or all\n");
         exit(EXIT_FAILURE);
       }
-      cli->process_filter.show_graphical_processes = strcmp(optarg, "compute") != 0;
-      cli->process_filter.show_compute_processes = strcmp(optarg, "graphics") != 0;
       cli->filter_type_set = true;
       break;
     case OPT_USER:
@@ -275,7 +279,8 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
                         "representing tenths of seconds\n");
         break;
       case 't':
-        fprintf(stderr, "nvtop: --type requires one of graphics, compute or all\n");
+        fprintf(stderr, "nvtop: --type requires a comma separated list of graphics, compute, video, idle, unknown"
+                        " or all\n");
         break;
       case OPT_USER:
         fprintf(stderr, "nvtop: --user requires a user name\n");
@@ -398,6 +403,9 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
   if (cli->filter_type_set) {
     allDevicesOptions->show_graphical_processes = cli->process_filter.show_graphical_processes;
     allDevicesOptions->show_compute_processes = cli->process_filter.show_compute_processes;
+    allDevicesOptions->show_video_processes = cli->process_filter.show_video_processes;
+    allDevicesOptions->show_idle_processes = cli->process_filter.show_idle_processes;
+    allDevicesOptions->show_unknown_processes = cli->process_filter.show_unknown_processes;
   }
   if (cli->filter_user)
     snprintf(allDevicesOptions->filter_user_name, sizeof(allDevicesOptions->filter_user_name), "%s",

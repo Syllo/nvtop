@@ -460,7 +460,11 @@ static void fill_roundtrip_devices(struct list_head *devices) {
 static int check_roundtrip(const char *host) {
   LIST_HEAD(devices);
   fill_roundtrip_devices(&devices);
-  nvtop_interface_option filter = {.show_graphical_processes = true, .show_compute_processes = true};
+  nvtop_interface_option filter = {.show_graphical_processes = true,
+                                   .show_compute_processes = true,
+                                   .show_video_processes = true,
+                                   .show_idle_processes = true,
+                                   .show_unknown_processes = true};
   char *text = NULL;
   size_t text_length = 0;
   FILE *output = open_memstream(&text, &text_length);
