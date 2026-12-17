@@ -290,6 +290,11 @@ struct nvtop_interface {
   struct device_window *devices_win;
   struct process_window process;
   WINDOW *shortcut_window;
+  bool help_visible;
+  unsigned help_offset;
+  unsigned help_max_offset;
+  WINDOW *help_saved_screen;                // Restore the screen beneath help without changing its selection or options
+  bool help_screen_stale;                   // Help closed without a saved screen, and the monitor was not drawn since
   struct shortcut_regions shortcut_regions; // Of the shortcut bar as last drawn
   struct mouse_click last_click;
   // The last click on a shortcut, for the second click of a double-click on it

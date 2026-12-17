@@ -71,7 +71,6 @@ static const char helpstring[] =
     "  -r --reverse-abs          : Reverse abscissa: plot the recent data left and "
     "older on the right\n"
     "  -C --no-color             : No colors\n"
-    "line information\n"
     "  -f --freedom-unit         : Use fahrenheit\n"
     "  -i --gpu-info             : Show dynamic GPU info bar (clock domains, NVLink "
     "errors)\n"
@@ -91,7 +90,8 @@ static const char helpstring[] =
     "                              (e.g. nvtop -R <(ssh -n host nvtop -l -d 10))\n"
     "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
     "     --user                 : Show only the processes of this user\n"
-    "  -U --hide-user            : Hide the processes of these comma separated users\n";
+    "  -U --hide-user            : Hide the processes of these comma separated users\n"
+    "\nInteractive help: press F1 (or ?) while nvtop is running.\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 

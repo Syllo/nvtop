@@ -244,7 +244,7 @@ class InteractiveTests(unittest.TestCase):
 
     def test_escape_then_click_keeps_the_click(self):
         # Escape closes the sort window, then the click on F10 quits.
-        f10 = 4 * len("F2: Setup   ") + 2
+        f10 = 5 * len("F2: Setup   ") + 2
         click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f10 + 1, f10 + 1)
         stopped, _ = self.run_interface([], [b"\x1b[17~", b"\x1b" + click])
         self.assertTrue(stopped)
@@ -254,8 +254,8 @@ class InteractiveTests(unittest.TestCase):
         # Replay handles the keys waiting at once: the click on F10 after
         # Escape lands on the bar drawn once the sort window is closed
         recording = self.recording(interval=5000)
-        # Imported processes omit F9: F10 follows F2, F4 and F6.
-        f10 = 3 * len("F2: Setup   ") + 2
+        # Imported processes omit F9: F10 follows F1, F2, F4 and F6.
+        f10 = 4 * len("F2: Setup   ") + 2
         click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f10 + 1, f10 + 1)
         stopped, _ = self.run_interface(["-R", recording], [b"\x1b[17~", b"\x1b" + click])
         self.assertTrue(stopped)

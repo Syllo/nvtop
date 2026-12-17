@@ -34,6 +34,7 @@
 #include "nvtop/plot.h"
 #include "nvtop/process_filter.h"
 #include "nvtop/time.h"
+#include "nvtop/version.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -914,6 +915,10 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
 }
 
 static void delete_all_windows(struct nvtop_interface *dwin) {
+  if (dwin->help_saved_screen) {
+    delwin(dwin->help_saved_screen);
+    dwin->help_saved_screen = NULL;
+  }
   for (unsigned int i = 0; i < dwin->monitored_dev_count; ++i) {
     free_device_windows(&dwin->devices_win[i]);
   }
@@ -2840,10 +2845,10 @@ static void update_process_option_win(struct nvtop_interface *interface) {
 }
 
 static const char *option_selection_hidden[] = {
-    "Setup", "Filter", "Sort", "Kill", "Quit",
+    "Help", "Setup", "Filter", "Sort", "Kill", "Quit",
 };
 static const char *option_selection_hidden_num[] = {
-    "2", "4", "6", "9", "10",
+    "1", "2", "4", "6", "9", "10",
 };
 
 static const char *option_selection_sort[][2] = {
@@ -2979,32 +2984,6 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
   wmove(win, 0, 0);
   switch (current_state) {
   case nvtop_option_state_hidden:
-    // A query kept while the process list is hidden applies again once it is shown.
-    if (filter_shown) {
-      // Put the active query first, so it remains visible on narrow terminals.
-      int available = getmaxx(win) - 1;
-      waddnstr(win, "Filter: ", available);
-      int query_start = getcurx(win);
-      int query_cols = available / 2 - getcurx(win) - 2;
-      if (query_cols < 1)
-        query_cols = available - getcurx(win);
-      if (query_cols > 0) {
-        size_t length = strlen(interface->process.filter);
-        wattr_set(win, A_NORMAL, cyan_color, NULL);
-        waddnstr(win, interface->process.filter, query_cols);
-        if (length > (size_t)query_cols && query_cols >= 3) {
-          int end_col = getcurx(win);
-          mvwhline(win, 0, end_col - 3, '.', 3);
-          wmove(win, 0, end_col);
-        }
-        wstandend(win);
-      }
-      // Clicking the query edits it
-      interface_add_shortcut_region(interface, 0, getcurx(win) > query_start ? getcurx(win) : query_start, '/');
-      available = getmaxx(win) - getcurx(win) - 1;
-      if (available > 0)
-        waddnstr(win, "  ", available);
-    }
     for (size_t i = 0; i < ARRAY_SIZE(option_selection_hidden); ++i) {
       const char *num = option_selection_hidden_num[i];
       bool needs_process_list = strcmp(num, "4") == 0 || strcmp(num, "6") == 0 || strcmp(num, "9") == 0;
@@ -3016,7 +2995,10 @@ static void draw_process_shortcuts(struct nvtop_interface *interface) {
 
       char key[8];
       snprintf(key, sizeof(key), "F%s", num);
-      draw_bounded_shortcut(interface, key, option_selection_hidden[i], KEY_F(atoi(num)));
+      // Like htop, an applied query only shows as FILTER: the bar keeps its width.
+      // A query kept while the process list is hidden applies again once it is shown.
+      const char *label = strcmp(num, "4") == 0 && filter_shown ? "FILTER" : option_selection_hidden[i];
+      draw_bounded_shortcut(interface, key, label, KEY_F(atoi(num)));
     }
     break;
   case nvtop_option_state_filter: {
@@ -3069,6 +3051,199 @@ static void draw_shortcuts(struct nvtop_interface *interface) {
     draw_setup_window_shortcuts(interface);
   } else {
     draw_process_shortcuts(interface);
+  }
+}
+
+// The help page, laid out like htop's: one entry per screen line. "{c:text}"
+// draws text in a color (c cyan, g green, y yellow, r red, m magenta). Lines
+// longer than the terminal are cut, not wrapped, so the columns stay aligned.
+static const char *const help_lines[] = {
+    "{c:GPU meter}  [{c:effective}/{g:utilization}   util%(eff N%)]  {c:eff} = util x power/limit",
+    "{c:MEM meter}  [{g:used}                       used/total]",
+    "{c:Meter fill} {g:normal} / {y:warning} / {r:high}  (warning levels: F2 > Devices)",
+    "{c:Process}    {m:Compute} / {y:Graphics}           {c:Charts} line colors match the legend",
+    "{c:N/A}        not reported by the driver   {c:--}     not measurable for this VF",
+    "",
+    "{c:Process tree} (F2 > Processes > Process tree)",
+    "    TYPE  Command",
+    "     {c:DEV}  GPU0                   a device",
+    " {m:Compute}  ├─ train.py            a process on that device",
+    "{y:Graphics}  └─ render",
+    "     {c:DEV}  GPU1 ◆ PF+2VF ◆        an SR-IOV device with 2 virtual functions",
+    " {m:Compute}  ├─ train.py            a process on the physical function (PF)",
+    "     {c:VF1}  ├─VF1 xe               a virtual function (VF) and its host driver",
+    " {m:Compute}  │ └─ infer.py          a process inside VF1",
+    "     {c:VF2}  └─VF2 vfio-pci         a VF passed to a virtual machine",
+    "Auto: a tree only with VFs, a flat list otherwise. Always: a tree for all.",
+    "",
+    "          {c:F1 ?}: this help                      {c:F6}: choose the sort column",
+    "            {c:F2}: setup and preferences         {c:+ -}: sort ascending/descending",
+    "          {c:F4 /}: filter processes               {c:F9}: send a signal",
+    "   {c:Up Down j k}: select a process            {c:F5 ^L}: redraw the screen",
+    "{c:Left Right h l}: scroll the columns      {c:F10 q Esc}: quit",
+    "    {c:Multi-sort}: F2 > Processes > Sort by: Enter adds/removes keys, + - order",
+    "                [1] User name [2] Device usage = by user, then by usage",
+    "         {c:Mouse}: click shortcuts, rows and column headers; wheel scrolls",
+    "                Shift+drag selects text; F2 or --no-mouse turns the mouse off",
+    "",
+    "Preferences are saved on a clean exit; command-line options apply to one run.",
+};
+
+static short help_markup_color(char tag) {
+  switch (tag) {
+  case 'c':
+    return cyan_color;
+  case 'g':
+    return green_color;
+  case 'y':
+    return yellow_color;
+  case 'r':
+    return red_color;
+  case 'm':
+    return magenta_color;
+  default:
+    return 0;
+  }
+}
+
+// Draw one help line from column 2, cut at the right edge. Without box
+// drawing glyphs, the tree sample uses the ASCII the process list falls back to.
+static void draw_help_line(struct nvtop_interface *interface, int row, const char *text, bool box_drawing) {
+  static const char *const ascii[][2] = {{"├─", "|-"}, {"└─", "`-"}, {"│", "|"}, {"◆", "-"}};
+  int cols = getmaxx(stdscr) - 1;
+  int column = 2;
+  short color = 0;
+  wmove(stdscr, row, column);
+  while (*text && column < cols) {
+    if (text[0] == '{' && text[1] && text[2] == ':') {
+      color = interface->colors_initialized ? help_markup_color(text[1]) : 0;
+      wattr_set(stdscr, A_BOLD, color, NULL);
+      text += 3;
+      continue;
+    }
+    if (*text == '}') {
+      wattr_set(stdscr, A_NORMAL, 0, NULL);
+      ++text;
+      continue;
+    }
+    size_t length = 1;
+    while ((text[length] & 0xC0) == 0x80)
+      ++length;
+    const char *glyph = text;
+    size_t glyph_length = length;
+    if (!box_drawing) {
+      for (size_t i = 0; i < ARRAY_SIZE(ascii); ++i) {
+        size_t match = strlen(ascii[i][0]);
+        if (strncmp(text, ascii[i][0], match) == 0) {
+          glyph = ascii[i][1];
+          glyph_length = strlen(glyph);
+          length = match;
+          break;
+        }
+      }
+    }
+    // Every glyph of the page takes one column, except the ASCII "|-" and "`-"
+    int width = glyph == text ? 1 : (int)glyph_length;
+    if (column + width > cols)
+      break;
+    waddnstr(stdscr, glyph, (int)glyph_length);
+    column += width;
+    text += length;
+  }
+  wattr_set(stdscr, A_NORMAL, 0, NULL);
+}
+
+static void draw_help(struct nvtop_interface *interface) {
+  int rows = getmaxy(stdscr), cols = getmaxx(stdscr);
+  unsigned visible = rows > 5 ? (unsigned)(rows - 5) : 1;
+  unsigned lines = ARRAY_SIZE(help_lines);
+  interface->help_max_offset = lines > visible ? lines - visible : 0;
+  interface->help_offset = min(interface->help_offset, interface->help_max_offset);
+  werase(stdscr);
+  wattr_set(stdscr, A_BOLD, 0, NULL);
+  mvwaddnstr(stdscr, 0, 2, "nvtop " NVTOP_VERSION_STRING, max(0, cols - 3));
+  wattr_set(stdscr, A_NORMAL, 0, NULL);
+  waddnstr(stdscr, " - Copyright (C) 2017-2026 Maxime Schmitt and contributors", max(0, cols - 1 - getcurx(stdscr)));
+  if (rows > 2)
+    mvwaddnstr(stdscr, 1, 2, "Released under the GNU GPLv3+. For command-line options, run: man nvtop",
+               max(0, cols - 3));
+  bool box_drawing = nvtop_meter_available_glyphs().box_drawing;
+  for (unsigned line = interface->help_offset; line < lines && 3 + (int)(line - interface->help_offset) < rows - 2;
+       ++line)
+    draw_help_line(interface, 3 + (int)(line - interface->help_offset), help_lines[line], box_drawing);
+  if (rows > 5) {
+    char position[96] = "Press any key to return.";
+    if (interface->help_max_offset)
+      snprintf(position, sizeof(position), "Lines %u-%u of %u  |  Up/Down, PgUp/PgDn: scroll  |  Any other key: return",
+               interface->help_offset + 1, min(interface->help_offset + visible, lines), lines);
+    mvwaddnstr(stdscr, rows - 2, 2, position, max(0, cols - 3));
+  }
+  wnoutrefresh(stdscr);
+  WINDOW *bar = interface->shortcut_window;
+  werase(bar);
+  interface_clear_shortcut_regions(interface);
+  draw_bounded_shortcut(interface, "F1", "Close", KEY_F(1));
+  draw_bounded_shortcut(interface, "PgUp", "Page up", KEY_PPAGE);
+  draw_bounded_shortcut(interface, "PgDn", "Page down", KEY_NPAGE);
+  wnoutrefresh(bar);
+}
+
+static void close_help(struct nvtop_interface *interface) {
+  interface->help_visible = false;
+  if (interface->help_saved_screen) {
+    overwrite(interface->help_saved_screen, stdscr);
+    touchwin(stdscr);
+    wnoutrefresh(stdscr);
+    // Help reopened before the next draw saves the screen from curscr
+    doupdate();
+    delwin(interface->help_saved_screen);
+    interface->help_saved_screen = NULL;
+  } else {
+    // Resizing discarded the old screen. Rebuild once to draw the entire layout.
+    // A rebuild waits for setup to close, so erase help now: setup does not
+    // cover the whole screen.
+    werase(stdscr);
+    wnoutrefresh(stdscr);
+    interface->relayout_pending = true;
+    interface->help_screen_stale = true;
+  }
+  interface_clear_shortcut_regions(interface);
+  interface->process.option_window.previous_state = nvtop_option_state_filter;
+}
+
+static void handle_help_key(int key, struct nvtop_interface *interface) {
+  unsigned page = getmaxy(stdscr) > 5 ? (unsigned)(getmaxy(stdscr) - 5) : 1;
+  // Like htop, any key closes help, except those that scroll it. The key
+  // does nothing else, so q closes help without quitting.
+  switch (key) {
+  case ERR:
+  case KEY_MOUSE:
+  case KEY_RESIZE:
+    break;
+  default:
+    close_help(interface);
+    break;
+  case KEY_UP:
+  case 'k':
+    if (interface->help_offset)
+      --interface->help_offset;
+    break;
+  case KEY_DOWN:
+  case 'j':
+    interface->help_offset = min(interface->help_offset + 1, interface->help_max_offset);
+    break;
+  case KEY_PPAGE:
+    interface->help_offset = interface->help_offset > page ? interface->help_offset - page : 0;
+    break;
+  case KEY_NPAGE:
+    interface->help_offset = min(interface->help_offset + page, interface->help_max_offset);
+    break;
+  case KEY_HOME:
+    interface->help_offset = 0;
+    break;
+  case KEY_END:
+    interface->help_offset = interface->help_max_offset;
+    break;
   }
 }
 
@@ -3369,6 +3544,11 @@ static void draw_plots(struct list_head *devices, struct nvtop_interface *interf
 
 void draw_gpu_info_ncurses(unsigned devices_count, struct list_head *devices, struct nvtop_interface *interface) {
 
+  if (interface->help_visible) {
+    draw_help(interface);
+    doupdate();
+    return;
+  }
   update_extra_info_rows(devices, interface);
   draw_devices(devices, interface);
   if (!interface->setup_win.visible) {
@@ -3379,6 +3559,7 @@ void draw_gpu_info_ncurses(unsigned devices_count, struct list_head *devices, st
   }
   draw_shortcuts(interface);
   doupdate();
+  interface->help_screen_stale = false;
 }
 
 void update_window_size_to_terminal_size(struct nvtop_interface *inter) {
@@ -3395,7 +3576,8 @@ void update_window_size_to_terminal_size(struct nvtop_interface *inter) {
 }
 
 bool is_escape_for_quit(struct nvtop_interface *interface) {
-  if (interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible)
+  if (interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible &&
+      !interface->help_visible)
     return true;
   else
     return false;
@@ -3403,7 +3585,7 @@ bool is_escape_for_quit(struct nvtop_interface *interface) {
 
 bool interface_escape_clears_filter(const struct nvtop_interface *interface) {
   return interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible &&
-         interface->process.filter[0] && process_list_shown(&interface->options);
+         !interface->help_visible && interface->process.filter[0] && process_list_shown(&interface->options);
 }
 
 static void option_do_kill(struct nvtop_interface *interface) {
@@ -3468,6 +3650,18 @@ bool interface_is_typing_text(const struct nvtop_interface *interface) {
 }
 
 void interface_key(int keyId, struct nvtop_interface *interface) {
+  if (interface->help_visible) {
+    handle_help_key(keyId, interface);
+    return;
+  }
+  if ((keyId == KEY_F(1) || keyId == '?') && !interface_is_typing_text(interface)) {
+    // Until the monitor is drawn again after help closed without a saved
+    // screen, curscr does not show it: closing relayouts instead
+    interface->help_saved_screen = interface->help_screen_stale ? NULL : dupwin(curscr);
+    interface->help_visible = true;
+    interface->help_offset = 0;
+    return;
+  }
   if (interface->setup_win.visible) {
     // What the setup window changes is saved, also over the command line
     nvtop_interface_option before =
@@ -3684,6 +3878,8 @@ static struct mouse_target process_list_click(struct nvtop_interface *interface,
 // A turn of the wheel at (y, x). Returns the key it stands for, or ERR.
 static int mouse_wheel(struct nvtop_interface *interface, int y, int x, bool up) {
   int key = up ? KEY_UP : KEY_DOWN;
+  if (interface->help_visible)
+    return key;
   if (interface->setup_win.visible) {
     if (interface->setup_win.editing_text || !wenclose(interface->setup_win.clean_space, y, x))
       return ERR;
@@ -3789,19 +3985,24 @@ int interface_mouse_event(struct nvtop_interface *interface) {
     const struct bar_click *last = &interface->last_bar_click;
     bool repeated = last->active && col >= last->start && col < last->end &&
                     nvtop_difftime(last->when, now) <= MOUSE_DOUBLE_CLICK_SECONDS;
-    if (repeated) {
+    // Help's page shortcuts toggle nothing: each click pages
+    bool pages_help = interface->help_visible && clicked && (clicked->key == KEY_PPAGE || clicked->key == KEY_NPAGE);
+    if (repeated && !pages_help) {
       interface->last_bar_click.when = now;
       return ERR;
     }
     if (!clicked) {
       interface->last_bar_click.active = false;
-      return ERR;
+      return interface->help_visible ? KEY_F(1) : ERR;
     }
     interface->last_bar_click = (struct bar_click){now, clicked->start, clicked->end, true};
     return clicked->key;
   }
   // A click elsewhere breaks a double-click on a shortcut
   interface->last_bar_click.active = false;
+  // Any click closes help, except on its scroll shortcuts
+  if (interface->help_visible)
+    return KEY_F(1);
   struct mouse_target target = interface->setup_win.visible ? handle_setup_win_click(interface, event.y, event.x)
                                                             : process_list_click(interface, event.y, event.x);
   // A second click on the same target applies it, as Enter does
@@ -3824,6 +4025,10 @@ enum interface_input_result interface_dispatch_key(int key, struct nvtop_interfa
   // A mouse event is decoded by interface_decode_key first
   if (key == ERR || key == KEY_MOUSE)
     return interface_input_ignored;
+  if (interface->help_visible && key != KEY_RESIZE) {
+    interface_key(key, interface);
+    return interface_input_handled;
+  }
   // Text editors consume keys such as q before they reach the main shortcuts.
   if (interface_is_typing_text(interface) && key != KEY_RESIZE) {
     interface_key(key, interface);
@@ -3946,14 +4151,17 @@ static void rebuild_interface(struct nvtop_interface **interface, nvtop_interfac
 void interface_check_monitored_gpu_change(struct nvtop_interface **interface, unsigned allDevCount,
                                           unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
                                           struct list_head *nonMonitoredGpus) {
-  if (!(*interface)->setup_win.visible && (*interface)->options.has_monitored_set_changed) {
+  if (!(*interface)->setup_win.visible && !(*interface)->help_visible &&
+      (*interface)->options.has_monitored_set_changed) {
     nvtop_interface_option options_copy = (*interface)->options;
     options_copy.has_monitored_set_changed = false;
     rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, false);
   }
 }
 
-bool interface_can_add_devices(const struct nvtop_interface *interface) { return !interface->setup_win.visible; }
+bool interface_can_add_devices(const struct nvtop_interface *interface) {
+  return !interface->setup_win.visible && !interface->help_visible;
+}
 
 bool interface_add_monitored_devices(struct nvtop_interface **interface, const nvtop_interface_gpu_opts *added_opts,
                                      unsigned added, unsigned *num_monitored_gpus, struct list_head *monitoredGpus,
