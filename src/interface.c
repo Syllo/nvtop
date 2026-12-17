@@ -2148,6 +2148,26 @@ static void compute_process_tree(all_processes *all_procs) {
   }
 }
 
+// Sort order of the process types: unknown, idle, then the work of the
+// process, one kind of work before two, and all three last
+static unsigned process_type_rank(enum gpu_process_type type) {
+  if (type == gpu_process_unknown)
+    return 0;
+  if (type == gpu_process_idle)
+    return 1;
+  // Indexed by the work bits
+  static const unsigned work_rank[gpu_process_all_work + 1] = {
+      [gpu_process_video] = 2,
+      [gpu_process_graphical] = 3,
+      [gpu_process_compute] = 4,
+      [gpu_process_graphical | gpu_process_video] = 5,
+      [gpu_process_compute | gpu_process_video] = 6,
+      [gpu_process_graphical_compute] = 7,
+      [gpu_process_all_work] = 8,
+  };
+  return work_rank[gpu_process_type_work(type)];
+}
+
 static int compare_process_field(const struct gpuid_and_process *p1, const struct gpuid_and_process *p2,
                                   enum process_field field, bool descending) {
   const struct gpu_process *a = p1->process, *b = p2->process;
@@ -2166,7 +2186,8 @@ static int compare_process_field(const struct gpuid_and_process *p1, const struc
     comparison = (p1->gpu_id > p2->gpu_id) - (p1->gpu_id < p2->gpu_id);
     break;
   case process_type:
-    comparison = (a->type > b->type) - (a->type < b->type);
+    comparison = (process_type_rank(a->type) > process_type_rank(b->type)) -
+                 (process_type_rank(a->type) < process_type_rank(b->type));
     break;
   case process_user:
     valid_a = GPUINFO_PROCESS_FIELD_VALID(a, user_name);

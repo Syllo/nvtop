@@ -871,6 +871,15 @@ static bool check_process_order(struct nvtop_interface *interface, struct list_h
       return false;
     }
   }
+  // No other process follows
+  char line[32] = {0};
+  int pid;
+  mvwinnstr(interface->process.process_win, count + 1, 0, line, sizeof(line) - 1);
+  if (sscanf(line, "%d", &pid) == 1) {
+    snprintf(message, sizeof(message), "Sort row %u: got PID %d, expected none", count, pid);
+    failure = message;
+    return false;
+  }
   return true;
 }
 
@@ -943,6 +952,32 @@ static bool check_process_sorting(void) {
         goto cleanup;
     }
   }
+
+  // Types sort unknown, idle, then video, graphic, compute, the pairs of
+  // them and all three.
+  const enum gpu_process_type graphic_video = (enum gpu_process_type)(gpu_process_graphical | gpu_process_video);
+  const enum gpu_process_type compute_video = (enum gpu_process_type)(gpu_process_compute | gpu_process_video);
+  const enum gpu_process_type mixed_types[] = {gpu_process_all_work,          gpu_process_idle, gpu_process_graphical,
+                                               gpu_process_unknown,           compute_video,    gpu_process_video,
+                                               gpu_process_graphical_compute, graphic_video};
+  for (unsigned i = 0; i < 8; ++i)
+    processes[i].type = mixed_types[i];
+  const int type_asc[] = {210, 110, 500, 310, 600, 800, 700, 410};
+  const int type_desc[] = {410, 700, 800, 600, 310, 500, 110, 210};
+  interface_set_process_sort(&interface->options, process_type);
+  for (unsigned descending = 0; descending < 2; ++descending) {
+    interface->options.sort_descending_order = descending;
+    if (!check_process_order(interface, &devices, descending ? type_desc : type_asc, 8))
+      goto cleanup;
+  }
+  // Graphic, then compute, then graphic and video
+  processes[6].type = gpu_process_compute;
+  const int compute_asc[] = {210, 110, 500, 310, 700, 600, 800, 410};
+  interface->options.sort_descending_order = false;
+  if (!check_process_order(interface, &devices, compute_asc, 8))
+    goto cleanup;
+  for (unsigned i = 0; i < 8; ++i)
+    processes[i].type = gpu_process_compute;
 
   interface_set_process_sort(&interface->options, process_gpu_id);
   interface_toggle_process_sort(&interface->options, process_memory);
