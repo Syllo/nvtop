@@ -35,6 +35,7 @@ struct nvtop_cli_options {
   bool update_interval_set;
   int update_interval; // In milliseconds
   bool no_color;
+  bool no_mouse;
   bool use_fahrenheit;
   bool hide_plot;
   bool hide_headers;

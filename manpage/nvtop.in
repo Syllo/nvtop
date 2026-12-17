@@ -34,6 +34,9 @@ Hide plots while preserving the selected metrics. Re-enable plots in F2, General
 .BR \-\-no\-headers
 Hide the device information headers. Re-enable them in F2, General, by disabling Hide device headers.
 .TP
+.BR \-\-no\-mouse
+Leave the mouse to the terminal: clicks select its text instead of acting on nvtop. It applies to this run only: \fBF12\fR does not save it.
+.TP
 .BR \-P ", " \-\-no\-processes
 Do not display the process list.
 .TP
@@ -101,7 +104,7 @@ Hide the processes belonging to any user of the comma separated list. It overrid
 You can enter the setup utility by pressing \fBF2\fR to view and modify the following interface options:
 .TP
 .I General
-This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified. \fBGroup device headers with their plots\fR (enabled by default) places each header above its chart, stacking groups vertically or side by side as space permits. Disable it to restore all headers above all charts. \fBHide device headers\fR and \fBHide plots\fR control panel visibility; hiding plots preserves the selected metrics. \fBShow the hostname\fR shows the name of the machine at the end of the shortcut bar (see \fBENVIRONMENT\fR); a replay always shows what it replays there. The layout changes upon leaving setup; \fBF12\fR saves the choices. Very small terminals use the compact layout when individual groups cannot fit. Process list visibility is configured in the Processes section.
+This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified. \fBGroup device headers with their plots\fR (enabled by default) places each header above its chart, stacking groups vertically or side by side as space permits. Disable it to restore all headers above all charts. \fBHide device headers\fR and \fBHide plots\fR control panel visibility; hiding plots preserves the selected metrics. \fBShow the hostname\fR shows the name of the machine at the end of the shortcut bar (see \fBENVIRONMENT\fR); a replay always shows what it replays there. \fBMouse support\fR (enabled by default) lets clicks and the wheel act on the interface, see \fBMOUSE\fR; \fBF12\fR saves it as \fBMouseSupport\fR. The layout changes upon leaving setup; \fBF12\fR saves the choices. Very small terminals use the compact layout when individual groups cannot fit. Process list visibility is configured in the Processes section.
 .TP
 .I Devices
 This section deals with device headers. You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%), \fBchoose how the SR-IOV virtual functions of a device show in its header\fR (\fBfull\fR with bars, \fBcompact\fR values or \fBoff\fR; a terminal too small for the choice shows less) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host. The SR-IOV option is shown only when at least one monitored device has virtual functions, and the system RAM option only when at least one monitored device shares its memory with the host.
@@ -153,6 +156,21 @@ Sort: Select the field for sorting. The current sort field is highlighted inside
 .TP
 .BR F10 ", " q ", " Esc
 Quit. \fBEsc\fR first clears a kept process filter.
+
+.SH MOUSE
+.TP
+Unless turned off in the setup window or with \fB\-\-no\-mouse\fR, the mouse acts on nvtop:
+.TP
+.BR "Shortcut bar"
+A click on a shortcut does what its key does. A double-click acts once.
+.TP
+.BR "Process list"
+A click selects a process. The wheel scrolls the list, and the selection with it. A click on a column header sorts by that column; on the column already sorted by, it reverses the order.
+.TP
+.BR "Sort, signal and setup windows"
+A click selects an entry, a double-click applies it as \fBEnter\fR does, except in the signal window: the signal is only sent with \fBEnter\fR, or its shortcut in the bottom bar. In the sort and signal windows, the wheel moves the selection as the arrow keys do. In the setup window, it changes the value selected that \fB+\fR and \fB-\fR change, such as the update interval or the percentage of a meter level: up increases it.
+.TP
+While nvtop has the mouse, most terminals still select text with \fBShift\fR held while dragging.
 
 .SH DYNAMIC METERS
 .TP

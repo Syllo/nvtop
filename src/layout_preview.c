@@ -52,6 +52,7 @@ static const char help[] = "Usage: nvtop-layout-preview [options]\n"
                            "  --no-headers        Hide device headers\n"
                            "  -p, --no-plot       Hide plots, keeping the selected metrics\n"
                            "  -P, --no-processes  Hide the simulated process list\n"
+                           "  --no-mouse          Leave the mouse to the terminal\n"
                            "  --help              Show this help\n"
                            "\n"
                            "Resize your terminal to explore the layout. Press t to switch layouts,\n"
@@ -139,6 +140,12 @@ static int read_preview_key(enum preview_input_state *state, unsigned interval) 
       timeout(50);
       break;
     case preview_input_escape:
+      // A click right after Escape is not an Alt combination: Escape is alone
+      if (key == KEY_MOUSE) {
+        ungetch(key);
+        *state = preview_input_key;
+        return 27;
+      }
       if (key != ']') {
         *state = preview_input_key;
         return ERR; // Ignore Alt combinations, as nvtop does.
@@ -285,8 +292,10 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
 }
 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
-  // Keep nvtop's filter prompt and applied-query indicator visible.
-  if (interface->setup_win.visible || interface_is_typing_filter(interface) || interface->process.filter[0])
+  // Keep nvtop's filter prompt and applied-query indicator visible, and the
+  // shortcuts of its sort window.
+  if (interface->setup_win.visible || interface->process.option_window.state != nvtop_option_state_hidden ||
+      interface->process.filter[0])
     return;
   char text[160];
   bool can_filter = !interface->options.hide_processes_list &&
@@ -297,6 +306,24 @@ static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned c
   WINDOW *window = interface->shortcut_window;
   werase(window);
   waddnstr(window, text, getmaxx(window) - 1);
+  // The shortcuts of nvtop's bar are not shown: these are clicked instead
+  static const struct {
+    const char *label;
+    int key;
+  } shortcuts[] = {{"F4: filter", KEY_F(4)},
+                   {"d: dump & quit", 'd'},
+                   {"t: switch layout", 't'},
+                   {"F2: setup", KEY_F(2)},
+                   {"q: quit", 'q'}};
+  interface_clear_shortcut_regions(interface);
+  for (size_t i = 0; i < sizeof(shortcuts) / sizeof(shortcuts[0]); ++i) {
+    const char *found = strstr(text, shortcuts[i].label);
+    if (found) {
+      int start = (int)(found - text);
+      int end = start + (int)strlen(shortcuts[i].label);
+      interface_add_shortcut_region(interface, start, end < getcurx(window) ? end : getcurx(window), shortcuts[i].key);
+    }
+  }
   wnoutrefresh(window);
   doupdate();
 }
@@ -485,8 +512,25 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
   }
   fputs("],\"processes\":", stream);
   write_preview_window(stream, interface->process.process_win);
+  // What the keys and the mouse select in the process list. The sort follows
+  // the options being edited, as the list does.
+  static const char *option_window_states[] = {"hidden", "kill", "sort", "filter"};
+  const struct process_window *process = &interface->process;
+  fprintf(stream,
+          ",\"process_list\":{\"selected_row\":%u,\"selected_pid\":%d,\"offset\":%u,\"rows\":%u,"
+          "\"sort_field\":%d,\"sort_descending\":%s,\"option_window\":\"%s\",\"option_row\":%u},"
+          "\"mouse_support\":%s,\"update_interval\":%d,\"meter_levels\":{\"yellow_from\":%u,\"red_from\":%u}",
+          process->selected_row, (int)process->selected_pid, process->offset, process->displayed_count,
+          interface->options.process_sort_count ? (int)interface->options.process_sort_fields[0] : -1,
+          interface->options.sort_descending_order ? "true" : "false",
+          option_window_states[process->option_window.state], process->option_window.selected_row,
+          interface->options.mouse_support ? "true" : "false", interface->options.update_interval,
+          interface->options.meter_levels.yellow_from, interface->options.meter_levels.red_from);
   write_pending_settings(stream, interface);
-  fprintf(stream, ",\"setup\":{\"visible\":%s,\"bounds\":", interface->setup_win.visible ? "true" : "false");
+  fprintf(stream, ",\"setup\":{\"visible\":%s,\"section\":%d,\"level\":%u,\"selected\":[%u,%u],\"bounds\":",
+          interface->setup_win.visible ? "true" : "false", (int)interface->setup_win.selected_section,
+          interface->setup_win.indentation_level, interface->setup_win.options_selected[0],
+          interface->setup_win.options_selected[1]);
   write_preview_window(stream, interface->setup_win.clean_space);
   fputs("},\"shortcuts\":", stream);
   write_preview_window(stream, interface->shortcut_window);
@@ -502,7 +546,7 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
 int main(int argc, char **argv) {
   unsigned gpu_count = 4, metric_counts[MAX_CHARTS] = {2}, metric_count = 1, extra_rows = 0;
   unsigned sriov_vfs[MAX_CHARTS] = {0}, sriov_vfs_count = 0;
-  bool original_layout = false, hide_processes = false, hide_headers = false, hide_plots = false;
+  bool original_layout = false, hide_processes = false, hide_headers = false, hide_plots = false, no_mouse = false;
   static const struct option options[] = {{"gpus", required_argument, NULL, 'g'},
                                           {"metrics", required_argument, NULL, 'm'},
                                           {"extra-rows", required_argument, NULL, 'e'},
@@ -511,6 +555,7 @@ int main(int argc, char **argv) {
                                           {"no-headers", no_argument, NULL, 'H'},
                                           {"no-plot", no_argument, NULL, 'p'},
                                           {"no-processes", no_argument, NULL, 'P'},
+                                          {"no-mouse", no_argument, NULL, 'M'},
                                           {"help", no_argument, NULL, 'h'},
                                           {NULL, 0, NULL, 0}};
   int option;
@@ -543,6 +588,9 @@ int main(int argc, char **argv) {
       break;
     case 'H': // --no-headers
       hide_headers = true;
+      break;
+    case 'M': // --no-mouse
+      no_mouse = true;
       break;
     case 'h':
       fputs(help, stdout);
@@ -590,6 +638,7 @@ int main(int argc, char **argv) {
   interface_options.hide_processes_list = hide_processes;
   interface_options.hide_device_headers = hide_headers;
   interface_options.hide_plots = hide_plots;
+  interface_options.mouse_support = !no_mouse;
   interface_options.process_fields_displayed = process_default_displayed_field();
   interface_options.has_gpu_info_bar = extra_rows > 0;
   interface_options.has_all_info_bar = extra_rows > 1;
@@ -635,32 +684,31 @@ int main(int argc, char **argv) {
     draw_gpu_info_ncurses(monitored_count, &monitored, interface);
     draw_preview_shortcuts(interface, monitored_count);
     int key = read_preview_key(&input_state, interval);
-    // Text input takes precedence over the preview's q, d and t shortcuts.
-    if (interface_is_typing_text(interface) && key != ERR && key != KEY_RESIZE) {
-      interface_key(key, interface);
-      continue;
-    }
-    if (key == 'd') {
-      dump_requested = true;
-      report = capture_preview_report(interface, extra_rows);
-      break;
-    }
-    if (key == 'q' || (key == KEY_F(10) && is_escape_for_quit(interface)) ||
-        (key == 27 && is_escape_for_quit(interface) && !interface_escape_clears_filter(interface)))
-      break;
+    // A click can stand for a key, then handled as typed or as a preview shortcut
+    key = interface_decode_key(key, interface);
     if (key == KEY_RESIZE) {
       // Refreshing after the signal handler's rebuild can queue another resize.
       // Avoid restoring cooked terminal input a second time as typing resumes.
       if (getbegy(interface->shortcut_window) != getmaxy(stdscr) - 1 ||
           getmaxx(interface->shortcut_window) != getmaxx(stdscr))
         update_window_size_to_terminal_size(interface);
-    } else if (key == 't' && !interface->setup_win.visible) {
-      interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
-      update_window_size_to_terminal_size(interface);
-    } else if (key != ERR && key != KEY_F(9) && key != KEY_F(12)) {
-      // Simulated PIDs must never reach the signal menu.
-      interface_key(key, interface);
+      continue;
     }
+    if (!interface_is_typing_text(interface)) {
+      if (key == 'd') {
+        dump_requested = true;
+        report = capture_preview_report(interface, extra_rows);
+        break;
+      }
+      if (key == 't' && !interface->setup_win.visible) {
+        interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
+        update_window_size_to_terminal_size(interface);
+        continue;
+      }
+    }
+    // Simulated PIDs must never reach the signal menu, and F12 is disabled
+    if (interface_dispatch_key(key, interface, 0) == interface_input_quit)
+      break;
   }
   clean_ncurses(interface);
   free(gpus);

@@ -192,6 +192,15 @@ Use these keys to control the interface:
 | `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
 
+The mouse works too: click a shortcut in the bottom bar, click a process to
+select it, scroll the list with the wheel, and click a column header to sort by
+it (click again to reverse the order). In the sort, signal, and setup windows,
+click an entry to select it and double-click it to apply it (a signal is only
+sent with `Enter` or its shortcut). In setup, the wheel changes the selected
+value that `+`/`-` change, such as the update interval. To select text in the
+terminal, hold `Shift` while dragging, or turn **Mouse support** off in **F2 →
+General** (`--no-mouse` turns it off for one run).
+
 Each device header sits above its chart by default. Header and chart groups
 stack vertically, or share a row when the terminal is too short. To restore
 the layout with all headers above all charts, open **F2 → General** and disable
@@ -788,6 +797,7 @@ Match the settings to the NVTOP layout you want to report:
 | `--no-headers` | Hide the device headers |
 | `-p`, `--no-plot` | Hide all plots while preserving the selected metrics |
 | `-P`, `--no-processes` | Hide the simulated process list |
+| `--no-mouse` | Leave the mouse to the terminal |
 
 You can combine the visibility options, just as in NVTOP. For example, show
 only plots for four GPUs with two metrics each:

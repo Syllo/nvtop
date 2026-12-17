@@ -92,6 +92,12 @@ typedef struct nvtop_interface_option_struct {
   // What F12 saves for show_hostname: that of the configuration, or the one
   // chosen in the setup window, not the one NVTOP_HOSTNAME turned on
   bool saved_show_hostname;
+  // Clicks and the wheel act on the interface. Capturing the mouse leaves the
+  // terminal's own text selection to Shift and drag.
+  bool mouse_support;
+  // What F12 saves for mouse_support: that of the configuration, or the one
+  // chosen in the setup window, not the one --no-mouse turned off
+  bool saved_mouse_support;
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
   // The processes come from another system (replay): their PIDs are not those
   // of local processes, so nothing may signal them or compare them with the

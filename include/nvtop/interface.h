@@ -59,6 +59,35 @@ void update_window_size_to_terminal_size(struct nvtop_interface *inter);
 
 void interface_key(int keyId, struct nvtop_interface *inter);
 
+// After getch returned KEY_MOUSE: applies the click or the turn of the wheel
+// to the interface. Returns the key it stands for, to be handled as if it had
+// been typed (a shortcut of the bottom bar, Enter for a double-click), or ERR.
+int interface_mouse_event(struct nvtop_interface *interface);
+
+// Translates a key read from getch: KEY_MOUSE becomes the key its click stands
+// for, or ERR when the mouse event had no key equivalent. Other keys are
+// returned unchanged.
+int interface_decode_key(int key, struct nvtop_interface *interface);
+
+// What applying a key to the interface asks the caller to do.
+enum interface_input_result {
+  interface_input_ignored, // No interface action; the caller may handle the key
+  interface_input_handled,
+  interface_input_quit, // The key asks to leave the interface
+};
+
+// Interface shortcuts some modes disable, such as the layout preview.
+enum interface_input_flags {
+  interface_input_allow_signal = 1u << 0, // F9 opens the signal window
+  interface_input_allow_save = 1u << 1,   // F12 saves the configuration
+};
+
+// Applies a key, decoded by interface_decode_key, to the interface, text
+// entries included. Text editors consume keys first, then quit and resize
+// actions, then shortcuts.
+// F9 and F12 only apply when the flags allow them.
+enum interface_input_result interface_dispatch_key(int key, struct nvtop_interface *interface, unsigned flags);
+
 bool is_escape_for_quit(struct nvtop_interface *inter);
 
 // Whether Esc clears an applied process filter shown on screen instead of quitting.
