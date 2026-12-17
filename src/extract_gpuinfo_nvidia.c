@@ -1562,6 +1562,10 @@ static void gpuinfo_nvidia_get_process_utilization(struct gpu_info_nvidia *gpu_i
             SET_GPUINFO_PROCESS(&processes[j], gpu_usage, samples[i].smUtil);
             SET_GPUINFO_PROCESS(&processes[j], encode_usage, samples[i].encUtil);
             SET_GPUINFO_PROCESS(&processes[j], decode_usage, samples[i].decUtil);
+            // The sample only covers the last period: the video work shows
+            // while the process encodes or decodes
+            if (samples[i].encUtil || samples[i].decUtil)
+              processes[j].type = (enum gpu_process_type)(processes[j].type | gpu_process_video);
             process_matched = true;
           }
         }
@@ -1734,7 +1738,7 @@ static void gpuinfo_nvidia_get_running_processes(struct gpu_info *_gpu_info) {
       _gpu_info->processes[unique_count++] = *process;
     } else {
       struct gpu_process *existing = &_gpu_info->processes[match];
-      existing->type |= process->type;
+      existing->type = gpu_process_type_merge(existing->type, process->type);
       // The queries are not atomic; keep the larger of the two samples.
       if (GPUINFO_PROCESS_FIELD_VALID(process, gpu_memory_usage) &&
           (!GPUINFO_PROCESS_FIELD_VALID(existing, gpu_memory_usage) ||

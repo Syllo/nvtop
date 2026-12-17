@@ -609,7 +609,7 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
   static size_t line_buf_size = 0;
   ssize_t count = 0;
 
-  bool client_id_set = false;
+  bool client_id_set = false, engine_stats_reported = false;
   unsigned cid;
   nvtop_time current_time;
   nvtop_get_current_time(&current_time);
@@ -666,7 +666,10 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
         for (unsigned i = 0; i < ARRAY_SIZE(gpu_cycles.array); i++) {
           if (!strcmp(key, cycles_keys[i])) {
             cycles = strtoull(val, &endptr, 10);
+            if (endptr == val || *endptr)
+              continue;
             gpu_cycles.array[i] = cycles;
+            engine_stats_reported = true;
           }
         }
 
@@ -696,7 +699,8 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
     for (unsigned i = 0; i < ARRAY_SIZE(gpu_cycles.array); i++) {
       cycles_sum += gpu_cycles.array[i];
     }
-    SET_GPUINFO_PROCESS(process_info, gpu_cycles, cycles_sum);
+    if (engine_stats_reported)
+      SET_GPUINFO_PROCESS(process_info, gpu_cycles, cycles_sum);
   }
 
   if (!client_id_set)
@@ -707,6 +711,12 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
     process_info->type |= gpu_process_graphical;
   if (gpu_cycles.ccs != 0)
     process_info->type |= gpu_process_compute;
+  if (gpu_cycles.vcs || gpu_cycles.vecs)
+    process_info->type |= gpu_process_video;
+  // The copy engine (bcs) copies for any kind of work: a client that only
+  // used it did work of no known kind, as does one without cycle counters.
+  if (process_info->type == gpu_process_unknown && engine_stats_reported && !gpu_cycles.bcs)
+    process_info->type = gpu_process_idle;
 
   struct intel_process_info_cache *cache_entry;
   struct unique_cache_id ucid = {.client_id = cid, .pid = process_info->pid, .pdev = gpu_info->base.pdev};

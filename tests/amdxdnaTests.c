@@ -159,6 +159,7 @@ static bool process_utilization(void) {
   CHECK(file);
   CHECK(parse_drm_fdinfo_amdxdna(&npu.base, file, &process));
   fclose(file);
+  CHECK(process.type == gpu_process_idle);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
 
   swap_process_cache_for_next_update(&npu);
@@ -176,6 +177,7 @@ static bool process_utilization(void) {
   CHECK(file);
   CHECK(parse_drm_fdinfo_amdxdna(&npu.base, file, &next));
   fclose(file);
+  CHECK(next.type == gpu_process_compute);
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&next, gpu_usage));
   CHECK(next.gpu_usage >= 45 && next.gpu_usage <= 55);
 

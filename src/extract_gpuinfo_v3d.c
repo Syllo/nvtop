@@ -104,7 +104,10 @@ void gpuinfo_v3d_shutdown(void) {
 }
 
 const char *gpuinfo_v3d_last_error_string(void) { return "Err"; }
+static const char v3d_drm_engine_bin[] = "drm-engine-bin";
 static const char v3d_drm_engine_render[] = "drm-engine-render";
+static const char v3d_drm_engine_tfu[] = "drm-engine-tfu";
+static const char v3d_drm_engine_compute[] = "drm-engine-csd";
 static const char v3d_drm_total_memory[] = "drm-total-memory";
 
 static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struct gpu_process *process_info) {
@@ -114,7 +117,8 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
   static size_t line_buf_size = 0;
   ssize_t count = 0;
 
-  bool client_id_set = false;
+  bool client_id_set = false, engine_stats_reported = false, other_engine_used = false;
+  enum gpu_process_type type = gpu_process_unknown;
   unsigned cid;
   nvtop_time current_time;
   nvtop_get_current_time(&current_time);
@@ -140,19 +144,36 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
       if (!extract_drm_fdinfo_size(val, &mem_bytes))
         continue;
       SET_GPUINFO_PROCESS(process_info, gpu_memory_usage, mem_bytes);
-    } else if (!strcmp(key, v3d_drm_engine_render)) {
+    } else if (!strncmp(key, "drm-engine-", sizeof("drm-engine-") - 1)) {
       char *endptr;
       uint64_t time_spent = strtoull(val, &endptr, 10);
       if (endptr == val || strcmp(endptr, " ns"))
         continue;
-      SET_GPUINFO_PROCESS(process_info, gfx_engine_used, time_spent);
+      engine_stats_reported = true;
+      // The other engines, such as cache_clean (the cache flushes of the
+      // compute jobs) and cpu (the queries and indirect dispatches run by the
+      // CPU), do work of no kind of their own
+      if (!time_spent)
+        ;
+      else if (!strcmp(key, v3d_drm_engine_compute))
+        type |= gpu_process_compute;
+      else if (!strcmp(key, v3d_drm_engine_bin) || !strcmp(key, v3d_drm_engine_render) ||
+               !strcmp(key, v3d_drm_engine_tfu))
+        type |= gpu_process_graphical;
+      else
+        other_engine_used = true;
+      if (!strcmp(key, v3d_drm_engine_render))
+        SET_GPUINFO_PROCESS(process_info, gfx_engine_used, time_spent);
     }
   }
 
   if (!client_id_set)
     return false;
 
-  process_info->type |= gpu_process_graphical;
+  // Without engine counters, the work of the client is unknown
+  if (engine_stats_reported && !other_engine_used && type == gpu_process_unknown)
+    type = gpu_process_idle;
+  process_info->type = type;
 
   struct unique_cache_id ucid = {.client_id = cid, .pid = process_info->pid};
   struct v3d_process_info_cache *cache_entry;

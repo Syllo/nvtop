@@ -410,6 +410,47 @@ static bool parse_cycles(unsigned client_id, uint64_t busy, uint64_t total, stru
   return true;
 }
 
+// Exercise each engine class with the real parsers, including classes whose
+// counters are not retained in gpu_process. A quiet refresh keeps past work.
+static bool fdinfo_types(void) {
+  const char *keys[2][5] = {{"render", "compute", "copy", "video", "video-enhance"},
+                            {"rcs", "ccs", "bcs", "vcs", "vecs"}};
+  // Copy-only work is of no known kind; without counters the work is unknown
+  const enum gpu_process_type expected[] = {
+      gpu_process_idle,  gpu_process_graphical, gpu_process_compute,           gpu_process_unknown,
+      gpu_process_video, gpu_process_video,     gpu_process_graphical_compute, gpu_process_unknown};
+  for (unsigned driver = 0; driver < 2; ++driver) {
+    init_gpu();
+    for (unsigned scenario = 0; scenario < sizeof(expected) / sizeof(*expected); ++scenario) {
+      for (unsigned sample = 0; sample < 2; ++sample) {
+        FILE *file = tmpfile();
+        CHECK(file);
+        fprintf(file, "drm-pdev: %s\ndrm-client-id: %u\n", gpu.base.pdev, scenario + 1);
+        if (scenario != 7) {
+          for (unsigned engine = 0; engine < 5; ++engine) {
+            unsigned busy = (scenario == engine + 1 || (scenario == 6 && engine < 2)) ? 5 : 0;
+            fprintf(file, "drm-%s-%s: %u%s\n", driver ? "cycles" : "engine", keys[driver][engine], busy,
+                    driver ? "" : " ns");
+          }
+        }
+        rewind(file);
+        struct gpu_process process = {.pid = 100, .type = gpu_process_unknown};
+        bool accepted = driver ? parse_drm_fdinfo_intel_xe(&gpu.base, file, &process)
+                               : parse_drm_fdinfo_intel_i915(&gpu.base, file, &process);
+        fclose(file);
+        CHECK(accepted && process.type == expected[scenario]);
+        if (sample && scenario == 1 && !driver)
+          CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == 0);
+        gpuinfo_intel_get_running_processes(&gpu.base);
+        sample_time.tv_sec++;
+      }
+    }
+    clear_process_cache(&gpu.last_update_process_cache);
+    clear_process_cache(&gpu.current_update_process_cache);
+  }
+  return true;
+}
+
 static bool resume_sampling(void) {
   init_gpu();
   struct gpu_process process;
@@ -1022,6 +1063,7 @@ int main(int argc, char **argv) {
     const char *name;
     bool (*run)(void);
   } cases[] = {{"suspending", suspending},
+               {"fdinfo_types", fdinfo_types},
                {"suspended", suspended},
                {"unavailable_status", unavailable_status},
                {"shared_sleep", shared_sleep},

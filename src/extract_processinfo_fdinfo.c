@@ -53,8 +53,7 @@ struct callback_entry {
   unsigned device_nodes_count;
   bool active;
   bool scan_failed;
-  // The callback parsed a fdinfo of the pid being scanned
-  bool parsed_pid;
+  bool pid_unread;
 };
 
 static unsigned registered_callback_entries;
@@ -229,6 +228,8 @@ static struct seen_client {
   dev_t node;
   unsigned long long id;
   struct gpu_info *gpu_info;
+  pid_t pid;                  // The process its metrics are accounted under
+  enum gpu_process_type type; // What the client does, for its other holders
 } *seen_clients;
 static unsigned seen_clients_count, seen_clients_capacity;
 
@@ -242,7 +243,8 @@ static struct seen_client *find_seen_client(dev_t node, unsigned long long id) {
 
 // Only record clients whose fdinfo was parsed: if this fd could not be, another
 // descriptor of the same client still can.
-static void record_client(dev_t node, unsigned long long id, struct gpu_info *gpu_info) {
+static void record_client(dev_t node, unsigned long long id, struct gpu_info *gpu_info, pid_t pid,
+                          enum gpu_process_type type) {
   if (seen_clients_count == seen_clients_capacity) {
     seen_clients_capacity = seen_clients_capacity ? 2 * seen_clients_capacity : 16;
     seen_clients = reallocarray(seen_clients, seen_clients_capacity, sizeof(*seen_clients));
@@ -251,16 +253,20 @@ static void record_client(dev_t node, unsigned long long id, struct gpu_info *gp
       exit(EXIT_FAILURE);
     }
   }
-  seen_clients[seen_clients_count++] = (struct seen_client){.node = node, .id = id, .gpu_info = gpu_info};
+  seen_clients[seen_clients_count++] =
+      (struct seen_client){.node = node, .id = id, .gpu_info = gpu_info, .pid = pid, .type = type};
 }
 
 // Find the process entry for this pid, appending one when the pid differs from
-// the last entry. The sweep handles all the fds of a pid together, so the entry
-// of the current pid, if any, is always the last one.
-static struct gpu_process *process_entry_for(struct gpu_info *gpu_info, unsigned pid) {
+// the last entry, and merge the type of the client into it. The sweep handles
+// all the fds of a pid together, so the entry of the current pid, if any, is
+// always the last one.
+static struct gpu_process *process_entry_for(struct gpu_info *gpu_info, unsigned pid, enum gpu_process_type type) {
   unsigned process_index = gpu_info->processes_count ? gpu_info->processes_count - 1 : 0;
-  if (gpu_info->processes_count > 0 && gpu_info->processes[process_index].pid == (pid_t)pid)
+  if (gpu_info->processes_count > 0 && gpu_info->processes[process_index].pid == (pid_t)pid) {
+    gpu_info->processes[process_index].type = gpu_process_type_merge(gpu_info->processes[process_index].type, type);
     return &gpu_info->processes[process_index];
+  }
 
   if (gpu_info->processes_count == gpu_info->processes_array_size) {
     gpu_info->processes_array_size += COMMON_PROCESS_LINEAR_REALLOC_INC;
@@ -274,38 +280,8 @@ static struct gpu_process *process_entry_for(struct gpu_info *gpu_info, unsigned
   process_index = gpu_info->processes_count++;
   memset(&gpu_info->processes[process_index], 0, sizeof(*gpu_info->processes));
   gpu_info->processes[process_index].pid = pid;
+  gpu_info->processes[process_index].type = type;
   return &gpu_info->processes[process_index];
-}
-
-// True if the driver reports engine usage for this process and all of it is zero.
-static bool process_never_used_engines(struct gpu_process *process_info) {
-  bool reported = false;
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used)) {
-    reported = true;
-    if (process_info->gfx_engine_used)
-      return false;
-  }
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, compute_engine_used)) {
-    reported = true;
-    if (process_info->compute_engine_used)
-      return false;
-  }
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, enc_engine_used)) {
-    reported = true;
-    if (process_info->enc_engine_used)
-      return false;
-  }
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, dec_engine_used)) {
-    reported = true;
-    if (process_info->dec_engine_used)
-      return false;
-  }
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_cycles)) {
-    reported = true;
-    if (process_info->gpu_cycles)
-      return false;
-  }
-  return reported;
 }
 
 // Increment for the number device FD tracked per process
@@ -369,7 +345,7 @@ void processinfo_sweep_fdinfos(void) {
     if (!client_pid)
       goto next;
     for (unsigned callback_idx = 0; callback_idx < registered_callback_entries; ++callback_idx)
-      callback_entries[callback_idx].parsed_pid = false;
+      callback_entries[callback_idx].pid_unread = false;
 
     fd_dir_fd = openat(pid_dir_fd, "fd", O_DIRECTORY);
     if (fd_dir_fd < 0) {
@@ -391,8 +367,11 @@ void processinfo_sweep_fdinfos(void) {
       fd_dent = readdir(fd_dir);
       if (!fd_dent) {
         // The directory of an exiting process can vanish while it is read.
-        if (errno && !fdinfo_error_is_skippable())
+        if (errno && !fdinfo_error_is_skippable()) {
           scan_failed = true;
+          for (unsigned callback_idx = 0; callback_idx < registered_callback_entries; ++callback_idx)
+            callback_entries[callback_idx].pid_unread = true;
+        }
         break;
       }
       struct gpu_process processes_info_local = {0};
@@ -413,7 +392,7 @@ void processinfo_sweep_fdinfos(void) {
       // Reading the fdinfo would wake the device (xe reads its GPU timestamp):
       // list the holder with unknown usage
       if (owner->gpu_info->device_reads_skipped) {
-        (void)process_entry_for(owner->gpu_info, client_pid);
+        (void)process_entry_for(owner->gpu_info, client_pid, gpu_process_unknown);
         continue;
       }
 
@@ -423,12 +402,15 @@ void processinfo_sweep_fdinfos(void) {
       snprintf(fdinfo_path, sizeof(fdinfo_path), "fdinfo/%s", fd_dent->d_name);
       int fdinfo_fd = openat(pid_dir_fd, fdinfo_path, O_RDONLY);
       if (fdinfo_fd < 0) {
+        if (errno != ENOENT && errno != ESRCH)
+          owner->pid_unread = true;
         if (!fdinfo_error_is_skippable())
           mark_fd_failure(owner);
         continue;
       }
       FILE *fdinfo_file = fdopen(fdinfo_fd, "r");
       if (!fdinfo_file) {
+        owner->pid_unread = true;
         mark_fd_failure(owner);
         close(fdinfo_fd);
         continue;
@@ -450,8 +432,10 @@ void processinfo_sweep_fdinfos(void) {
       errno = 0;
       bool have_client_id = read_drm_client_id(fdinfo_file, &client_id);
       if (ferror(fdinfo_file)) {
-        if (!fdinfo_read_vanished(fdinfo_file))
+        if (!fdinfo_read_vanished(fdinfo_file)) {
+          owner->pid_unread = true;
           mark_fd_failure(owner);
+        }
         fclose(fdinfo_file);
         continue;
       }
@@ -459,9 +443,11 @@ void processinfo_sweep_fdinfos(void) {
         struct seen_client *seen = find_seen_client(device_node, client_id);
         if (seen) {
           // The metrics of this client are already accounted under another pid.
-          // Still list every holder, but leave its GPU fields unknown: usage and
-          // memory belong to the shared client, not to an individual process.
-          (void)process_entry_for(seen->gpu_info, client_pid);
+          // Still list every holder, doing what the client does, but leave its
+          // GPU fields unknown: usage and memory belong to the shared client,
+          // not to an individual process.
+          if (seen->pid != (pid_t)client_pid)
+            (void)process_entry_for(seen->gpu_info, client_pid, seen->type);
           fclose(fdinfo_file);
           continue;
         }
@@ -480,10 +466,8 @@ void processinfo_sweep_fdinfos(void) {
 
       struct callback_entry *current_callback = NULL;
       processes_info_local.pid = client_pid;
-      if (run_callback(owner, fdinfo_file, &processes_info_local)) {
+      if (run_callback(owner, fdinfo_file, &processes_info_local))
         current_callback = owner;
-        owner->parsed_pid = true;
-      }
       bool vanished = !current_callback && fdinfo_read_vanished(fdinfo_file);
       fclose(fdinfo_file);
       if (!current_callback && !vanished) {
@@ -495,12 +479,14 @@ void processinfo_sweep_fdinfos(void) {
       if (!current_callback) {
         // The device's own fd could not be parsed (e.g., a kernel without fdinfo
         // support for it), so its process list cannot establish zero usage.
-        if (!vanished)
+        if (!vanished) {
+          owner->pid_unread = true;
           mark_fd_failure(owner);
+        }
         continue;
       }
       if (have_client_id)
-        record_client(device_node, client_id, current_callback->gpu_info);
+        record_client(device_node, client_id, current_callback->gpu_info, client_pid, processes_info_local.type);
       else {
         // Record the fd only after its fdinfo was parsed: a copy that could not
         // be parsed must not suppress a later, valid copy of the same client.
@@ -517,9 +503,8 @@ void processinfo_sweep_fdinfos(void) {
         seen_fds_len++;
       }
 
-      struct gpu_process *process_info = process_entry_for(current_callback->gpu_info, client_pid);
-
-      process_info->type |= processes_info_local.type;
+      struct gpu_process *process_info =
+          process_entry_for(current_callback->gpu_info, client_pid, processes_info_local.type);
 
       if (GPUINFO_PROCESS_FIELD_VALID(&processes_info_local, gpu_memory_usage)) {
         SET_GPUINFO_PROCESS(process_info, gpu_memory_usage,
@@ -584,28 +569,24 @@ void processinfo_sweep_fdinfos(void) {
       }
     }
 
-    // Default unknown workload types once all fds of this pid are merged: an
-    // idle fd must not mark a process that uses compute on its other fds as
-    // graphical. Clients whose driver reports engine usage that is all zero are
-    // idle; otherwise NPU clients are compute by default, GPU clients graphical.
-    // A process none of whose fdinfo was read (the device was left alone, or its
-    // client is accounted under another pid) keeps an unknown type.
-    // (The entry of the pid being scanned is always the last one.)
+    // A client that could not be read prevents declaring the process idle,
+    // even if its other clients have zero counters. NPU work is compute by
+    // definition, so an NPU process of unknown type is a compute process; on a
+    // GPU, graphic and compute cannot be told apart, so it stays unknown.
     for (unsigned callback_idx = 0; callback_idx < registered_callback_entries; ++callback_idx) {
+      struct callback_entry *entry = &callback_entries[callback_idx];
+      struct gpu_info *gpu_info = entry->gpu_info;
       // Skip disabled callbacks: their parser did not run, so they hold no entry for this pid.
-      if (!callback_entries[callback_idx].active || !callback_entries[callback_idx].parsed_pid)
+      if (!entry->active || !gpu_info->processes_count)
         continue;
-      struct gpu_info *gpu_info = callback_entries[callback_idx].gpu_info;
-      if (gpu_info->processes_count > 0) {
-        struct gpu_process *process_info = &gpu_info->processes[gpu_info->processes_count - 1];
-        if (process_info->pid == (pid_t)client_pid && process_info->type == gpu_process_unknown) {
-          bool is_npu = gpu_info->vendor && gpu_info->vendor->processing_unit == gpu_processing_unit_npu;
-          if (process_never_used_engines(process_info))
-            process_info->type = gpu_process_idle;
-          else
-            process_info->type = is_npu ? gpu_process_compute : gpu_process_graphical;
-        }
-      }
+      struct gpu_process *process_info = &gpu_info->processes[gpu_info->processes_count - 1];
+      if (process_info->pid != (pid_t)client_pid)
+        continue;
+      if (entry->pid_unread)
+        process_info->type = gpu_process_type_merge(process_info->type, gpu_process_unknown);
+      bool is_npu = gpu_info->vendor && gpu_info->vendor->processing_unit == gpu_processing_unit_npu;
+      if (is_npu && process_info->type == gpu_process_unknown)
+        process_info->type = gpu_process_compute;
     }
 
   next:

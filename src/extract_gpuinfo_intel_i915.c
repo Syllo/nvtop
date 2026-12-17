@@ -202,7 +202,7 @@ bool parse_drm_fdinfo_intel_i915(struct gpu_info *info, FILE *fdinfo_file, struc
   static size_t line_buf_size = 0;
   ssize_t count = 0;
 
-  bool client_id_set = false;
+  bool client_id_set = false, engine_stats_reported = false, video_engine_used = false, copy_engine_used = false;
   unsigned cid;
   nvtop_time current_time;
   nvtop_get_current_time(&current_time);
@@ -266,6 +266,11 @@ bool parse_drm_fdinfo_intel_i915(struct gpu_info *info, FILE *fdinfo_file, struc
         uint64_t time_spent = strtoull(val, &endptr, 10);
         if (endptr == val || strcmp(endptr, " ns"))
           continue;
+        engine_stats_reported = true;
+        if ((is_video || is_video_enhance) && time_spent)
+          video_engine_used = true;
+        if (is_copy && time_spent)
+          copy_engine_used = true;
         if (is_render) {
           SET_GPUINFO_PROCESS(process_info, gfx_engine_used, time_spent);
         }
@@ -294,6 +299,12 @@ bool parse_drm_fdinfo_intel_i915(struct gpu_info *info, FILE *fdinfo_file, struc
     process_info->type |= gpu_process_graphical;
   if (GPUINFO_PROCESS_FIELD_VALID(process_info, compute_engine_used) && process_info->compute_engine_used > 0)
     process_info->type |= gpu_process_compute;
+  if (video_engine_used)
+    process_info->type |= gpu_process_video;
+  // The copy engine copies for any kind of work: a client that only used it
+  // did work of no known kind, as does one whose engines are not reported.
+  if (process_info->type == gpu_process_unknown && engine_stats_reported && !copy_engine_used)
+    process_info->type = gpu_process_idle;
 
   struct intel_process_info_cache *cache_entry;
   struct unique_cache_id ucid = {.client_id = cid, .pid = process_info->pid, .pdev = gpu_info->base.pdev};

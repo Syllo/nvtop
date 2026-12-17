@@ -294,6 +294,7 @@ static void test_states(void) {
     LIST_HEAD(devices);
     discover(&devices);
     check_profile(0, ENABLED);
+    CHECK(mali_state.gpu_infos[0].profiling_enabled);
     CHECK(fixtures[0].enable_writes == (original == ENABLED ? 0u : 1u));
     shutdown_devices(&devices);
     check_profile(0, original);
@@ -325,11 +326,52 @@ static void test_rejected(void) {
   shutdown_devices(&devices);
 }
 
+static void test_fdinfo_types(void) {
+  struct gpu_info_mali gpu = {0};
+  gpu.base.vendor = &driver_vendor;
+  gpu.version = DRIVER_VERSION;
+  // Panfrost: fragment work is graphics, vertex-tiler work alone compute.
+  // Panthor counts all its work together, of unknown kind. Scenario 0 has
+  // zero counters, scenario 3 none, and scenario 4 is scenario 0 with
+  // profiling disabled: the counters stay zero even for a client that
+  // renders. Neither of the last two tells what the client does.
+  const bool panfrost = DRIVER_VERSION == MALI_PANFROST;
+  const char *const counters[] = {
+      panfrost ? "drm-engine-fragment: 0 ns\ndrm-cycles-fragment: 0\n"
+                 "drm-engine-vertex-tiler: 0 ns\ndrm-cycles-vertex-tiler: 0\n"
+               : "drm-engine-panthor: 0 ns\ndrm-cycles-panthor: 0\n",
+      panfrost ? "drm-engine-fragment: 5 ns\ndrm-cycles-fragment: 5\n"
+                 "drm-engine-vertex-tiler: 5 ns\ndrm-cycles-vertex-tiler: 5\n"
+               : "drm-engine-panthor: 5 ns\ndrm-cycles-panthor: 0\n",
+      panfrost ? "drm-engine-fragment: 0 ns\ndrm-cycles-fragment: 0\n"
+                 "drm-engine-vertex-tiler: 0 ns\ndrm-cycles-vertex-tiler: 5\n"
+               : "drm-engine-panthor: 0 ns\ndrm-cycles-panthor: 5\n",
+      "", panfrost ? "drm-engine-fragment: 0 ns\ndrm-engine-vertex-tiler: 0 ns\n" : "drm-engine-panthor: 0 ns\n"};
+  const enum gpu_process_type expected[] = {gpu_process_idle, panfrost ? gpu_process_graphical : gpu_process_unknown,
+                                            panfrost ? gpu_process_compute : gpu_process_unknown, gpu_process_unknown,
+                                            gpu_process_unknown};
+  for (unsigned scenario = 0; scenario < 5; ++scenario) {
+    gpu.profiling_enabled = scenario != 4;
+    FILE *file = tmpfile();
+    CHECK(file);
+    fprintf(file, "drm-driver: %s\ndrm-client-id: %u\n%s", DRIVER_NAME, scenario + 1, counters[scenario]);
+    rewind(file);
+    struct gpu_process process = {.type = gpu_process_unknown};
+    CHECK(driver_parse_fdinfo(&gpu.base, file, &process));
+    CHECK(process.type == expected[scenario]);
+    fclose(file);
+    mali_common_get_running_processes(&gpu.base, DRIVER_VERSION);
+  }
+  mali_common_get_running_processes(&gpu.base, DRIVER_VERSION);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   CHECK(mkdtemp(fixture_dir) != NULL);
   const char *test_case = argv[1];
-  if (!strcmp(test_case, "states")) {
+  if (!strcmp(test_case, "fdinfo_types")) {
+    test_fdinfo_types();
+  } else if (!strcmp(test_case, "states")) {
     test_states();
   } else if (!strcmp(test_case, "rejected")) {
     test_rejected();
@@ -370,6 +412,8 @@ int main(int argc, char **argv) {
     if (readable)
       check_profile(0, enabled ? ENABLED : '0');
     CHECK((DRIVER_DATA(&mali_state.gpu_infos[0]).sysfs_filename != NULL) == enabled);
+    // Zero counters tell idle only when profiling is on, enabled by nvtop or already
+    CHECK(mali_state.gpu_infos[0].profiling_enabled == (enabled || !strcmp(test_case, "read_only_enabled")));
     if (!strcmp(test_case, "restore_failure"))
       fixture->fail_restore = true;
     if (!strcmp(test_case, "reopen_failure"))
