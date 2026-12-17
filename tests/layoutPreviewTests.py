@@ -247,9 +247,9 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"FILTER")
             session.resize(53, 180)
             session.wait_for(b"FILTER")
-            self.assertIn(b"10004", session.output)
-            self.assertIn(b"10005", session.output)
-            for pid in (10000, 10001, 10002, 10003, 10006, 10007):
+            for pid in range(10012, 10018):
+                self.assertIn(str(pid).encode(), session.output)
+            for pid in (*range(10000, 10012), *range(10018, 10024)):
                 self.assertNotIn(str(pid).encode(), session.output)
 
             # Reopen the retained query and resize while editing it.
@@ -258,7 +258,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.resize(52, 180)
             session.wait_for(b"Enter: Apply")
             self.assertIn(query, session.output)
-            self.assertIn(b"10004", session.output)
+            self.assertIn(b"10012", session.output)
             self.assertNotIn(b"10000", session.output)
 
             # The preview's quit, dump and layout shortcuts must be query text.
@@ -267,7 +267,7 @@ class LayoutPreviewTests(unittest.TestCase):
             self.assertIsNone(session.process.poll())
             session.resize(53, 180)
             session.wait_for(b"FILTER")
-            self.assertNotIn(b"10004", session.output)
+            self.assertNotIn(b"10012", session.output)
 
             session.send(b"\x1bOS")
             session.wait_for(b"Enter: Apply")
@@ -276,8 +276,8 @@ class LayoutPreviewTests(unittest.TestCase):
             self.assertIsNone(session.process.poll())
             session.resize(52, 180)
             session.wait_for(b"SIMULATED")
-            self.assertIn(b"10000", session.output)
-            self.assertIn(b"10004", session.output)
+            self.assertIn(b"10001", session.output)
+            self.assertIn(b"10007", session.output)
             report = session.dump_report()
             self.assertEqual(report["layout"], "grouped")
         finally:
@@ -316,8 +316,8 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"SIMULATED")
             session.resize(53, 180)
             session.wait_for(b"SIMULATED")
-            self.assertNotIn(b"10000", session.output)
-            self.assertNotIn(b"10004", session.output)
+            self.assertNotIn(b"10001", session.output)
+            self.assertNotIn(b"10007", session.output)
 
             open_editor()
             session.send(b"\x15demo,,qdt\x1b")
@@ -331,7 +331,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"SIMULATED")
             session.resize(53, 180)
             session.wait_for(b"SIMULATED")
-            self.assertNotIn(b"10000", session.output)
+            self.assertNotIn(b"10001", session.output)
 
             open_editor()
             session.send(b"\x15\x1b")
@@ -340,8 +340,8 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"SIMULATED")
             session.resize(52, 180)
             session.wait_for(b"SIMULATED")
-            self.assertIn(b"10000", session.output)
-            self.assertIn(b"10004", session.output)
+            self.assertIn(b"10001", session.output)
+            self.assertIn(b"10007", session.output)
             report = session.dump_report()
             self.assertEqual(report["layout"], "grouped")
         finally:
@@ -972,7 +972,7 @@ class MouseTests(unittest.TestCase):
 
     def test_click_selects_a_process(self):
         report = self.report_after(self.process_row(2))["process_list"]
-        self.assertEqual(report["rows"], 8)
+        self.assertEqual(report["rows"], 24)
         self.assertEqual(report["selected_row"], 2)
         self.assertGreater(report["selected_pid"], 0)
 
@@ -998,8 +998,8 @@ class MouseTests(unittest.TestCase):
         report = self.report_after(self.process_row(0) + wheel)["process_list"]
         self.assertEqual(report["selected_row"], 3)
         # Past the last process, the selection stays on it
-        report = self.report_after(mouse_report(WHEEL_DOWN, list_x, list_y) * 4)["process_list"]
-        self.assertEqual(report["selected_row"], 7)
+        report = self.report_after(mouse_report(WHEEL_DOWN, list_x, list_y) * 30)["process_list"]
+        self.assertEqual(report["selected_row"], report["rows"] - 1)
 
     def test_wheel_scrolls_a_long_list(self):
         # 64 processes, more than the list shows
@@ -1092,7 +1092,7 @@ class MouseTests(unittest.TestCase):
         report = self.report_after(b"\x1bOSnone" + apply)["process_list"]  # F4
         self.assertEqual((report["option_window"], report["rows"]), ("hidden", 0))
         report = self.report_after(b"\x1bOSnone" + clear)["process_list"]
-        self.assertEqual((report["option_window"], report["rows"]), ("hidden", 8))
+        self.assertEqual((report["option_window"], report["rows"]), ("hidden", 24))
 
     def test_double_click_on_the_bar(self):
         # With a query applied, nvtop's bar shows F4 as FILTER
