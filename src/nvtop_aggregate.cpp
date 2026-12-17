@@ -62,38 +62,34 @@ void handle_stop_signal(int signal) {
 }
 
 const char help_text[] =
-    "Usage: nvtop-aggregate [options] [SOURCE...]\n"
-    "Merges the snapshots of nvtop -l from several sources into one stream, for nvtop --replay. Sources\n"
-    "and output are JSON text sequences (RFC 7464).\n"
+    "Usage: nvtop-aggregate [options] [SOURCE...] | nvtop -R -\n"
+    "Merge the streams of nvtop -l from several machines into one.\n"
     "\n"
-    "A SOURCE is a command, run with sh -c and started again when it exits, such as\n"
-    "'ssh host nvtop -l', or @PATH for a file or named pipe holding snapshots.\n"
-    "\n"
-    "The sources and options can be kept in a configuration file, by default\n"
-    "$XDG_CONFIG_HOME/nvtop/aggregate.ini or ~/.config/nvtop/aggregate.ini. The sources\n"
-    "given on the command line replace those of the file, and the options given there\n"
-    "override those of the file.\n"
+    "Sources:\n"
+    "  COMMAND                     Run with sh -c, such as 'ssh host nvtop -l';\n"
+    "                              started again when it exits\n"
+    "  @PATH                       A file or named pipe written by nvtop -l\n"
     "\n"
     "Options:\n"
-    "  -t --timeout <seconds>    Show the devices of a source without readings once it sent no\n"
-    "                            valid snapshot for <seconds>. Default: 5.\n"
-    "     --retry-for <seconds>  Start a command that exits again until it went <seconds>\n"
-    "                            without a valid snapshot. 0 retries forever. Default: 300.\n"
-    "     --max-failures <n>     Stop reading a source after it sends <n> invalid snapshots in a\n"
-    "                            row (not JSON, not an nvtop snapshot, or too large), stopping its\n"
-    "                            command if it still runs. A source that sends no JSON text sequence\n"
-    "                            is stopped at once. A source that is slow or silent is never\n"
-    "                            stopped for it. Default: 5.\n"
-    "     --log <file>           Write the messages of the aggregator and of the commands to <file>\n"
-    "                            rather than to stderr, which nvtop would draw over.\n"
-    "  -c --config <file>        Read the configuration from <file> rather than the default\n"
-    "                            one.\n"
-    "     --save-config          Write the sources and options in effect to the configuration\n"
-    "                            file, then run with them, or exit without a source.\n"
-    "  -h --help                 Print this help and exit\n"
-    "  -v --version              Print the version and exit\n"
+    "  -t, --timeout=SECONDS       Show a source without readings after SECONDS\n"
+    "                              without data (default 5)\n"
+    "      --retry-for=SECONDS     Stop restarting a command after SECONDS without\n"
+    "                              valid data; 0 retries forever (default 300)\n"
+    "      --max-failures=N        Stop reading a source after N invalid snapshots\n"
+    "                              in a row (default 5)\n"
+    "      --log=FILE              Write messages to FILE instead of the terminal\n"
+    "  -c, --config=FILE           Use this configuration file\n"
+    "      --save-config           Save the sources and options, then run\n"
+    "  -h, --help                  Print this help and exit\n"
+    "  -v, --version               Print the version and exit\n"
     "\n"
-    "Example: nvtop-aggregate --log aggregate.log 'ssh a nvtop -l' 'ssh b nvtop -l' | nvtop -R -\n";
+    "Sources and options are read from $XDG_CONFIG_HOME/nvtop/aggregate.ini, or\n"
+    "~/.config/nvtop/aggregate.ini, when present.\n"
+    "\n"
+    "Example: nvtop-aggregate --log aggregate.log \\\n"
+    "           'ssh a nvtop -l' 'ssh b nvtop -l' | nvtop -R -\n"
+    "\n"
+    "See 'man nvtop-aggregate' for more information.\n";
 
 enum long_only_option { retry_for_option = 256, max_failures_option, log_option, save_config_option };
 
@@ -318,6 +314,7 @@ int main(int argc, char **argv) {
       save_config = true;
       break;
     case 'h':
+      std::fputs("nvtop-aggregate " NVTOP_VERSION_STRING " - " NVTOP_COPYRIGHT "\n" NVTOP_LICENSE "\n\n", stdout);
       std::fputs(help_text, stdout);
       return EXIT_SUCCESS;
     case 'v':
