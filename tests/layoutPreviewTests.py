@@ -136,7 +136,7 @@ class LayoutPreviewTests(unittest.TestCase):
                     session.wait_for(b"SIMULATED")
                     session.send(key)
                     session.wait_for(b"man nvtop")
-                    self.assertIn(b"Copyright (C) 2017-2026", session.output)
+                    self.assertIn(b"Copyright (C) 2017-", session.output)
                     session.send(b"q")
                     session.wait_for(b"SIMULATED")
                     self.assertEqual(session.dump_report()["monitored_gpus"], 4)

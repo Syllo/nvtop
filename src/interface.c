@@ -3163,9 +3163,9 @@ static void draw_help(struct nvtop_interface *interface) {
   wattr_set(stdscr, A_BOLD, 0, NULL);
   mvwaddnstr(stdscr, 0, 2, "nvtop " NVTOP_VERSION_STRING, max(0, cols - 3));
   wattr_set(stdscr, A_NORMAL, 0, NULL);
-  waddnstr(stdscr, " - Copyright (C) 2017-2026 Maxime Schmitt and contributors", max(0, cols - 1 - getcurx(stdscr)));
+  waddnstr(stdscr, " - " NVTOP_COPYRIGHT, max(0, cols - 1 - getcurx(stdscr)));
   if (rows > 2)
-    mvwaddnstr(stdscr, 1, 2, "Released under the GNU GPLv3+. For command-line options, run: man nvtop",
+    mvwaddnstr(stdscr, 1, 2, NVTOP_LICENSE " For command-line options, run: man nvtop",
                max(0, cols - 3));
   bool box_drawing = nvtop_meter_available_glyphs().box_drawing;
   for (unsigned line = interface->help_offset; line < lines && 3 + (int)(line - interface->help_offset) < rows - 2;

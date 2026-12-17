@@ -20,6 +20,7 @@
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
 #include "nvtop/interface_ring_buffer.h"
+#include "nvtop/version.h"
 
 #include <locale.h>
 #include <stdio.h>
@@ -1344,7 +1345,7 @@ static bool check_help(bool color) {
   CHECK(interface->help_visible && !interface_can_add_devices(interface));
   draw_gpu_info_ncurses(1, &devices, interface);
   CHECK(window_has_text(stdscr, "nvtop "));
-  CHECK(window_has_text(stdscr, "Copyright (C) 2017-2026"));
+  CHECK(window_has_text(stdscr, NVTOP_COPYRIGHT));
   CHECK(window_has_text(stdscr, "man nvtop"));
   CHECK(window_has_text(stdscr, "Process tree"));
   if (!color)

@@ -56,42 +56,44 @@ static void cont_handler(int signum) {
 }
 
 static const char helpstring[] =
-    "Available options:\n"
-    "  -d --delay                : Select the refresh rate (1 == 0.1s)\n"
-    "  -v --version              : Print the version and exit\n"
-    "  -c --config-file          : Provide a custom config file location to load/save "
-    "preferences\n"
-    "  -p --no-plot              : Disable bar plot\n"
-    "     --no-headers           : Hide device headers\n"
-    "     --no-mouse             : Leave the mouse to the terminal\n"
-    "  -P --no-processes         : Disable process list\n"
-    "  -u --dynamic-memory-units : Scale process memory units automatically\n"
-    "  -M --system-memory        : Show the system RAM instead of the device memory for "
-    "devices sharing their memory with the host (interactive mode)\n"
-    "  -r --reverse-abs          : Reverse abscissa: plot the recent data left and "
-    "older on the right\n"
-    "  -C --no-color             : No colors\n"
-    "  -f --freedom-unit         : Use fahrenheit\n"
-    "  -i --gpu-info             : Show dynamic GPU info bar (clock domains, NVLink "
-    "errors)\n"
-    "  -X --all-info             : Also show static GPU specs and the secondary clock "
-    "domains\n"
-    "  -E --encode-hide          : Set encode/decode auto hide time in seconds "
-    "(default 30s, negative = always on screen)\n"
-    "  -L --legacy-plot          : Use the legacy ncurses line plot style\n"
-    "  -B --legacy-bars          : Use the legacy bracketed utilization meters\n"
-    "  -h --help                 : Print help and exit\n"
-    "  -s --snapshot             : Output the current gpu stats without ncurses"
-    "(useful for scripting)\n"
-    "  -l --loop                 : Output the current gpu stats without ncurses in a loop, as a JSON text\n"
-    "                              sequence (RFC 7464)\n"
-    "  -R --replay <path>        : Show the stats written by -l, from a file, a named pipe or - for stdin,\n"
-    "                              at the pace they were written\n"
-    "                              (e.g. nvtop -R <(ssh -n host nvtop -l -d 10))\n"
-    "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
-    "     --user                 : Show only the processes of this user\n"
-    "  -U --hide-user            : Hide the processes of these comma separated users\n"
-    "\nInteractive help: press F1 (or ?) while nvtop is running.\n";
+    "Usage: nvtop [options]\n"
+    "\n"
+    "Display:\n"
+    "  -d, --delay=N               Refresh every N tenths of a second (10 = 1 s)\n"
+    "  -c, --config-file=FILE      Load and save preferences at FILE\n"
+    "  -p, --no-plot               Hide history charts\n"
+    "      --no-headers            Hide device headers\n"
+    "  -P, --no-processes          Hide the process list\n"
+    "      --no-mouse              Leave mouse input to the terminal\n"
+    "  -C, --no-color              Use monochrome output\n"
+    "  -u, --dynamic-memory-units  Scale process memory units automatically\n"
+    "  -M, --system-memory         Show system RAM for shared-memory devices\n"
+    "  -r, --reverse-abs           Show newest chart readings on the left\n"
+    "  -f, --freedom-unit          Show temperatures in Fahrenheit\n"
+    "  -i, --gpu-info              Show clock domains and NVLink errors\n"
+    "  -X, --all-info              Also show static specs and secondary clocks\n"
+    "  -E, --encode-hide=SECONDS   Hide idle encoder/decoder meters after SECONDS\n"
+    "                              (default 30; negative keeps them visible)\n"
+    "  -L, --legacy-plot           Use legacy line-drawing charts\n"
+    "  -B, --legacy-bars           Use bracketed utilization meters\n"
+    "\n"
+    "Process filters:\n"
+    "  -t, --type=TYPE             Show graphics, compute or all processes\n"
+    "      --user=NAME             Show only this user's processes\n"
+    "  -U, --hide-user=NAMES       Hide these users' processes (comma separated)\n"
+    "\n"
+    "Output and replay:\n"
+    "  -s, --snapshot              Print one JSON snapshot and exit\n"
+    "  -l, --loop                  Write JSON snapshots continuously (RFC 7464)\n"
+    "  -R, --replay=PATH           Display a stream written by -l, from a file,\n"
+    "                              a named pipe or - for stdin\n"
+    "                              e.g. nvtop -R <(ssh -n host nvtop -l -d 10)\n"
+    "\n"
+    "  -h, --help                  Print this help and exit\n"
+    "  -v, --version               Print the version and exit\n"
+    "\n"
+    "Press F1 inside nvtop for interactive help.\n"
+    "See 'man nvtop' for more information.\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -178,7 +180,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       printf("%s\n", versionString);
       exit(EXIT_SUCCESS);
     case 'h':
-      printf("%s\n%s", versionString, helpstring);
+      printf("nvtop " NVTOP_VERSION_STRING " - " NVTOP_COPYRIGHT "\n" NVTOP_LICENSE "\n\n%s", helpstring);
       exit(EXIT_SUCCESS);
     case 'c':
       cli->custom_config_file_path = optarg;

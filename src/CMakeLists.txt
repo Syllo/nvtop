@@ -1,5 +1,7 @@
 include(CheckCSourceCompiles)
 
+# The last year of the copyright notice in F1 help and --help, like the manual's date
+string(TIMESTAMP NVTOP_BUILD_YEAR "%Y")
 configure_file(
   "${PROJECT_SOURCE_DIR}/include/nvtop/version.h.in"
   "${PROJECT_BINARY_DIR}/include/nvtop/version.h"
