@@ -442,8 +442,8 @@ static int test_pace_live(void) {
   return EXIT_SUCCESS;
 }
 
-// Local monitoring starts with processes it may signal, and saves the interval
-// it shows, whatever the memory of its options held before
+// Local monitoring starts with processes it may signal, and with the devices
+// of this machine, whatever the memory of its options held before
 static int test_local_options(void) {
   struct gpu_info device = {0};
   LIST_HEAD(devices);
@@ -451,12 +451,9 @@ static int test_local_options(void) {
   nvtop_interface_option options;
   memset(&options, 0xff, sizeof(options));
   alloc_interface_options_internals(NULL, 1, &devices, &options);
-  bool imported = options.imported_processes;
-  // F12 saves the interval shown
-  int saved_interval = options.saved_update_interval;
-  free(options.gpu_specific_opts);
-  free(options.config_file_location);
-  CHECK(!imported && saved_interval == 0);
+  bool imported = options.imported_processes, foreign = options.foreign_devices;
+  free_interface_options_internals(&options);
+  CHECK(!imported && !foreign);
   return EXIT_SUCCESS;
 }
 

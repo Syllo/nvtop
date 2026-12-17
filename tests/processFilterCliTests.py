@@ -137,26 +137,49 @@ class ProcessFilterCliTests(unittest.TestCase):
 
 # What ncurses writes to turn the mouse reports of the terminal on
 MOUSE_ON = b"\x1b[?1006;1000h"
+F2 = b"\x1bOQ"
+DOWN = b"\x1bOB"
+RIGHT = b"\x1bOC"
 
 
-class InteractiveMouseTests(unittest.TestCase):
-    """The mouse options of nvtop's interface, through its command line."""
+class InteractiveTests(unittest.TestCase):
+    """The mouse and preference saving of the actual monitor and replay."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.config = os.path.join(directory.name, "interface.ini")
+        self.initial_config = "[GeneralOption]\nShowInfoMessages = false\nUpdateInterval = 100\n"
         with open(self.config, "w") as config:
-            config.write("[GeneralOption]\nShowInfoMessages = false\n")
+            config.write(self.initial_config)
 
-    def run_interface(self, arguments, keys):
+    def read_config(self):
+        with open(self.config) as config:
+            return config.read()
+
+    def assert_unsaved(self):
+        self.assertEqual(self.read_config(), self.initial_config)
+
+    def recording(self, interval=100, join=False):
+        """One update, or two with another device joining, without hardware."""
+        path = os.path.join(os.path.dirname(self.config), "recording")
+        devices = [{"device_name": "Filter test GPU", "pci": "0000:01:00.0", "processes": []}]
+        with open(path, "w") as output:
+            for count in range(1, 3 if join else 2):
+                if count == 2:
+                    devices.append({"device_name": "Joined GPU", "pci": "0000:02:00.0", "processes": []})
+                output.write("\x1e" + json.dumps({"nvtop_snapshot_format_version": 1, "host": "recording-host",
+                                                "update_interval": interval, "devices": devices}) + "\n")
+        return path
+
+    def run_interface(self, arguments, keys, *, env=None, expected_returncode=0, wait_for_gpu=True):
         """Sends the keys once the interface is drawn. Returns whether nvtop
         stopped by itself, and what it wrote."""
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
         process = subprocess.Popen(
             [NVTOP, "-c", self.config, *arguments], stdin=slave, stdout=slave, stderr=slave,
-            env={**os.environ, "TERM": "xterm-256color"},
+            env={**os.environ, "TERM": "xterm-256color", **(env or {})},
         )
         os.close(slave)
         output = b""
@@ -171,8 +194,9 @@ class InteractiveMouseTests(unittest.TestCase):
                     except OSError:
                         break
         try:
-            read_until(lambda: b"Filter test GPU" in output, 5)
-            self.assertIn(b"Filter test GPU", output)
+            if wait_for_gpu:
+                read_until(lambda: b"Filter test GPU" in output, 5)
+                self.assertIn(b"Filter test GPU", output)
             for key in keys:
                 if isinstance(key, signal.Signals):
                     process.send_signal(key)
@@ -188,6 +212,8 @@ class InteractiveMouseTests(unittest.TestCase):
                             time.sleep(0.01)
                     elif key == signal.SIGCONT:
                         read_until(lambda: output.count(MOUSE_ON) >= 2, 2)
+                elif callable(key):
+                    key()
                 else:
                     os.write(master, key)
                 time.sleep(0.2)
@@ -199,6 +225,11 @@ class InteractiveMouseTests(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 pass
             stopped = process.poll() is not None
+            if stopped:
+                # Drain the final screen restoration and diagnostics even
+                # when poll observes the exit before the next pty read.
+                read_until(lambda: False, 1)
+                self.assertEqual(process.returncode, expected_returncode, output)
         finally:
             if process.poll() is None:
                 process.kill()
@@ -212,31 +243,23 @@ class InteractiveMouseTests(unittest.TestCase):
         self.assertTrue(stopped)
 
     def test_escape_then_click_keeps_the_click(self):
-        # F6, then Escape closes the sort window, and the click on F12 in the
-        # bar, its last row, saves the configuration. The bar shows F2, F4, F6,
-        # F9 and F10 before F12.
-        f12 = 4 * len("F2: Setup   ") + len("F10: Quit    ") + 2
-        click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f12 + 1, f12 + 1)
-        stopped, _ = self.run_interface([], [b"\x1b[17~", b"\x1b" + click, b"q"])
+        # Escape closes the sort window, then the click on F10 quits.
+        f10 = 4 * len("F2: Setup   ") + 2
+        click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f10 + 1, f10 + 1)
+        stopped, _ = self.run_interface([], [b"\x1b[17~", b"\x1b" + click])
         self.assertTrue(stopped)
-        with open(self.config) as config:
-            self.assertIn("MouseSupport = true", config.read())
+        self.assert_unsaved()
 
     def test_replay_reads_each_click_on_what_it_shows(self):
-        # Replay handles the keys waiting at once: the click on F12 after
+        # Replay handles the keys waiting at once: the click on F10 after
         # Escape lands on the bar drawn once the sort window is closed
-        recording = os.path.join(os.path.dirname(self.config), "recording")
-        with open(recording, "w") as output:
-            process = subprocess.Popen([NVTOP, "--loop", "-d", "1"], stdout=output)
-            time.sleep(6)
-            process.send_signal(signal.SIGINT)
-            process.wait(timeout=5)
-        f12 = 4 * len("F2: Setup   ") + len("F10: Quit    ") + 2
-        click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f12 + 1, f12 + 1)
-        stopped, _ = self.run_interface(["-R", recording], [b"\x1b[17~", b"\x1b" + click, b"q"])
+        recording = self.recording(interval=5000)
+        # Imported processes omit F9: F10 follows F2, F4 and F6.
+        f10 = 3 * len("F2: Setup   ") + 2
+        click = b"\x1b[<0;%d;40M\x1b[<0;%d;40m" % (f10 + 1, f10 + 1)
+        stopped, _ = self.run_interface(["-R", recording], [b"\x1b[17~", b"\x1b" + click])
         self.assertTrue(stopped)
-        with open(self.config) as config:
-            self.assertIn("MouseSupport = true", config.read())
+        self.assert_unsaved()
 
     def test_mouse_reports(self):
         _, output = self.run_interface([], [b"q"])
@@ -250,11 +273,201 @@ class InteractiveMouseTests(unittest.TestCase):
         self.assertGreaterEqual(output.count(MOUSE_ON), 2)
 
     def test_no_mouse_is_not_saved(self):
-        stopped, output = self.run_interface(["--no-mouse"], [b"\x1b[24~", b"q"])  # F12
+        stopped, output = self.run_interface(["--no-mouse"], [b"q"])
         self.assertTrue(stopped)
         self.assertNotIn(MOUSE_ON, output)
-        with open(self.config) as config:
-            self.assertIn("MouseSupport = true", config.read())
+        self.assert_unsaved()
+
+    def test_quit_keys_save_setup_preferences(self):
+        for quit_key in (b"q", b"\x1b", b"\x1b[21~", signal.SIGINT, signal.SIGQUIT):
+            with self.subTest(quit_key=quit_key):
+                with open(self.config, "w") as config:
+                    config.write(self.initial_config)
+                # Toggle color, leave setup, then quit without a save shortcut.
+                stopped, output = self.run_interface([], [F2, RIGHT + b"\n", b"\x1b",
+                                                          self.assert_unsaved, quit_key])
+                self.assertTrue(stopped)
+                saved = self.read_config()
+                self.assertIn("UseColor = false", saved)
+                self.assertIn("when a preference changed", saved)
+                self.assertNotIn("F12", saved)
+                self.assertNotIn(b"Save Config", output)
+
+    def test_unchanged_preferences_are_not_saved(self):
+        # Color toggled twice in setup: nothing to save
+        stopped, _ = self.run_interface([], [F2, RIGHT + b"\n\n", b"q"])
+        self.assertTrue(stopped)
+        self.assert_unsaved()
+
+    def test_f12_does_not_save_in_main_or_setup(self):
+        stopped, output = self.run_interface([], [b"\x1b[24~", self.assert_unsaved,
+                                                  F2, RIGHT + b"\n", b"\x1b[24~",
+                                                  self.assert_unsaved, b"q"])
+        self.assertTrue(stopped)
+        self.assertIn("UseColor = false", self.read_config())
+        self.assertNotIn(b"Save Config", output)
+
+    def test_temporary_overrides_keep_saved_preferences(self):
+        self.initial_config += ("MouseSupport = true\nShowHostname = false\n[ProcessListOption]\n"
+                                "ShowGraphicalProcesses = true\nShowComputeProcesses = false\n"
+                                "FilterUser = root\nHideUsers = demo\n")
+        arguments = ["--no-mouse", "-t", "compute", "--user", "demo", "-U", "root"]
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                with open(self.config, "w") as config:
+                    config.write(self.initial_config)
+                mode = ["-R", self.recording(interval=5000), "-d", "2"] if replay else []
+                stopped, output = self.run_interface([*mode, *arguments], [b"q"],
+                                                      env={"NVTOP_HOSTNAME": "temporary-host"})
+                self.assertTrue(stopped)
+                self.assertNotIn(MOUSE_ON, output)
+                self.assert_unsaved()
+                # Saved for another change, the configuration keeps its values
+                with open(self.config, "w") as config:
+                    config.write(self.initial_config)
+                stopped, output = self.run_interface([*mode, *arguments], [F2, DOWN + RIGHT + b"\n", b"q"],
+                                                      env={"NVTOP_HOSTNAME": "temporary-host"})
+                self.assertTrue(stopped)
+                saved = self.read_config()
+                for setting in ("UseFahrenheit = true", "MouseSupport = true", "ShowHostname = false",
+                                "UpdateInterval = 100", "ShowGraphicalProcesses = true",
+                                "ShowComputeProcesses = false", "FilterUser = root", "HideUsers = demo"):
+                    self.assertIn(setting, saved)
+
+    def test_setup_changes_replace_temporary_overrides(self):
+        # Mouse support in General: turn the --no-mouse value back on, then off.
+        stopped, _ = self.run_interface(["--no-mouse"], [F2, RIGHT + DOWN * 7 + b"\n\n", b"q"])
+        self.assertTrue(stopped)
+        self.assertIn("MouseSupport = false", self.read_config())
+        # Hide users in Processes: commit a replacement for the CLI filter.
+        stopped, _ = self.run_interface(["-U", "root"], [F2, DOWN * 3 + RIGHT + DOWN * 6 + b"\n",
+                                                       b"\x15demo", b"\n", b"q"])
+        self.assertTrue(stopped)
+        self.assertIn("HideUsers = demo", self.read_config())
+
+    def test_uncommitted_text_is_not_saved(self):
+        # SIGINT exits while a draft is being typed; the applied filter stays.
+        stopped, _ = self.run_interface([], [F2, DOWN * 3 + RIGHT + DOWN * 6 + b"\n",
+                                            b"draft", signal.SIGINT])
+        self.assertTrue(stopped)
+        self.assert_unsaved()
+
+    def test_replay_keeps_the_local_device_sections(self):
+        # The recorded device has the address of a local one: its section is
+        # neither applied to it nor replaced by its options
+        local_device = ("\n[Device]\nPdev = 0000:01:00.0\nMonitor = true\nShowSystemMemory = false\n"
+                        "ShownInfo = temperature\n")
+        self.initial_config += local_device
+        with open(self.config, "w") as config:
+            config.write(self.initial_config)
+        stopped, _ = self.run_interface(["-R", self.recording(interval=5000)], [F2, RIGHT + b"\n", b"q"])
+        self.assertTrue(stopped)
+        saved = self.read_config()
+        self.assertIn("UseColor = false", saved)
+        self.assertIn("UpdateInterval = 100", saved)
+        self.assertEqual(saved.count("[Device]"), 1)
+        self.assertTrue(saved.endswith(local_device), saved)
+
+    def test_replay_setup_interval_is_saved(self):
+        # Increment the interval from the recording, then quit in setup.
+        stopped, _ = self.run_interface(["-R", self.recording(interval=5000)],
+                                       [F2, RIGHT + DOWN * 2 + b"+", b"q"])
+        self.assertTrue(stopped)
+        self.assertIn("UpdateInterval = 5100", self.read_config())
+
+    def test_missing_config_is_created_for_a_change(self):
+        os.unlink(self.config)
+        stopped, _ = self.run_interface([], [b"q"])
+        self.assertTrue(stopped)
+        self.assertFalse(os.path.exists(self.config))
+        stopped, _ = self.run_interface([], [F2, RIGHT + b"\n", b"q"])
+        self.assertTrue(stopped)
+        self.assertIn("UseColor = false", self.read_config())
+
+    def test_configuration_through_a_link_is_saved_to_its_target(self):
+        target = self.config + ".target"
+        os.rename(self.config, target)
+        os.symlink(target, self.config)
+        stopped, _ = self.run_interface([], [F2, RIGHT + b"\n", b"q"])
+        self.assertTrue(stopped)
+        self.assertTrue(os.path.islink(self.config))
+        self.assertIn("UseColor = false", self.read_config())
+
+    def test_link_to_a_missing_file_is_not_written_through(self):
+        # Like htop: the link is neither replaced nor followed to create its target
+        os.unlink(self.config)
+        os.symlink("missing.ini", self.config)
+        stopped, output = self.run_interface([], [F2, RIGHT + b"\n", b"q"])
+        self.assertTrue(stopped)
+        self.assertTrue(os.path.islink(self.config))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.config), "missing.ini")))
+        self.assertNotIn(b"Could not save", output)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write a read-only file")
+    def test_read_only_config_is_left_alone(self):
+        os.chmod(self.config, 0o444)
+        stopped, output = self.run_interface([], [F2, RIGHT + b"\n", b"q"])
+        self.assertTrue(stopped)
+        self.assert_unsaved()
+        self.assertNotIn(b"Could not save", output)
+
+    def test_backend_error_does_not_save(self):
+        stopped, output = self.run_interface([], [], env={"NVTOP_TEST_BACKEND_ERROR": "1"}, expected_returncode=1)
+        self.assertTrue(stopped)
+        self.assertIn(b"Test backend failed", output)
+        self.assert_unsaved()
+
+    def test_replay_startup_error_does_not_save(self):
+        for source in (os.path.join(os.path.dirname(self.config), "missing"), self.config):
+            with self.subTest(source=source):
+                stopped, _ = self.run_interface(["-R", source], [], expected_returncode=1, wait_for_gpu=False)
+                self.assertTrue(stopped)
+                self.assert_unsaved()
+
+    def test_replay_read_error_does_not_save(self):
+        recording = self.recording(interval=50, join=True)
+        stopped, output = self.run_interface(["-R", recording], [],
+                                             env={"NVTOP_TEST_REPLAY_READ_ERROR": recording}, expected_returncode=1)
+        self.assertTrue(stopped)
+        self.assertIn(b"Reading the replay failed", output)
+        self.assert_unsaved()
+
+    def test_no_devices_does_not_save(self):
+        stopped, output = self.run_interface([], [], env={"NVTOP_TEST_NO_GPUS": "1"}, wait_for_gpu=False)
+        self.assertTrue(stopped)
+        self.assertIn(b"No GPU to monitor", output)
+        self.assert_unsaved()
+
+    def test_snapshot_modes_do_not_save(self):
+        result = subprocess.run([NVTOP, "-c", self.config, "-s", "-d", "1"],
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_unsaved()
+        process = subprocess.Popen([NVTOP, "-c", self.config, "-l", "-d", "1"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+            process.send_signal(signal.SIGINT)
+            _, errors = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assert_unsaved()
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=5)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write in a read-only directory")
+    def test_save_failure_is_reported_after_terminal_is_restored(self):
+        # The file may be replaced, but not its directory written once started
+        directory = os.path.dirname(self.config)
+        self.addCleanup(os.chmod, directory, 0o700)
+        stopped, output = self.run_interface([], [F2, RIGHT + b"\n", lambda: os.chmod(directory, 0o500), b"q"])
+        self.assertTrue(stopped)
+        self.assert_unsaved()
+        restored = output.find(b"\x1b[?1049l")
+        diagnostic = output.find(b"Could not save the configuration")
+        self.assertGreaterEqual(restored, 0)
+        self.assertGreater(diagnostic, restored)
 
 
 if __name__ == "__main__":

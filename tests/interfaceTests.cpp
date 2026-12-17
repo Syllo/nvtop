@@ -22,9 +22,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <iostream>
+#include <iterator>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -1139,8 +1142,7 @@ TEST(InterfaceOptions, GroupedLayoutDefaultAndConfig) {
     ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
     EXPECT_EQ(options.group_headers_with_plots, grouped);
   }
-  free(options.gpu_specific_opts);
-  free(options.config_file_location);
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1188,8 +1190,7 @@ TEST(InterfaceOptions, PanelVisibilityConfigPreservesMetrics) {
   ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
   EXPECT_TRUE(options.hide_device_headers);
   EXPECT_TRUE(options.hide_plots);
-  free(options.gpu_specific_opts);
-  free(options.config_file_location);
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1262,67 +1263,217 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
-// In replay mode, the interval of -d or of the replay is not saved: the
-// configuration keeps its own
-TEST(InterfaceOptions, SavedUpdateIntervalConfig) {
+// The command line changes options for the run only: saving keeps those of
+// the configuration, unless changed during the run. Nothing is written when
+// nothing changed.
+TEST(InterfaceOptions, CommandLineOptionsAreNotSaved) {
   char config_path[] = "interface-options-XXXXXX";
   int fd = mkstemp(config_path);
   ASSERT_NE(fd, -1);
   close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fprintf(config, "[GeneralOption]\nUpdateInterval = 2000\nUseColor = true\nShowHostname = false\n");
+  fclose(config);
 
+  struct gpu_info gpu = {};
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
   nvtop_interface_option options = {};
-  options.config_file_location = config_path;
-  interface_set_process_sort(&options, process_memory);
-  options.process_fields_displayed = process_default_displayed_field();
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  interface_options_keep_configuration(1, &options);
+  // -d, --no-color and NVTOP_HOSTNAME
   options.update_interval = 100;
-  options.saved_update_interval = 2000;
-  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
-  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-  EXPECT_EQ(options.update_interval, 2000);
-  // Otherwise, the interval shown is saved
-  options.update_interval = 300;
-  options.saved_update_interval = 0;
-  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
-  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-  EXPECT_EQ(options.update_interval, 300);
-  // One changed in the setup window is saved, also in replay mode
-  options.update_interval = 400;
-  options.saved_update_interval = 2000;
-  options.update_interval_edited = true;
-  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
-  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-  EXPECT_EQ(options.update_interval, 400);
+  options.use_color = false;
+  options.show_hostname = true;
+  interface_options_keep_command_line(1, &options);
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  struct stat config_stat;
+  ASSERT_EQ(stat(config_path, &config_stat), 0);
+  EXPECT_EQ(config_stat.st_size, (off_t)strlen("[GeneralOption]\nUpdateInterval = 2000\nUseColor = true\n"
+                                                "ShowHostname = false\n"));
 
+  // A preference changed during the run is saved, the others stay those of
+  // the configuration. An interval that a replay follows is not saved.
+  options.temperature_in_fahrenheit = !options.temperature_in_fahrenheit;
+  options.update_interval = 300;
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  nvtop_interface_option loaded = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &loaded));
+  EXPECT_EQ(loaded.temperature_in_fahrenheit, options.temperature_in_fahrenheit);
+  EXPECT_EQ(loaded.update_interval, 2000);
+  EXPECT_TRUE(loaded.use_color);
+  EXPECT_FALSE(loaded.show_hostname);
+
+  // The setup window replaces what the command line set, even when it ends at
+  // the same value
+  for (unsigned i = 0; i < 2; ++i) {
+    nvtop_interface_option before = interface_options_before_setup_change(1, &options);
+    options.use_color = !options.use_color;
+    interface_options_note_setup_change(1, &before, &options);
+  }
+  options.update_interval = 400;
+  options.update_interval_edited = true;
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &loaded));
+  EXPECT_FALSE(loaded.use_color);
+  EXPECT_EQ(loaded.update_interval, 400);
+  EXPECT_FALSE(loaded.show_hostname);
+
+  free_interface_options_internals(&options);
+  free_interface_options_internals(&loaded);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
-// F12 saves whether the hostname is shown as configured or chosen in the
-// setup window, not as NVTOP_HOSTNAME turned it on for the run
-TEST(InterfaceOptions, SavedShowHostnameConfig) {
+// Which devices are monitored is saved only once changed in the setup window:
+// nvtop monitoring a device when none of those present is monitored is for the
+// run. A filter confirmed in the setup window is saved, even at the value of
+// the command line.
+TEST(InterfaceOptions, RunOnlyChangesOfDevicesAndFilters) {
   char config_path[] = "interface-options-XXXXXX";
   int fd = mkstemp(config_path);
   ASSERT_NE(fd, -1);
   close(fd);
+  static const char configured[] = "[ProcessListOption]\nFilterUser = demo\n\n"
+                                   "[Device]\nPdev = 0000:01:00.0\nMonitor = false\n";
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs(configured, config);
+  fclose(config);
 
-  nvtop_interface_option options = {};
-  options.config_file_location = config_path;
-  interface_set_process_sort(&options, process_memory);
-  options.process_fields_displayed = process_default_displayed_field();
-  options.show_hostname = true;
-  options.saved_show_hostname = false;
-  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
-  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-  EXPECT_FALSE(options.show_hostname);
-  EXPECT_FALSE(options.saved_show_hostname);
-  options.show_hostname = true;
-  options.saved_show_hostname = true;
-  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
-  options.show_hostname = false;
-  options.saved_show_hostname = false;
-  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-  EXPECT_TRUE(options.show_hostname);
-  EXPECT_TRUE(options.saved_show_hostname);
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {}, loaded = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  ASSERT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  interface_options_keep_configuration(1, &options);
+  ASSERT_TRUE(interface_set_filter_user(&options, "root")); // --user root
+  interface_options_keep_command_line(1, &options);
+  // As interface_check_and_fix_monitored_gpus does, with no device monitored
+  options.gpu_specific_opts[0].doNotMonitor = false;
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  struct stat config_stat;
+  ASSERT_EQ(stat(config_path, &config_stat), 0);
+  EXPECT_EQ(config_stat.st_size, (off_t)strlen(configured));
 
+  // Confirmed in the setup window at the value of --user
+  interface_options_note_filter_user_choice(&options);
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &loaded));
+  EXPECT_STREQ(loaded.filter_user_name, "root");
+  EXPECT_TRUE(loaded.gpu_specific_opts[0].doNotMonitor);
+
+  // Monitored from the setup window
+  nvtop_interface_option before = interface_options_before_setup_change(1, &options);
+  options.gpu_specific_opts[0].doNotMonitor = true;
+  interface_options_note_setup_change(1, &before, &options);
+  before = interface_options_before_setup_change(1, &options);
+  options.gpu_specific_opts[0].doNotMonitor = false;
+  interface_options_note_setup_change(1, &before, &options);
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &loaded));
+  EXPECT_FALSE(loaded.gpu_specific_opts[0].doNotMonitor);
+
+  free_interface_options_internals(&options);
+  free_interface_options_internals(&loaded);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The [Device] sections of the devices not loaded are saved back, and with
+// foreign devices (replay) none is applied nor replaced. They are parsed as
+// those of the devices loaded: invalid values are dropped, as is a section
+// without any valid key, and one that chose no plots does not get some.
+static const char other_devices_config[] =
+    "[Device]\nPdev = 0000:01:00.0\nMonitor = false\n\n"
+    "[Device]\nPdev = 0000:02:00.0\nMonitor = false\nShownInfo = temperature\nShownInfo = bogus\n\n"
+    // No valid key
+    "[Device]\nPdev = 0000:03:00.0\nMonitor = maybe\nUnknown = value\n\n"
+    // Twice, merged as for a device loaded
+    "[Device]\nPdev = 0000:05:00.0\nShownInfo = temperature\n\n"
+    "[Device]\nPdev = 0000:05:00.0\nMonitor = false\nShownInfo = fanSpeed\n\n"
+    "[Device]\nPdev = 0000:06:00.0\nShownInfo = none\nShowSystemMemory = true\n\n"
+    // Too long to be the address of a device
+    "[Device]\nPdev = 0000:07:00.0.too.long\nMonitor = false\n\n"
+    "[Device]\nPdev = 0000:04:00.0\nMonitor = false\n";
+
+TEST(InterfaceOptions, OtherDeviceSectionsAreKept) {
+  char config_path[] = "interface-options-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  for (bool foreign : {false, true}) {
+    SCOPED_TRACE(foreign ? "foreign" : "local");
+    // The same configuration for both, as saving rewrites it
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fputs(other_devices_config, config);
+    fclose(config);
+    struct gpu_info gpu = {};
+    snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+    LIST_HEAD(devices);
+    list_add_tail(&gpu.list, &devices);
+    nvtop_interface_option options = {};
+    alloc_interface_options_internals(config_path, 1, &devices, &options);
+    options.foreign_devices = foreign;
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+    EXPECT_EQ(options.gpu_specific_opts[0].doNotMonitor, !foreign);
+    options.process_fields_displayed = process_default_displayed_field();
+    options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+    ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+    free_interface_options_internals(&options);
+
+    std::ifstream saved_file(config_path);
+    std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+    EXPECT_NE(saved.find("Pdev = 0000:01:00.0\nMonitor = false\n"), std::string::npos);
+    EXPECT_NE(saved.find("Pdev = 0000:02:00.0\nMonitor = false\nShowSystemMemory = false\nShownInfo = temperature\n"),
+              std::string::npos);
+    EXPECT_EQ(saved.find("bogus"), std::string::npos);
+    EXPECT_EQ(saved.find("0000:03:00.0"), std::string::npos);
+    EXPECT_NE(saved.find("Pdev = 0000:05:00.0\nMonitor = false\nShowSystemMemory = false\nShownInfo = temperature\n"
+                         "ShownInfo = fanSpeed\n"),
+              std::string::npos);
+    EXPECT_NE(saved.find("Pdev = 0000:06:00.0\nMonitor = true\nShowSystemMemory = true\nShownInfo = none\n"),
+              std::string::npos);
+    EXPECT_EQ(saved.find("too.long"), std::string::npos);
+    // Last, and without plots
+    const std::string last = "Pdev = 0000:04:00.0\nMonitor = false\nShowSystemMemory = false\n";
+    ASSERT_GE(saved.size(), last.size()) << saved;
+    EXPECT_EQ(saved.compare(saved.size() - last.size(), last.size(), last), 0) << saved;
+    size_t sections = 0;
+    for (size_t at = saved.find("[Device]"); at != std::string::npos; at = saved.find("[Device]", at + 1))
+      ++sections;
+    EXPECT_EQ(sections, 5u);
+  }
+
+  // Nothing changed during the run: the configuration is left as written
+  for (bool foreign : {false, true}) {
+    SCOPED_TRACE(foreign ? "foreign, unchanged" : "local, unchanged");
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fputs(other_devices_config, config);
+    fclose(config);
+    struct gpu_info gpu = {};
+    snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+    LIST_HEAD(devices);
+    list_add_tail(&gpu.list, &devices);
+    nvtop_interface_option options = {};
+    alloc_interface_options_internals(config_path, 1, &devices, &options);
+    options.foreign_devices = foreign;
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+    interface_options_keep_configuration(1, &options);
+    interface_options_keep_command_line(1, &options);
+    ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+    free_interface_options_internals(&options);
+    std::ifstream saved_file(config_path);
+    std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(saved, other_devices_config);
+  }
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1487,7 +1638,6 @@ TEST(InterfaceOptions, HiddenUsersConfig) {
   // The full 255-character setting must survive the INI parser's line buffer.
   std::string longest(sizeof(options.hide_user_names) - 1, 'a');
   ASSERT_TRUE(interface_set_hidden_users(&options, longest.c_str()));
-  interface_keep_process_filters_for_saving(&options); // As setup does.
   ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
   options.hide_user_names[0] = '\0';
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
@@ -1578,11 +1728,13 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   ASSERT_TRUE(options.show_graphical_processes);
   ASSERT_FALSE(options.show_compute_processes);
+  interface_options_keep_configuration(0, &options);
   // Override the filters as -t compute, --user alice and -U demo do.
   options.show_graphical_processes = false;
   options.show_compute_processes = true;
   ASSERT_TRUE(interface_set_filter_user(&options, "alice"));
   ASSERT_TRUE(interface_set_hidden_users(&options, "demo"));
+  interface_options_keep_command_line(0, &options);
   ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
   // The overrides stay in effect for this run.
   EXPECT_FALSE(options.show_graphical_processes);
@@ -1595,6 +1747,8 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   EXPECT_FALSE(options.show_compute_processes);
   EXPECT_STREQ(options.filter_user_name, "bob");
   EXPECT_STREQ(options.hide_user_names, "root");
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 

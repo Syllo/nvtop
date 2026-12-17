@@ -182,6 +182,7 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
 
   gpuinfo_populate_static_infos(&monitoredGpus);
   apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
+  interface_options_keep_command_line(allDevCount, &allDevicesOptions);
   unsigned numMonitoredGpus =
       interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
 
@@ -192,10 +193,8 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
 
   if (allDevicesOptions.show_startup_messages) {
     bool dont_show_again = show_information_messages(numWarningMessages, warningMessages);
-    if (dont_show_again) {
+    if (dont_show_again)
       allDevicesOptions.show_startup_messages = false;
-      save_interface_options_to_config_file(allDevCount, &allDevicesOptions);
-    }
   }
 
   struct nvtop_interface *interface =
@@ -237,7 +236,7 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
     handle_input_key(input_char, interface);
   }
 
-  clean_ncurses(interface);
+  clean_ncurses(interface, !gpuinfo_exit_request());
   gpuinfo_shutdown_info_extraction(&monitoredGpus);
 
   if (gpuinfo_exit_request()) {

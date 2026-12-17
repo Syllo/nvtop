@@ -69,12 +69,9 @@ typedef struct nvtop_interface_option_struct {
   unsigned process_sort_count;                     // Number of active sort keys
   bool sort_descending_order;                       // Sort in descending order
   int update_interval;                              // Interval between interface update in milliseconds
-  // When positive, what the configuration file gets in place of
-  // update_interval: in replay mode, the interval of the configuration,
-  // rather than that of -d or of the replay
-  int saved_update_interval;
-  // The update interval was changed in the setup window: it is kept, and
-  // saved in place of saved_update_interval
+  // The update interval was changed in the setup window: a replay keeps it,
+  // and it is saved in place of that of the configuration. Neither -d nor a
+  // replay following the interval of its stream changes what is saved.
   bool update_interval_edited;
   // In replay mode, the interval of the stream replayed, 0 when unknown or
   // when not replaying: the interface refreshes no more often, as nothing
@@ -89,15 +86,9 @@ typedef struct nvtop_interface_option_struct {
   // Show the name of this machine at the end of the shortcut bar. A replay
   // always shows what it replays.
   bool show_hostname;
-  // What F12 saves for show_hostname: that of the configuration, or the one
-  // chosen in the setup window, not the one NVTOP_HOSTNAME turned on
-  bool saved_show_hostname;
   // Clicks and the wheel act on the interface. Capturing the mouse leaves the
   // terminal's own text selection to Shift and drag.
   bool mouse_support;
-  // What F12 saves for mouse_support: that of the configuration, or the one
-  // chosen in the setup window, not the one --no-mouse turned off
-  bool saved_mouse_support;
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
   // The processes come from another system (replay): their PIDs are not those
   // of local processes, so nothing may signal them or compare them with the
@@ -107,15 +98,6 @@ typedef struct nvtop_interface_option_struct {
   bool show_compute_processes;                      // Show the processes doing compute work
   char filter_user_name[64];                        // Show only this user processes, empty string for all users
   char hide_user_names[256];                        // Comma separated users whose processes are hidden
-  // The process filters F12 saves, as loaded from the configuration file or set
-  // in setup. The command line filters only override the fields above for the
-  // current run, so they are never saved.
-  struct {
-    bool show_graphical_processes;
-    bool show_compute_processes;
-    char filter_user_name[64];
-    char hide_user_names[256];
-  } saved_process_filters;
   bool has_monitored_set_changed;                   // True if the set of monitored gpu was modified through the interface
   bool has_gpu_info_bar;                            // Show the dynamic GPU parameters (clock domains, NVLink errors)
   bool has_all_info_bar;                            // Show the static specs and the secondary clock domains
@@ -129,6 +111,12 @@ typedef struct nvtop_interface_option_struct {
   struct nvtop_meter_levels meter_levels;               // Where the graphical meters turn yellow, then red
   bool meter_effective_load;                            // Overlay the effective load on the utilization meter
   enum nvtop_sriov_details sriov_details;               // SR-IOV virtual functions in the device headers
+  // The devices are not those of this machine (replay): the [Device] sections
+  // of the configuration are neither applied to them nor replaced by theirs
+  bool foreign_devices;
+  // What the configuration held, so that saving writes only the preferences
+  // changed during the run. NULL until needed.
+  struct nvtop_config_state *config_state;
 } nvtop_interface_option;
 
 inline bool plot_isset_draw_info(enum plot_information check_info, plot_info_to_draw to_draw) {
@@ -171,7 +159,25 @@ void alloc_interface_options_internals(char *config_file_location, unsigned num_
 unsigned interface_check_and_fix_monitored_gpus(unsigned num_devices, struct list_head *monitoredGpus,
                                                 struct list_head *nonMonitoredGpus, nvtop_interface_option *options);
 
+// Frees what alloc_interface_options_internals and the configuration file
+// allocated
+void free_interface_options_internals(nvtop_interface_option *options);
+
+// The [Device] sections of devices that are not among those of options, or
+// all of them with foreign_devices, are kept to be saved back. They are read
+// as those of the devices of options: only the keys and values recognized
+// are kept, sections of the same device are merged, and a section without
+// any valid key is dropped.
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
+
+// Remember the options as the configuration gave them, before the command
+// line changes some for the run
+void interface_options_keep_configuration(unsigned num_devices, nvtop_interface_option *options);
+
+// Remember the options once the command line changed them for the run. When
+// saving, an option still at the value the command line gave gets that of
+// the configuration back: only the changes made during the run are saved.
+void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_option *options);
 
 // Normalize a comma separated list of nonempty names without internal whitespace.
 // Empty input clears the list. Invalid or overlong input leaves it unchanged.
@@ -185,9 +191,6 @@ int interface_effective_update_interval(const nvtop_interface_option *options);
 // Empty input shows all users. A name with whitespace, control characters or
 // too long to fit leaves the option unchanged and returns false.
 bool interface_set_filter_user(nvtop_interface_option *options, const char *input);
-
-// Make the process filters in effect the ones F12 saves.
-void interface_keep_process_filters_for_saving(nvtop_interface_option *options);
 
 void interface_set_process_sort(nvtop_interface_option *options, enum process_field field);
 
@@ -204,6 +207,24 @@ void interface_move_process_sort(nvtop_interface_option *options, enum process_f
 // Remove hidden/invalid/duplicate keys and choose a default if none remain.
 void interface_normalize_process_sort(nvtop_interface_option *options, process_field_displayed displayed_fields);
 
+// The setup window sets the preferences to save, also those the command line
+// changed for the run. Around a change in the setup window, take a copy of
+// the options before, then note what changed, which frees the copy.
+nvtop_interface_option interface_options_before_setup_change(unsigned num_devices,
+                                                             const nvtop_interface_option *options);
+void interface_options_note_setup_change(unsigned num_devices, nvtop_interface_option *before,
+                                         const nvtop_interface_option *after);
+
+// A text option confirmed in the setup window is the one to save, also when
+// it is the value the command line gave
+void interface_options_note_filter_user_choice(nvtop_interface_option *options);
+void interface_options_note_hidden_users_choice(nvtop_interface_option *options);
+
+// Write the configuration file if a preference changed since
+// interface_options_keep_configuration, or unconditionally without it. Like
+// htop, the file is only written when it is a regular file of this user that
+// the user may write, or does not exist yet, and it is replaced at once.
+// Returns false, after telling why on stderr, when writing failed.
 bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop_interface_option *options);
 
 inline bool process_is_field_displayed(enum process_field field, process_field_displayed fields_displayed) {

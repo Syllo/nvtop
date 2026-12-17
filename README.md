@@ -189,7 +189,6 @@ Use these keys to control the interface:
 | `F2` | Open setup to choose devices, charts, and display options |
 | `F6` | Change the process sort order |
 | `F9` | Send a signal to the selected process |
-| `F12` | Save preferences for future runs |
 | `F10`, `q`, or `Esc` | Quit |
 
 The mouse works too: click a shortcut in the bottom bar, click a process to
@@ -205,10 +204,11 @@ Each device header sits above its chart by default. Header and chart groups
 stack vertically, or share a row when the terminal is too short. To restore
 the layout with all headers above all charts, open **F2 → General** and disable
 **Group device headers with their plots**. The layout changes when you leave
-setup; **F12** saves the choice for future runs. When the terminal is too
-narrow for one header per chart, the headers of neighbouring charts stack in a
-column above them, in GPU order. Charts are merged only when they cannot fit
-otherwise, and very small terminals keep all headers above the charts.
+setup; the choice is saved automatically when NVTOP exits cleanly. When the
+terminal is too narrow for one header per chart, the headers of neighbouring
+charts stack in a column above them, in GPU order. Charts are merged only when
+they cannot fit otherwise, and very small terminals keep all headers above the
+charts.
 
 If headers or plots look misplaced, use the optional simulated
 [layout preview to reproduce and report the problem](#reporting-layout-problems).
@@ -220,9 +220,9 @@ to show for the run.
 
 To hide panels, enable **Hide device headers** or **Hide plots** in
 **F2 → General**, or **Don't display the process list** in **F2 → Processes**.
-The layout updates when you leave setup; **F12** saves the settings. Hiding
-plots preserves your selected metrics so they return when you show plots again,
-with their history starting over.
+The layout updates when you leave setup; the settings are saved on a clean exit.
+Hiding plots preserves your selected metrics so they return when you show plots
+again, with their history starting over.
 The command-line equivalents are `--no-headers`, `-p` / `--no-plot`, and
 `-P` / `--no-processes`.
 
@@ -248,8 +248,16 @@ automatically when the locale is not UTF-8, on the Linux console, or when it
 was built without wide-character ncurses. The legacy bars are also used with
 `--no-color` or on terminals with fewer than 8 colors.
 
-Preferences saved with `F12` are stored in `$XDG_CONFIG_HOME/nvtop/interface.ini`
-(usually `~/.config/nvtop/interface.ini`); use `-c` to choose another file.
+Preferences changed during a run are saved automatically when the interactive
+monitor or replay exits cleanly, including when a replay reaches its end. They
+are stored in `$XDG_CONFIG_HOME/nvtop/interface.ini` (usually
+`~/.config/nvtop/interface.ini`); use `-c` to choose another file. Changes made
+in setup are kept for future runs. Command-line options, `NVTOP_HOSTNAME` and
+the replay's refresh interval apply to the current run only: they do not
+replace the saved settings unless you change the corresponding option in setup.
+The settings of GPUs that are not present are kept, and a replay leaves those
+of the local GPUs untouched. Snapshot modes (`-s` and `-l`) and the layout
+preview do not save interface preferences.
 
 ![NVTOP Setup Window](screenshot/Nvtop-config.png)
 

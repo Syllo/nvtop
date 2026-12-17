@@ -329,6 +329,8 @@ static void install_signal_handlers(void) {
 void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDevCount, struct list_head *monitoredGpus,
                              nvtop_interface_option *allDevicesOptions) {
   alloc_interface_options_internals(cli->custom_config_file_path, allDevCount, monitoredGpus, allDevicesOptions);
+  // The [Device] sections of the configuration are those of this machine
+  allDevicesOptions->foreign_devices = cli->replay_path != NULL;
   load_interface_options_from_config_file(allDevCount, allDevicesOptions);
   struct gpu_info *dev;
   unsigned dev_idx = 0;
@@ -350,9 +352,12 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
         process_remove_field_to_display(process_field_count, allDevicesOptions->process_fields_displayed);
   }
   interface_normalize_process_sort(allDevicesOptions, allDevicesOptions->process_fields_displayed);
+  interface_options_keep_configuration(allDevCount, allDevicesOptions);
+  // The command line only changes the options of this run: saving keeps those
+  // of the configuration, unless changed during the run. A new option set
+  // here must be listed in RUN_ONLY_OPTIONS, see interface_options.c.
   if (cli->no_color)
     allDevicesOptions->use_color = false;
-  // For this run: F12 saves the choice of the configuration, or of the setup window
   if (cli->no_mouse)
     allDevicesOptions->mouse_support = false;
   if (cli->hide_plot)
@@ -378,8 +383,7 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
   }
   if (cli->reverse_plot_direction)
     allDevicesOptions->plot_left_to_right = true;
-  // A name given to this machine is shown, for this run: F12 saves the
-  // choice of the configuration, or of the setup window
+  // A name given to this machine is shown, for this run
   if (hostname_overridden())
     allDevicesOptions->show_hostname = true;
   if (cli->legacy_plot)
@@ -388,8 +392,6 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
     allDevicesOptions->meter_style = nvtop_meter_style_legacy;
   if (cli->use_fahrenheit)
     allDevicesOptions->temperature_in_fahrenheit = true;
-  if (cli->replay_path)
-    allDevicesOptions->saved_update_interval = allDevicesOptions->update_interval;
   if (cli->update_interval_set)
     allDevicesOptions->update_interval = cli->update_interval;
   allDevicesOptions->has_gpu_info_bar = allDevicesOptions->has_gpu_info_bar || cli->show_gpu_info_bar;
@@ -424,7 +426,7 @@ void handle_input_key(int input_char, struct nvtop_interface *interface) {
     else if (next != ERR)
       return;
   }
-  unsigned flags = interface_input_allow_signal | interface_input_allow_save;
+  unsigned flags = interface_input_allow_signal;
   // A click can stand for a key, ESC included, which is then alone
   input_char = interface_decode_key(input_char, interface);
   if (interface_dispatch_key(input_char, interface, flags) == interface_input_quit)

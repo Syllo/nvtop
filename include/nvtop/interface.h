@@ -32,7 +32,9 @@ struct nvtop_interface;
 struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned num_devices, unsigned largest_device_name,
                                           nvtop_interface_option options);
 
-void clean_ncurses(struct nvtop_interface *interface);
+// Restore the terminal and free the interface. Save preferences on a clean
+// exit; leave save_options false for errors, layout rebuilds and the preview.
+void clean_ncurses(struct nvtop_interface *interface, bool save_options);
 
 // Whether the interface can take more devices now: not while the setup
 // window, which lists them, is open
@@ -79,13 +81,12 @@ enum interface_input_result {
 // Interface shortcuts some modes disable, such as the layout preview.
 enum interface_input_flags {
   interface_input_allow_signal = 1u << 0, // F9 opens the signal window
-  interface_input_allow_save = 1u << 1,   // F12 saves the configuration
 };
 
 // Applies a key, decoded by interface_decode_key, to the interface, text
 // entries included. Text editors consume keys first, then quit and resize
 // actions, then shortcuts.
-// F9 and F12 only apply when the flags allow them.
+// F9 only applies when the flags allow it.
 enum interface_input_result interface_dispatch_key(int key, struct nvtop_interface *interface, unsigned flags);
 
 bool is_escape_for_quit(struct nvtop_interface *inter);
@@ -105,9 +106,8 @@ bool interface_is_typing_text(const struct nvtop_interface *interface);
 // stream replayed if longer
 int interface_update_interval(const struct nvtop_interface *interface);
 // The interval chosen, in milliseconds: the interface refreshes at it from
-// now on, or at that of the stream replayed if longer. What the
-// configuration saves is saved_update_interval, when set and the interval
-// was not changed in the setup window.
+// now on, or at that of the stream replayed if longer. The configuration
+// saves it only once changed in the setup window.
 void interface_set_update_interval(struct nvtop_interface *interface, int interval);
 // Whether the update interval was changed in the setup window
 bool interface_update_interval_edited(const struct nvtop_interface *interface);

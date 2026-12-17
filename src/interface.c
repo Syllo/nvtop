@@ -168,7 +168,6 @@ void interface_set_shortcut_bar_label(const char *label) {
 
 void interface_toggle_show_hostname(struct nvtop_interface *interface) {
   interface->options.show_hostname = !interface->options.show_hostname;
-  interface->options.saved_show_hostname = interface->options.show_hostname;
   nvtop_hostname_changed = true;
 }
 
@@ -224,7 +223,6 @@ static void apply_mouse_support(const struct nvtop_interface *interface) {
 
 void interface_toggle_mouse_support(struct nvtop_interface *interface) {
   interface->options.mouse_support = !interface->options.mouse_support;
-  interface->options.saved_mouse_support = interface->options.mouse_support;
   apply_mouse_support(interface);
 }
 
@@ -1023,11 +1021,12 @@ void apply_plot_colors(const unsigned char plot_color_idx[MAX_LINES_PER_PLOT]) {
   initialize_colors(plot_color_idx);
 }
 
-void clean_ncurses(struct nvtop_interface *interface) {
+void clean_ncurses(struct nvtop_interface *interface, bool save_options) {
   endwin();
+  if (save_options)
+    save_interface_options_to_config_file(interface->total_dev_count, &interface->options);
   delete_all_windows(interface);
-  free(interface->options.gpu_specific_opts);
-  free(interface->options.config_file_location);
+  free_interface_options_internals(&interface->options);
   free(interface->devices_win);
   free(interface->applied_gpu_opts);
   interface_free_ring_buffer(&interface->saved_data_ring);
@@ -2841,10 +2840,10 @@ static void update_process_option_win(struct nvtop_interface *interface) {
 }
 
 static const char *option_selection_hidden[] = {
-    "Setup", "Filter", "Sort", "Kill", "Quit", "Save Config",
+    "Setup", "Filter", "Sort", "Kill", "Quit",
 };
 static const char *option_selection_hidden_num[] = {
-    "2", "4", "6", "9", "10", "12",
+    "2", "4", "6", "9", "10",
 };
 
 static const char *option_selection_sort[][2] = {
@@ -3470,7 +3469,11 @@ bool interface_is_typing_text(const struct nvtop_interface *interface) {
 
 void interface_key(int keyId, struct nvtop_interface *interface) {
   if (interface->setup_win.visible) {
+    // What the setup window changes is saved, also over the command line
+    nvtop_interface_option before =
+        interface_options_before_setup_change(interface->total_dev_count, &interface->options);
     handle_setup_win_keypress(keyId, interface);
+    interface_options_note_setup_change(interface->total_dev_count, &before, &interface->options);
     return;
   }
   if (interface->process.option_window.state == nvtop_option_state_filter) {
@@ -3489,9 +3492,6 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     if (interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible) {
       show_setup_window(interface);
     }
-    break;
-  case KEY_F(12):
-    save_interface_options_to_config_file(interface->total_dev_count, &interface->options);
     break;
   case KEY_F(9):
     // Nothing to kill on the row of an SR-IOV VF, nor among imported processes
@@ -3847,11 +3847,6 @@ enum interface_input_result interface_dispatch_key(int key, struct nvtop_interfa
       return interface_input_ignored;
     interface_key(key, interface);
     return interface_input_handled;
-  case KEY_F(12):
-    if (!(flags & interface_input_allow_save))
-      return interface_input_ignored;
-    interface_key(key, interface);
-    return interface_input_handled;
   default:
     interface_key(key, interface);
     return interface_input_handled;
@@ -3937,7 +3932,7 @@ static void rebuild_interface(struct nvtop_interface **interface, nvtop_interfac
   char filter[sizeof((*interface)->process.filter)];
   memcpy(filter, (*interface)->process.filter, sizeof(filter));
   struct text_entry_position filter_position = (*interface)->process.filter_position;
-  clean_ncurses(*interface);
+  clean_ncurses(*interface, false);
   // Taken by the refresh of initialize_curses, before the windows are drawn
   if (blank_screen)
     clear();

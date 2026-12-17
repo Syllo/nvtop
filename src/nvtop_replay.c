@@ -650,6 +650,7 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
       allDevicesOptions.update_interval = (int)first.update_interval;
   }
   apply_system_memory_option(cli, allDevCount, &allDevicesOptions);
+  interface_options_keep_command_line(allDevCount, &allDevicesOptions);
   unsigned numMonitoredGpus =
       interface_check_and_fix_monitored_gpus(allDevCount, &monitoredGpus, &nonMonitoredGpus, &allDevicesOptions);
   nvtop_probe_ecc_list(&monitoredGpus);
@@ -750,13 +751,13 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
     }
   }
 
-  clean_ncurses(interface);
+  int status = input.read_errno || out_of_memory ? EXIT_FAILURE : EXIT_SUCCESS;
+  clean_ncurses(interface, status == EXIT_SUCCESS);
   if (ended)
     fprintf(stderr, "The replay of %s ended\n", replay_source_name(&input));
   if (out_of_memory)
     fprintf(stderr, "Cannot allocate the devices that joined the replay\n");
   replay_report(&input);
-  int status = input.read_errno || out_of_memory ? EXIT_FAILURE : EXIT_SUCCESS;
   for (unsigned i = 0; i < allDevCount; ++i)
     snapshot_clear_device(&devices[i]);
   free(devices);

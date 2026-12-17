@@ -58,7 +58,7 @@ enum setup_general_options {
 };
 
 static const char *setup_general_option_description[setup_general_options_count] = {
-    "Disable color (requires save and restart)",
+    "Disable color (requires restart)",
     "Show support messages on startup",
     "Update interval (seconds)",
     "Group device headers with their plots",
@@ -1128,13 +1128,13 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
   wnoutrefresh(interface->setup_win.single);
 }
 
-static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrow keys", "+/-", "F12"};
+static const char *setup_window_shortcuts[] = {"Enter", "ESC", "Arrow keys", "+/-"};
 // The key a click on the shortcut stands for, ERR for none: the arrows and +/-
 // are two keys each
-static const int setup_window_shortcut_keys[] = {'\n', 27, ERR, ERR, KEY_F(12)};
+static const int setup_window_shortcut_keys[] = {'\n', 27, ERR, ERR};
 
 static const char *setup_window_shortcut_description[] = {"Toggle", "Exit", "Navigate Menu",
-                                                          "Increment/Decrement Values", "Save Config"};
+                                                          "Increment/Decrement Values"};
 
 // The field under the cursor in the Sort by list, which shows the displayed fields.
 static bool selected_sort_by_field(const struct nvtop_interface *interface, enum process_field *selected) {
@@ -1235,13 +1235,10 @@ static void handle_text_option_input(int key, struct nvtop_interface *interface)
                               : !interface_set_filter_user(&interface->options, setup->text_edit);
     if (setup->text_invalid)
       break;
-    // Filters set in setup are saved, replacing any command line override.
     if (setup->text_option == setup_proc_list_hide_users)
-      memcpy(interface->options.saved_process_filters.hide_user_names, interface->options.hide_user_names,
-             sizeof(interface->options.saved_process_filters.hide_user_names));
+      interface_options_note_hidden_users_choice(&interface->options);
     else
-      memcpy(interface->options.saved_process_filters.filter_user_name, interface->options.filter_user_name,
-             sizeof(interface->options.saved_process_filters.filter_user_name));
+      interface_options_note_filter_user_choice(&interface->options);
     setup->editing_text = false;
     break;
   default:
@@ -1554,11 +1551,8 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
                 (enum nvtop_process_tree)((interface->options.process_tree + 1) % nvtop_process_tree_count);
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_graphical) {
             interface->options.show_graphical_processes = !interface->options.show_graphical_processes;
-            interface->options.saved_process_filters.show_graphical_processes =
-                interface->options.show_graphical_processes;
           } else if (interface->setup_win.options_selected[0] == setup_proc_list_show_compute) {
             interface->options.show_compute_processes = !interface->options.show_compute_processes;
-            interface->options.saved_process_filters.show_compute_processes = interface->options.show_compute_processes;
           } else if (proc_list_is_text_option(interface->setup_win.options_selected[0])) {
             struct setup_window *setup = &interface->setup_win;
             setup->text_option = setup->options_selected[0];
@@ -1601,9 +1595,6 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
       // The next draw lays the windows out once, after the extra info rows
       // have been updated for any header option changed in the setup window.
       interface->relayout_pending = true;
-      break;
-    case KEY_F(12):
-      save_interface_options_to_config_file(interface->total_dev_count, &interface->options);
       break;
     default:
       break;

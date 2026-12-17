@@ -135,10 +135,11 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       endif()
       set_property(TARGET processFilterCliTests PROPERTY C_STANDARD 11)
       target_link_libraries(processFilterCliTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+      target_link_options(processFilterCliTests PRIVATE "-Wl,--wrap=read")
       add_sanitizers(processFilterCliTests)
       add_test(NAME ProcessFilterCLI COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/processFilterCliTests.py $<TARGET_FILE:processFilterCliTests>)
-      set_tests_properties(ProcessFilterCLI PROPERTIES TIMEOUT 30)
+      set_tests_properties(ProcessFilterCLI PROPERTIES TIMEOUT 90)
     endif()
     add_test(NAME LayoutPreview
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/layoutPreviewTests.py
