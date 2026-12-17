@@ -138,6 +138,19 @@ Listing the processes using AMD, Intel and other GPUs driven by in-kernel
 drivers requires snapd from 2026 or newer. With older versions, the devices are
 still monitored but their processes are not shown.
 
+The Snap also holds `nvtop-aggregate`, run as `nvtop.nvtop-aggregate`. Its
+`ssh` sources need access to your SSH keys and configuration:
+
+```bash
+# Allow nvtop-aggregate to read ~/.ssh
+snap connect nvtop:ssh-keys
+nvtop.nvtop-aggregate --log aggregate.log 'ssh -n a nvtop -l' 'ssh -n b nvtop -l' | nvtop -R -
+```
+
+The Snap cannot add hosts to `~/.ssh/known_hosts`: connect to each host once
+with `ssh` outside the Snap first. Its configuration file is
+`~/snap/nvtop/current/.config/nvtop/aggregate.ini`.
+
 ### Conda-forge
 
 ```bash
