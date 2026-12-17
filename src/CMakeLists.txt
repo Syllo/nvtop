@@ -76,12 +76,6 @@ find_package(UDev)
 find_package(Systemd)
 option(USE_LIBUDEV_OVER_LIBSYSTEMD "Use libudev, even if libsystemd is present" OFF)
 
-if(UNIX AND NOT APPLE)
-  target_sources(nvtop PRIVATE info_messages_linux.c)
-elseif(APPLE)
-  target_sources(nvtop PRIVATE info_messages_mac.c)
-endif()
-
 if(NVIDIA_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_nvidia.c)
 endif()

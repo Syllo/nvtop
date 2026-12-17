@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static unsigned layouts;
@@ -103,7 +104,8 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
   if (change != unchanged) {
     interface->setup_win.selected_section = change == hide_headers ? setup_general_selected : setup_header_selected;
     interface->setup_win.indentation_level = 1;
-    interface->setup_win.options_selected[0] = change == dynamic_info ? 3 : 4;
+    // Hide device headers in General, or the info bars in Header
+    interface->setup_win.options_selected[0] = change == static_info ? 4 : 3;
     interface_key('\n', interface);
     CHECK(interface->options.hide_device_headers == (change == hide_headers));
     CHECK(interface->options.has_gpu_info_bar == ((extra_rows > 0) != (change == dynamic_info)));
@@ -177,7 +179,7 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
 
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -223,7 +225,7 @@ static bool check_narrow_title(unsigned devices, bool valid_name) {
   CHECK(getmaxy(interface->plots[0].plot_window) == 5);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -261,7 +263,7 @@ static bool check_nvlink_rows(void) {
   CHECK(strncmp(text, "NVL FL:00003 EE:N/A   CR:00000", strlen("NVL FL:00003 EE:N/A   CR:00000")) == 0);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -308,7 +310,7 @@ static bool check_add_monitored_devices(void) {
   draw_gpu_info_ncurses(monitored_count, &monitored, interface);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -344,7 +346,7 @@ static bool check_add_keeps_memory_plot(void) {
   CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 2 && interface_ring_buffer_get(ring, 0, 0, 0) == 40);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -390,7 +392,7 @@ static bool check_merged_plot_legends(enum nvtop_plot_style style, bool newest_l
   CHECK((mvwinch(plot->win, 6, 44) & A_CHARTEXT) == (ACS_LRCORNER & A_CHARTEXT));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -463,7 +465,7 @@ static bool check_stream_update_interval(void) {
   interface_key(KEY_F(2), interface);
   draw_gpu_info_ncurses(1, &devices, interface);
   char line[256] = {0};
-  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "[ 0.5] Update interval (seconds) (using 2.0, the stream's)"));
   // In milliseconds, not in tenths: with the decimals it needs
   const struct {
@@ -474,7 +476,7 @@ static bool check_stream_update_interval(void) {
   for (unsigned i = 0; i < ARRAY_SIZE(notes); ++i) {
     interface_set_stream_update_interval(interface, notes[i].interval);
     draw_gpu_info_ncurses(1, &devices, interface);
-    mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+    mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
     CHECK(strstr(line, notes[i].note));
   }
   interface_set_update_interval(interface, 500);
@@ -484,7 +486,7 @@ static bool check_stream_update_interval(void) {
   interface_set_update_interval(interface, 2500);
   CHECK(interface_update_interval(interface) == 2500);
   draw_gpu_info_ncurses(1, &devices, interface);
-  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "[ 2.5] Update interval (seconds)") && !strstr(line, "stream"));
   CHECK(interface->setup_win.visible);
   interface_key(KEY_F(2), interface);
@@ -493,7 +495,7 @@ static bool check_stream_update_interval(void) {
   CHECK(strcmp(axis, axis_again) != 0);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   if (config_fd >= 0)
     close(config_fd);
   unlink(config_path);
@@ -539,7 +541,7 @@ static bool check_text_editor(void) {
   CHECK(!interface_is_typing_text(interface));
   CHECK(interface->setup_win.visible);
   CHECK(strcmp(interface->options.hide_user_names, users) == 0);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   interface->options.hide_user_names[0] = '\0';
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(strcmp(interface->options.hide_user_names, users) == 0);
@@ -626,14 +628,16 @@ static bool check_text_editor(void) {
   interface_key(' ', interface);
   interface_key('\n', interface);
   CHECK(!interface->options.hide_user_names[0]);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   snprintf(interface->options.hide_user_names, sizeof(interface->options.hide_user_names), "root");
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(!interface->options.hide_user_names[0]);
 
-  // A --user override applies to this run only: F12 does not save it.
+  // A --user override applies to this run only: saving does not keep it.
+  interface_options_keep_configuration(1, &interface->options);
   snprintf(interface->options.filter_user_name, sizeof(interface->options.filter_user_name), "alice");
-  interface_key(KEY_F(12), interface);
+  interface_options_keep_command_line(1, &interface->options);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(!interface->options.filter_user_name[0]);
 
@@ -658,7 +662,7 @@ static bool check_text_editor(void) {
   CHECK(!interface_is_typing_text(interface));
   CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
   CHECK(!interface->options.hide_user_names[0]);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   interface->options.filter_user_name[0] = '\0';
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
@@ -677,7 +681,7 @@ static bool check_text_editor(void) {
   CHECK(!interface->options.filter_user_name[0]);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   if (config_fd >= 0)
     close(config_fd);
   unlink(config_path);
@@ -841,7 +845,7 @@ static bool check_live_filter_editor(void) {
   CHECK(check_live_filter_view(interface, &devices));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -1012,12 +1016,12 @@ static bool check_process_sorting(void) {
   CHECK(interface->options.process_sort_fields[0] == process_gpu_id);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
 // The hostname shows at the end of the shortcut bar once chosen in the setup
-// window, which F12 saves. A replay always shows its label.
+// window, which is saved on exit. A replay always shows its label.
 static bool check_show_hostname(void) {
   struct nvtop_interface *interface = NULL;
   char config_path[] = "/tmp/nvtop-show-hostname-XXXXXX";
@@ -1033,7 +1037,7 @@ static bool check_show_hostname(void) {
   nvtop_interface_option options = {0};
   alloc_interface_options_internals(config_path, 1, &devices, &options);
   options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
-  CHECK(!options.show_hostname && !options.saved_show_hostname);
+  CHECK(!options.show_hostname);
   interface = initialize_curses(1, 1, 0, options);
   char line[256] = {0};
   draw_gpu_info_ncurses(1, &devices, interface);
@@ -1042,13 +1046,13 @@ static bool check_show_hostname(void) {
   // F2, General, Show the hostname
   interface_key(KEY_F(2), interface);
   interface_key(KEY_RIGHT, interface);
-  for (unsigned i = 0; i < 6; ++i)
+  for (unsigned i = 0; i < 5; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key('\n', interface);
   draw_gpu_info_ncurses(1, &devices, interface);
-  mvwinnstr(interface->setup_win.single, 7, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 6, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "Show the hostname") && line[1] != ' ');
-  CHECK(interface->options.show_hostname && interface->options.saved_show_hostname);
+  CHECK(interface->options.show_hostname);
   interface_key(KEY_F(2), interface);
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
@@ -1064,7 +1068,7 @@ static bool check_show_hostname(void) {
   CHECK(strstr(line, "replaying @other-host"));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   if (config_fd >= 0)
     close(config_fd);
   unlink(config_path);
@@ -1112,7 +1116,7 @@ static bool check_wheel_without_redraw(void) {
   CHECK(interface->process.selected_row == 4);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 #endif
@@ -1154,7 +1158,7 @@ static bool check_no_signal_on_double_click(void) {
   CHECK(interface->process.option_window.selected_row == 1);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -1202,7 +1206,7 @@ static bool check_click_elsewhere_resets_shortcut_double_click(void) {
   CHECK(interface_mouse_event(interface) == KEY_F(4));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -1256,12 +1260,12 @@ static bool check_mouse_event_order_both_ways(void) {
 cleanup:
   interface_set_mouse_event_order(actual);
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 #endif
 
-// The mouse is on by default. Turned off in the setup window, F12 saves it;
+// The mouse is on by default. Turned off in the setup window, saving keeps it;
 // turned off for the run, as --no-mouse does, it is not saved.
 static bool check_mouse_support_saved(void) {
   char config_path[] = "/tmp/nvtop-mouse-support-XXXXXX";
@@ -1272,23 +1276,29 @@ static bool check_mouse_support_saved(void) {
   initialize_gpu(&gpu, 0, 0);
   LIST_HEAD(devices);
   list_add_tail(&gpu.list, &devices);
-  nvtop_interface_option options = {0};
+  nvtop_interface_option options = {0}, loaded = {0};
   alloc_interface_options_internals(config_path, 1, &devices, &options);
-  CHECK(options.mouse_support && options.saved_mouse_support);
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  CHECK(options.mouse_support);
+  interface_options_keep_configuration(1, &options);
   options.mouse_support = false;
+  interface_options_keep_command_line(1, &options);
+  // Nothing else changed: the configuration is left as it was
   CHECK(save_interface_options_to_config_file(1, &options));
-  CHECK(load_interface_options_from_config_file(1, &options));
-  CHECK(options.mouse_support && options.saved_mouse_support);
-  // From the setup window
-  struct nvtop_interface interface = {.options = options};
-  interface_toggle_mouse_support(&interface);
-  CHECK(!interface.options.mouse_support && !interface.options.saved_mouse_support);
-  CHECK(save_interface_options_to_config_file(1, &interface.options));
-  CHECK(load_interface_options_from_config_file(1, &options));
-  CHECK(!options.mouse_support && !options.saved_mouse_support);
+  struct stat config_stat;
+  CHECK(stat(config_path, &config_stat) == 0 && config_stat.st_size == 0);
+  // Turned on then off again in the setup window, it is saved off
+  for (unsigned i = 0; i < 2; ++i) {
+    nvtop_interface_option before = interface_options_before_setup_change(1, &options);
+    options.mouse_support = !options.mouse_support;
+    interface_options_note_setup_change(1, &before, &options);
+  }
+  CHECK(save_interface_options_to_config_file(1, &options));
+  CHECK(load_interface_options_from_config_file(1, &loaded));
+  CHECK(!loaded.mouse_support);
 cleanup:
-  free(options.gpu_specific_opts);
-  free(options.config_file_location);
+  free_interface_options_internals(&options);
+  free_interface_options_internals(&loaded);
   unlink(config_path);
   return failure == NULL;
 }

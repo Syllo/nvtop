@@ -618,8 +618,8 @@ class LayoutPreviewTests(unittest.TestCase):
     def test_dump_separates_pending_setup_edits(self):
         # Setup edits apply when it closes: a report taken while it is open
         # describes the layout on screen, and lists the edits apart.
-        for keys, pending in ((b"ljjjjj\n", {"plots_hidden": True}),
-                              (b"ljjj\n", {"layout": "original"})):
+        for keys, pending in ((b"ljjjj\n", {"plots_hidden": True}),
+                              (b"ljj\n", {"layout": "original"})):
             with self.subTest(pending=pending):
                 session = PreviewSession(["--gpus", "4", "--metrics", "2"])
                 try:
@@ -765,7 +765,7 @@ class LayoutPreviewTests(unittest.TestCase):
                             if panel == "processes":
                                 session.send(b"jjjl\n\x1b")
                             else:
-                                index = 4 if panel == "headers" else 5
+                                index = 3 if panel == "headers" else 4
                                 session.send(b"l" + b"j" * index + b"\n\x1b")
                             session.wait_for(b"SIMULATED")
                             session.resize(40, 240)
@@ -787,7 +787,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.send(b"\x1bOQ")
             session.wait_for(b"Hide device headers")
             # General: enable headers and plots. Processes: enable the list.
-            session.send(b"ljjjj\nj\nhjjjl\n\x1b")
+            session.send(b"ljjj\nj\nhjjjl\n\x1b")
             session.wait_for(b"SIMULATED")
             report = session.dump_report()
             self.assert_report_geometry(report, 52, 180)
@@ -839,7 +839,7 @@ class LayoutPreviewTests(unittest.TestCase):
             session.wait_for(b"SIMULATED")
             session.send(b"\x1bOQ")
             session.wait_for(b"Hide plots")
-            session.send(b"ljjjjj\n\x1b")
+            session.send(b"ljjjj\n\x1b")
             session.wait_for(b"SIMULATED")
             report = session.dump_report()
             self.assert_report_geometry(report, 52, 180)
@@ -1134,15 +1134,15 @@ class MouseTests(unittest.TestCase):
         interval = self.layout["update_interval"]
         # While the update interval is selected, the wheel is + and -,
         # wherever it is in the setup window
-        select_interval = self.open_setup() + self.setup_option(2)
-        report = self.report_after(select_interval + self.wheel(WHEEL_UP, 2) * 2 + self.wheel(WHEEL_DOWN, 20))
+        select_interval = self.open_setup() + self.setup_option(1)
+        report = self.report_after(select_interval + self.wheel(WHEEL_UP, 1) * 2 + self.wheel(WHEEL_DOWN, 20))
         self.assertEqual(report["update_interval"], interval + 100)
-        self.assertEqual((report["setup"]["level"], report["setup"]["selected"][0]), (1, 2))
+        self.assertEqual((report["setup"]["level"], report["setup"]["selected"][0]), (1, 1))
         # Another option selected, it does nothing: the selection does not move
         # onto the interval to change it
-        report = self.report_after(select_interval + self.setup_option(3) + self.wheel(WHEEL_UP, 3) * 2)
+        report = self.report_after(select_interval + self.setup_option(2) + self.wheel(WHEEL_UP, 2) * 2)
         self.assertEqual(report["update_interval"], interval)
-        self.assertEqual(report["setup"]["selected"][0], 3)
+        self.assertEqual(report["setup"]["selected"][0], 2)
         report = self.report_after(self.open_setup() + self.wheel(WHEEL_DOWN, 0))
         self.assertEqual((report["setup"]["section"], report["setup"]["level"]), (0, 0))
         # The percentage of the yellow meter level, in the Devices section
@@ -1173,11 +1173,11 @@ class MouseTests(unittest.TestCase):
         # Group device headers with their plots, toggled once by a
         # double-click on Enter: Toggle
         toggle = self.bar_click(self.SETUP_BAR, "Enter: Toggle")
-        report = self.report_after(self.open_setup() + self.setup_option(3) + toggle * 2)
+        report = self.report_after(self.open_setup() + self.setup_option(2) + toggle * 2)
         self.assertEqual(report["pending"], {"layout": "original"})
         # Also when the mouse moves a little between the two clicks
         moved = click(self.bar["x"] + self.SETUP_BAR.index("Enter: Toggle") + 3, self.bar["y"])
-        report = self.report_after(self.open_setup() + self.setup_option(3) + toggle + moved)
+        report = self.report_after(self.open_setup() + self.setup_option(2) + toggle + moved)
         self.assertEqual(report["pending"], {"layout": "original"})
 
     def test_setup_shortcut_bar(self):
@@ -1186,7 +1186,7 @@ class MouseTests(unittest.TestCase):
         self.assertFalse(report["setup"]["visible"])
 
     def test_turning_the_mouse_off(self):
-        mouse_option = self.setup_option(7)
+        mouse_option = self.setup_option(6)
         report = self.report_after(self.open_setup() + mouse_option * 2 + self.setup_category(2))
         self.assertIn(MOUSE_ON, self.startup_output)
         # Before the report, written once the interface ends, which turns them off too

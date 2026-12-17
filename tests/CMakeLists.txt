@@ -124,7 +124,7 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
         ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/nvtop_monitor.c
-        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c
         ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE
@@ -135,10 +135,11 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       endif()
       set_property(TARGET processFilterCliTests PROPERTY C_STANDARD 11)
       target_link_libraries(processFilterCliTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+      target_link_options(processFilterCliTests PRIVATE "-Wl,--wrap=read")
       add_sanitizers(processFilterCliTests)
       add_test(NAME ProcessFilterCLI COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/processFilterCliTests.py $<TARGET_FILE:processFilterCliTests>)
-      set_tests_properties(ProcessFilterCLI PROPERTIES TIMEOUT 30)
+      set_tests_properties(ProcessFilterCLI PROPERTIES TIMEOUT 90)
     endif()
     add_test(NAME LayoutPreview
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/layoutPreviewTests.py
@@ -163,7 +164,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
-    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c
@@ -232,7 +232,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
-    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c

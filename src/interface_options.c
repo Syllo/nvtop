@@ -27,12 +27,14 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 char config_file_path[PATH_MAX];
 const char config_file_location[] = "nvtop/interface.ini";
@@ -129,19 +131,15 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   interface_set_process_sort(options, process_memory);
   options->sort_descending_order = true;
   options->update_interval = 1000;
-  options->saved_update_interval = 0;
   options->update_interval_edited = false;
   options->stream_update_interval = 0;
   options->process_fields_displayed = 0;
   options->has_monitored_set_changed = false;
-  options->show_startup_messages = true;
   options->group_headers_with_plots = true;
   options->hide_device_headers = false;
   options->hide_plots = false;
   options->show_hostname = false;
-  options->saved_show_hostname = false;
   options->mouse_support = true;
-  options->saved_mouse_support = true;
   options->filter_nvtop_pid = true;
   options->imported_processes = false;
   options->hide_processes_list = false;
@@ -149,7 +147,6 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->show_compute_processes = true;
   options->filter_user_name[0] = '\0';
   options->hide_user_names[0] = '\0';
-  interface_keep_process_filters_for_saving(options);
   options->has_gpu_info_bar = false;
   options->has_all_info_bar = false;
   options->dynamic_memory_units = false;
@@ -164,6 +161,8 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->meter_effective_load = true;
   options->sriov_details = nvtop_sriov_details_full;
   options->meter_levels = (struct nvtop_meter_levels){.yellow = true, .red = true, .yellow_from = 75, .red_from = 90};
+  options->foreign_devices = false;
+  options->config_state = NULL;
   if (config_location) {
     options->config_file_location = malloc(strlen(config_location) + 1);
     if (!options->config_file_location) {
@@ -243,15 +242,6 @@ bool interface_set_filter_user(nvtop_interface_option *options, const char *inpu
   return true;
 }
 
-void interface_keep_process_filters_for_saving(nvtop_interface_option *options) {
-  options->saved_process_filters.show_graphical_processes = options->show_graphical_processes;
-  options->saved_process_filters.show_compute_processes = options->show_compute_processes;
-  memcpy(options->saved_process_filters.filter_user_name, options->filter_user_name,
-         sizeof(options->saved_process_filters.filter_user_name));
-  memcpy(options->saved_process_filters.hide_user_names, options->hide_user_names,
-         sizeof(options->saved_process_filters.hide_user_names));
-}
-
 void interface_set_process_sort(nvtop_interface_option *options, enum process_field field) {
   memset(options->process_sort_fields, 0, sizeof(options->process_sort_fields));
   options->process_sort_count = field >= process_pid && field < process_field_count ? 1 : 0;
@@ -307,23 +297,108 @@ void interface_normalize_process_sort(nvtop_interface_option *options, process_f
     interface_set_process_sort(options, process_default_sort_by_from(displayed_fields));
 }
 
+// The options of a device of the configuration that is not among those
+// loaded, saved back after them
+struct nvtop_config_other_device {
+  char pdev[PDEV_LEN];
+  // Its linkedGpu is NULL. The plots to show are those of to_draw only when
+  // it has the bit plot_information_count, as when loaded: otherwise the
+  // configuration chose none and the device gets the default ones.
+  nvtop_interface_gpu_opts options;
+  // A key of its section was valid: a section without any is dropped
+  bool valid;
+};
+
+struct nvtop_config_state {
+  // The devices of the configuration that are not loaded, or all of them for
+  // foreign devices
+  struct nvtop_config_other_device *other_devices;
+  unsigned other_devices_count;
+  // The options as the configuration gave them, then once the command line
+  // changed them, when kept. Their gpu_specific_opts are copies, in the order
+  // of the devices at that time, and their config_state is NULL.
+  bool has_configuration, has_command_line;
+  unsigned num_devices;
+  nvtop_interface_option configuration, command_line;
+  // The configuration as saving would write it, to tell whether anything
+  // changed during the run
+  char *configuration_text;
+};
+
+static void *checked_alloc(void *allocated) {
+  if (!allocated) {
+    perror("Cannot allocate memory: ");
+    exit(EXIT_FAILURE);
+  }
+  return allocated;
+}
+
+static struct nvtop_config_state *config_state(nvtop_interface_option *options) {
+  if (!options->config_state)
+    options->config_state = checked_alloc(calloc(1, sizeof(*options->config_state)));
+  return options->config_state;
+}
+
+// The index of the other device of this PCI address, added if new. The
+// count of other devices when the address cannot be that of a device.
+static unsigned other_device_index(nvtop_interface_option *options, const char *pdev) {
+  struct nvtop_config_state *state = config_state(options);
+  if (strlen(pdev) >= PDEV_LEN)
+    return state->other_devices_count;
+  for (unsigned i = 0; i < state->other_devices_count; ++i)
+    if (strcmp(state->other_devices[i].pdev, pdev) == 0)
+      return i;
+  state->other_devices = checked_alloc(
+      realloc(state->other_devices, (state->other_devices_count + 1) * sizeof(*state->other_devices)));
+  struct nvtop_config_other_device *added = &state->other_devices[state->other_devices_count];
+  *added = (struct nvtop_config_other_device){0};
+  memcpy(added->pdev, pdev, strlen(pdev) + 1);
+  return state->other_devices_count++;
+}
+
+// A copy of options, with a copy of their gpu_specific_opts, that has no
+// config_state nor config_file_location of its own
+static nvtop_interface_option copy_options(unsigned num_devices, const nvtop_interface_option *options) {
+  nvtop_interface_option copy = *options;
+  copy.gpu_specific_opts = checked_alloc(malloc((num_devices ? num_devices : 1) * sizeof(*copy.gpu_specific_opts)));
+  memcpy(copy.gpu_specific_opts, options->gpu_specific_opts, num_devices * sizeof(*copy.gpu_specific_opts));
+  copy.config_state = NULL;
+  copy.config_file_location = NULL;
+  return copy;
+}
+
+void free_interface_options_internals(nvtop_interface_option *options) {
+  struct nvtop_config_state *state = options->config_state;
+  if (state) {
+    free(state->other_devices);
+    free(state->configuration.gpu_specific_opts);
+    free(state->command_line.gpu_specific_opts);
+    free(state->configuration_text);
+    free(state);
+  }
+  free(options->gpu_specific_opts);
+  free(options->config_file_location);
+  options->config_state = NULL;
+  options->gpu_specific_opts = NULL;
+  options->config_file_location = NULL;
+}
+
 struct nvtop_option_ini_data {
   unsigned num_devices;
   unsigned selectedGpu;
+  // The [Device] section being read is that of this other device, when
+  // selectedGpu is num_devices and it is less than other_devices_count
+  unsigned other_device;
   nvtop_interface_option *options;
 };
 
 static const char do_not_modify_notice[] = "; Please do not edit this file.\n"
-                                           "; The file is automatically generated and modified by nvtop by pressing "
-                                           "F12.\n"
-                                           "; If you wish to modify an option, use nvtop's setup window (F2) and "
-                                           "follow "
-                                           "up by saving the preference (F12).\n";
+                                           "; nvtop writes it on exit when a preference changed during the run.\n"
+                                           "; To modify an option, use nvtop's setup window (F2).\n";
 
 static const char general_section[] = "GeneralOption";
 static const char general_value_use_color[] = "UseColor";
 static const char general_value_update_interval[] = "UpdateInterval";
-static const char general_show_messages[] = "ShowInfoMessages";
 static const char general_group_headers_with_plots[] = "GroupHeadersWithPlots";
 static const char general_hide_device_headers[] = "HideDeviceHeaders";
 static const char general_hide_plots[] = "HidePlots";
@@ -426,6 +501,32 @@ static void parse_boolean_value(const char *value, bool *option) {
     *option = false;
 }
 
+// Apply a key of a [Device] section to the options of its device. True when
+// the key and its value are valid.
+static bool parse_device_option(const char *name, const char *value, nvtop_interface_gpu_opts *gpu_opts) {
+  if (strcmp(name, device_shown_value) == 0) {
+    for (enum plot_information j = plot_gpu_rate; j < plot_information_count + 1; ++j) {
+      if (strcmp(value, device_draw_vals[j]) == 0) {
+        gpu_opts->to_draw = plot_add_draw_info(j, gpu_opts->to_draw);
+        gpu_opts->to_draw = plot_add_draw_info(plot_information_count, gpu_opts->to_draw);
+        return true;
+      }
+    }
+    return false;
+  }
+  if (strcmp(name, device_monitor) == 0) {
+    bool monitor = !gpu_opts->doNotMonitor;
+    parse_boolean_value(value, &monitor);
+    gpu_opts->doNotMonitor = !monitor;
+    return strcmp(value, "true") == 0 || strcmp(value, "false") == 0;
+  }
+  if (strcmp(name, device_show_system_memory) == 0) {
+    parse_boolean_value(value, &gpu_opts->show_system_memory);
+    return strcmp(value, "true") == 0 || strcmp(value, "false") == 0;
+  }
+  return false;
+}
+
 static int nvtop_option_ini_handler(void *user, const char *section, const char *name, const char *value) {
   struct nvtop_option_ini_data *ini_data = (struct nvtop_option_ini_data *)user;
   // General Options
@@ -438,11 +539,9 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, general_show_hostname) == 0) {
       parse_boolean_value(value, &ini_data->options->show_hostname);
-      ini_data->options->saved_show_hostname = ini_data->options->show_hostname;
     }
     if (strcmp(name, general_mouse_support) == 0) {
       parse_boolean_value(value, &ini_data->options->mouse_support);
-      ini_data->options->saved_mouse_support = ini_data->options->mouse_support;
     }
     if (strcmp(name, general_group_headers_with_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->group_headers_with_plots);
@@ -454,9 +553,6 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       int update_interval;
       if (sscanf(value, "%d", &update_interval) == 1)
         ini_data->options->update_interval = update_interval;
-    }
-    if (strcmp(name, general_show_messages) == 0) {
-      parse_boolean_value(value, &ini_data->options->show_startup_messages);
     }
   }
   // Header Options
@@ -590,47 +686,45 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
       }
     }
   }
-  // Per-Device Sections
+  // Per-Device Sections, each starting with its Pdev
   if (strcmp(section, device_section) == 0) {
     if (strcmp(name, device_pdev) == 0) {
       ini_data->selectedGpu = ini_data->num_devices;
-      for (unsigned i = 0; i < ini_data->num_devices; ++i) {
+      for (unsigned i = 0; !ini_data->options->foreign_devices && i < ini_data->num_devices; ++i) {
         if (strcmp(ini_data->options->gpu_specific_opts[i].linkedGpu->pdev, value) == 0) {
           ini_data->selectedGpu = i;
           break;
         }
       }
+      if (ini_data->selectedGpu == ini_data->num_devices)
+        ini_data->other_device = other_device_index(ini_data->options, value);
+      return 1;
     }
     if (ini_data->selectedGpu < ini_data->num_devices) {
-      if (strcmp(name, device_shown_value) == 0) {
-        for (enum plot_information j = plot_gpu_rate; j < plot_information_count + 1; ++j) {
-          if (strcmp(value, device_draw_vals[j]) == 0) {
-            ini_data->options->gpu_specific_opts[ini_data->selectedGpu].to_draw =
-                plot_add_draw_info(j, ini_data->options->gpu_specific_opts[ini_data->selectedGpu].to_draw);
-            ini_data->options->gpu_specific_opts[ini_data->selectedGpu].to_draw = plot_add_draw_info(
-                plot_information_count, ini_data->options->gpu_specific_opts[ini_data->selectedGpu].to_draw);
-          }
-        }
-      }
-      if (strcmp(name, device_monitor) == 0) {
-        if (strcmp(value, "true") == 0)
-          ini_data->options->gpu_specific_opts[ini_data->selectedGpu].doNotMonitor = false;
-        if (strcmp(value, "false") == 0)
-          ini_data->options->gpu_specific_opts[ini_data->selectedGpu].doNotMonitor = true;
-      }
-      if (strcmp(name, device_show_system_memory) == 0) {
-        parse_boolean_value(value, &ini_data->options->gpu_specific_opts[ini_data->selectedGpu].show_system_memory);
-      }
+      parse_device_option(name, value, &ini_data->options->gpu_specific_opts[ini_data->selectedGpu]);
+    } else if (ini_data->options->config_state &&
+               ini_data->other_device < ini_data->options->config_state->other_devices_count) {
+      struct nvtop_config_other_device *other =
+          &ini_data->options->config_state->other_devices[ini_data->other_device];
+      if (parse_device_option(name, value, &other->options))
+        other->valid = true;
     }
   }
   return 1;
 }
 
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options) {
+  if (options->config_state) {
+    free(options->config_state->other_devices);
+    options->config_state->other_devices = NULL;
+    options->config_state->other_devices_count = 0;
+  }
+  if (!options->config_file_location)
+    return false;
   FILE *option_file = fopen(options->config_file_location, "r");
   if (!option_file)
     return false;
-  struct nvtop_option_ini_data ini_data = {num_devices, num_devices, options};
+  struct nvtop_option_ini_data ini_data = {num_devices, num_devices, 0, options};
   int retval = ini_parse_file(option_file, nvtop_option_ini_handler, &ini_data);
   fclose(option_file);
   process_field_displayed displayed_fields =
@@ -638,7 +732,6 @@ bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interfa
           ? options->process_fields_displayed
           : process_default_displayed_field();
   interface_normalize_process_sort(options, displayed_fields);
-  interface_keep_process_filters_for_saving(options);
   return retval >= 0;
 }
 
@@ -668,37 +761,40 @@ static bool create_config_directory_rec(char *config_directory) {
 
 static const char *boolean_string(bool value) { return value ? "true" : "false"; }
 
-bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop_interface_option *options) {
-  if (!options->config_file_location)
-    return false;
-
-  char folder_path[PATH_MAX];
-  strcpy(folder_path, options->config_file_location);
-  char *config_directory = dirname(folder_path);
-  if (!create_config_directory_rec(config_directory))
-    return false;
-
-  FILE *config_file = fopen(options->config_file_location, "w");
-  if (!config_file) {
-    char *error_str = strerror(errno);
-    fprintf(stderr, "Could not create config file \"%s\": %s\n", options->config_file_location, error_str);
-    return false;
+// A [Device] section. The plots to show are written unless with_plots is
+// false and the configuration chose none.
+static void write_device_section(FILE *config_file, const char *pdev, const nvtop_interface_gpu_opts *gpu_opts,
+                                 bool with_plots) {
+  fprintf(config_file, "\n[%s]\n", device_section);
+  fprintf(config_file, "%s = %s\n", device_pdev, pdev);
+  fprintf(config_file, "%s = %s\n", device_monitor, boolean_string(!gpu_opts->doNotMonitor));
+  fprintf(config_file, "%s = %s\n", device_show_system_memory, boolean_string(gpu_opts->show_system_memory));
+  if (!with_plots && !plot_isset_draw_info(plot_information_count, gpu_opts->to_draw))
+    return;
+  bool draw_any = false;
+  for (enum plot_information j = plot_gpu_rate; j < plot_information_count; ++j) {
+    if (plot_isset_draw_info(j, gpu_opts->to_draw)) {
+      fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[j]);
+      draw_any = true;
+    }
   }
+  if (!draw_any)
+    fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[plot_information_count]);
+}
 
+static void write_interface_options(FILE *config_file, unsigned dev_count, const nvtop_interface_option *options,
+                                    const struct nvtop_config_state *state) {
   fprintf(config_file, "%s", do_not_modify_notice);
   // General Options
   fprintf(config_file, "[%s]\n", general_section);
   fprintf(config_file, "%s = %s\n", general_value_use_color, boolean_string(options->use_color));
-  fprintf(config_file, "%s = %d\n", general_value_update_interval,
-          options->saved_update_interval > 0 && !options->update_interval_edited ? options->saved_update_interval
-                                                                                 : options->update_interval);
-  fprintf(config_file, "%s = %s\n", general_show_messages, boolean_string(options->show_startup_messages));
+  fprintf(config_file, "%s = %d\n", general_value_update_interval, options->update_interval);
   fprintf(config_file, "%s = %s\n", general_group_headers_with_plots,
           boolean_string(options->group_headers_with_plots));
   fprintf(config_file, "%s = %s\n", general_hide_device_headers, boolean_string(options->hide_device_headers));
   fprintf(config_file, "%s = %s\n", general_hide_plots, boolean_string(options->hide_plots));
-  fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->saved_show_hostname));
-  fprintf(config_file, "%s = %s\n", general_mouse_support, boolean_string(options->saved_mouse_support));
+  fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->show_hostname));
+  fprintf(config_file, "%s = %s\n", general_mouse_support, boolean_string(options->mouse_support));
 
   // Header Options
   fprintf(config_file, "\n[%s]\n", header_section);
@@ -730,13 +826,10 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   fprintf(config_file, "%s = %s\n", process_hide_nvtop_process, boolean_string(options->filter_nvtop_pid));
   fprintf(config_file, "%s = %s\n", process_value_dynamic_memory_units, boolean_string(options->dynamic_memory_units));
   fprintf(config_file, "%s = %s\n", process_tree, process_tree_names[options->process_tree]);
-  // Save the configured filters, not those the command line set for this run.
-  fprintf(config_file, "%s = %s\n", process_show_graphical,
-          boolean_string(options->saved_process_filters.show_graphical_processes));
-  fprintf(config_file, "%s = %s\n", process_show_compute,
-          boolean_string(options->saved_process_filters.show_compute_processes));
-  fprintf(config_file, "%s = %s\n", process_filter_user, options->saved_process_filters.filter_user_name);
-  fprintf(config_file, "%s = %s\n", process_hide_users, options->saved_process_filters.hide_user_names);
+  fprintf(config_file, "%s = %s\n", process_show_graphical, boolean_string(options->show_graphical_processes));
+  fprintf(config_file, "%s = %s\n", process_show_compute, boolean_string(options->show_compute_processes));
+  fprintf(config_file, "%s = %s\n", process_filter_user, options->filter_user_name);
+  fprintf(config_file, "%s = %s\n", process_hide_users, options->hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
           options->sort_descending_order ? process_sort_descending : process_sort_ascending);
   fprintf(config_file, "%s = ", process_value_sortby);
@@ -755,27 +848,277 @@ bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop
   if (!display_any_field)
     fprintf(config_file, "%s = %s\n", process_value_display_field, process_sortby_vals[process_field_count]);
 
-  // Per-Device Sections
-  for (unsigned i = 0; i < total_dev_count; ++i) {
-    fprintf(config_file, "\n[%s]\n", device_section);
-    fprintf(config_file, "%s = %s\n", device_pdev, options->gpu_specific_opts[i].linkedGpu->pdev);
-    fprintf(config_file, "%s = %s\n", device_monitor, boolean_string(!options->gpu_specific_opts[i].doNotMonitor));
-    fprintf(config_file, "%s = %s\n", device_show_system_memory,
-            boolean_string(options->gpu_specific_opts[i].show_system_memory));
-    bool draw_any = false;
-    for (enum plot_information j = plot_gpu_rate; j < plot_information_count; ++j) {
-      if (plot_isset_draw_info(j, options->gpu_specific_opts[i].to_draw)) {
-        fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[j]);
-        draw_any = true;
+  // Per-Device Sections: those of the devices of options, unless they are
+  // foreign, then those of the other devices of the configuration
+  for (unsigned i = 0; !options->foreign_devices && i < dev_count; ++i)
+    write_device_section(config_file, options->gpu_specific_opts[i].linkedGpu->pdev, &options->gpu_specific_opts[i],
+                         true);
+  for (unsigned i = 0; state && i < state->other_devices_count; ++i)
+    if (state->other_devices[i].valid)
+      write_device_section(config_file, state->other_devices[i].pdev, &state->other_devices[i].options, false);
+
+}
+
+// The configuration as written, NULL if it cannot be allocated
+static char *interface_options_text(unsigned dev_count, const nvtop_interface_option *options,
+                                    const struct nvtop_config_state *state) {
+  char *text = NULL;
+  size_t length;
+  FILE *memory = open_memstream(&text, &length);
+  if (!memory)
+    return NULL;
+  write_interface_options(memory, dev_count, options, state);
+  if (fclose(memory) != 0) {
+    free(text);
+    return NULL;
+  }
+  return text;
+}
+
+void interface_options_keep_configuration(unsigned num_devices, nvtop_interface_option *options) {
+  struct nvtop_config_state *state = config_state(options);
+  free(state->configuration.gpu_specific_opts);
+  free(state->configuration_text);
+  state->num_devices = num_devices;
+  state->configuration = copy_options(num_devices, options);
+  state->has_configuration = true;
+  state->configuration_text = interface_options_text(num_devices, &state->configuration, state);
+}
+
+void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_option *options) {
+  struct nvtop_config_state *state = config_state(options);
+  assert(state->has_configuration && num_devices == state->num_devices);
+  free(state->command_line.gpu_specific_opts);
+  state->command_line = copy_options(num_devices, options);
+  state->has_command_line = true;
+}
+
+// Each option the command line or the environment changes for the run only
+#define RUN_ONLY_OPTIONS(SCALAR, STRING)                                                                               \
+  SCALAR(use_color)                                                                                                    \
+  SCALAR(mouse_support)                                                                                                \
+  SCALAR(hide_plots)                                                                                                   \
+  SCALAR(hide_device_headers)                                                                                          \
+  SCALAR(hide_processes_list)                                                                                          \
+  SCALAR(show_graphical_processes)                                                                                     \
+  SCALAR(show_compute_processes)                                                                                       \
+  STRING(filter_user_name)                                                                                             \
+  STRING(hide_user_names)                                                                                              \
+  SCALAR(encode_decode_hiding_timer)                                                                                   \
+  SCALAR(plot_left_to_right)                                                                                           \
+  SCALAR(show_hostname)                                                                                                \
+  SCALAR(plot_style)                                                                                                   \
+  SCALAR(meter_style)                                                                                                  \
+  SCALAR(temperature_in_fahrenheit)                                                                                    \
+  SCALAR(has_gpu_info_bar)                                                                                             \
+  SCALAR(has_all_info_bar)                                                                                             \
+  SCALAR(dynamic_memory_units)
+
+// The option holds the value of the same option in a copy, bit for bit: also
+// for a double, which takes no other value than the one copied
+#define same_value(option, copied) (memcmp(&(option), &(copied), sizeof(option)) == 0)
+
+// The kept device options of the device of gpu_opts, NULL if none
+static nvtop_interface_gpu_opts *kept_gpu_opts(const nvtop_interface_option *kept, unsigned num_devices,
+                                               const nvtop_interface_gpu_opts *gpu_opts) {
+  for (unsigned i = 0; i < num_devices; ++i)
+    if (kept->gpu_specific_opts[i].linkedGpu == gpu_opts->linkedGpu)
+      return &kept->gpu_specific_opts[i];
+  return NULL;
+}
+
+nvtop_interface_option interface_options_before_setup_change(unsigned num_devices,
+                                                             const nvtop_interface_option *options) {
+  return copy_options(num_devices, options);
+}
+
+void interface_options_note_setup_change(unsigned num_devices, nvtop_interface_option *before,
+                                         const nvtop_interface_option *after) {
+  struct nvtop_config_state *state = after->config_state;
+  if (state && state->has_command_line) {
+    // A choice of the setup window becomes that of the configuration, and the
+    // command line no longer changes it
+#define NOTE_CHANGE(field)                                                                                             \
+  if (!same_value(before->field, after->field))                                                                        \
+    state->configuration.field = state->command_line.field = after->field;
+#define NOTE_STRING_CHANGE(field)                                                                                      \
+  if (strcmp(before->field, after->field) != 0) {                                                                      \
+    memcpy(state->configuration.field, after->field, sizeof(after->field));                                            \
+    memcpy(state->command_line.field, after->field, sizeof(after->field));                                             \
+  }
+    RUN_ONLY_OPTIONS(NOTE_CHANGE, NOTE_STRING_CHANGE)
+#undef NOTE_CHANGE
+#undef NOTE_STRING_CHANGE
+    for (unsigned j = 0; j < num_devices; ++j) {
+      const nvtop_interface_gpu_opts *changed = &after->gpu_specific_opts[j];
+      nvtop_interface_gpu_opts *configured = kept_gpu_opts(&state->configuration, state->num_devices, changed);
+      nvtop_interface_gpu_opts *command_line = kept_gpu_opts(&state->command_line, state->num_devices, changed);
+      if (!configured || !command_line)
+        continue;
+      if (before->gpu_specific_opts[j].show_system_memory != changed->show_system_memory)
+        configured->show_system_memory = command_line->show_system_memory = changed->show_system_memory;
+      if (before->gpu_specific_opts[j].doNotMonitor != changed->doNotMonitor)
+        configured->doNotMonitor = command_line->doNotMonitor = changed->doNotMonitor;
+    }
+  }
+  free(before->gpu_specific_opts);
+  before->gpu_specific_opts = NULL;
+}
+
+static void note_text_choice(char *configured, char *command_line, const char *chosen, size_t size) {
+  memcpy(configured, chosen, size);
+  memcpy(command_line, chosen, size);
+}
+
+void interface_options_note_filter_user_choice(nvtop_interface_option *options) {
+  struct nvtop_config_state *state = options->config_state;
+  if (state && state->has_command_line)
+    note_text_choice(state->configuration.filter_user_name, state->command_line.filter_user_name,
+                     options->filter_user_name, sizeof(options->filter_user_name));
+}
+
+void interface_options_note_hidden_users_choice(nvtop_interface_option *options) {
+  struct nvtop_config_state *state = options->config_state;
+  if (state && state->has_command_line)
+    note_text_choice(state->configuration.hide_user_names, state->command_line.hide_user_names,
+                     options->hide_user_names, sizeof(options->hide_user_names));
+}
+
+// The options to save: those of the run, but where an option is still at the
+// value the command line gave it, that of the configuration. The devices are
+// those of the configuration, in its order. The gpu_specific_opts of the
+// result are to be freed.
+static nvtop_interface_option options_to_save(unsigned total_dev_count, const nvtop_interface_option *options,
+                                              unsigned *dev_count) {
+  const struct nvtop_config_state *state = options->config_state;
+  if (!state || !state->has_configuration) {
+    *dev_count = total_dev_count;
+    return copy_options(total_dev_count, options);
+  }
+  const nvtop_interface_option *configured = &state->configuration;
+  const nvtop_interface_option *command_line = state->has_command_line ? &state->command_line : configured;
+  nvtop_interface_option saved = *options;
+#define KEEP_CONFIGURED(field)                                                                                         \
+  if (same_value(options->field, command_line->field))                                                                 \
+    saved.field = configured->field;
+#define KEEP_CONFIGURED_STRING(field)                                                                                  \
+  if (strcmp(options->field, command_line->field) == 0)                                                                \
+    memcpy(saved.field, configured->field, sizeof(saved.field));
+  RUN_ONLY_OPTIONS(KEEP_CONFIGURED, KEEP_CONFIGURED_STRING)
+  // A replay also follows the interval of its stream: only the setup window
+  // changes the saved one
+  if (!options->update_interval_edited)
+    saved.update_interval = configured->update_interval;
+  saved.gpu_specific_opts = checked_alloc(malloc((state->num_devices ? state->num_devices : 1) *
+                                                 sizeof(*saved.gpu_specific_opts)));
+  for (unsigned i = 0; i < state->num_devices; ++i) {
+    const nvtop_interface_gpu_opts *configured_gpu = &configured->gpu_specific_opts[i];
+    nvtop_interface_gpu_opts *saved_gpu = &saved.gpu_specific_opts[i];
+    *saved_gpu = *configured_gpu;
+    // The options of the run follow the order of the monitored devices
+    for (unsigned j = 0; j < total_dev_count; ++j) {
+      if (options->gpu_specific_opts[j].linkedGpu == configured_gpu->linkedGpu) {
+        *saved_gpu = options->gpu_specific_opts[j];
+        break;
       }
     }
-    if (!draw_any)
-      fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[plot_information_count]);
-    fprintf(config_file, "\n");
+    if (saved_gpu->show_system_memory == command_line->gpu_specific_opts[i].show_system_memory)
+      saved_gpu->show_system_memory = configured_gpu->show_system_memory;
+    // Only the setup window changes which devices are monitored: nvtop
+    // monitoring a device when none of those present was is for the run
+    saved_gpu->doNotMonitor = configured_gpu->doNotMonitor;
   }
+#undef KEEP_CONFIGURED
+#undef KEEP_CONFIGURED_STRING
+  *dev_count = state->num_devices;
+  return saved;
+}
 
-  fclose(config_file);
-  return true;
+// Like htop: replace only a regular file of this user that the user may
+// write, or create a missing one. Gives the mode of the file to keep.
+static bool config_file_may_be_written(const char *path, mode_t *mode) {
+  *mode = S_IRUSR | S_IWUSR;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK);
+  if (fd < 0)
+    return errno == ENOENT;
+  struct stat file_stat;
+  bool writable = fstat(fd, &file_stat) == 0 && S_ISREG(file_stat.st_mode) && (file_stat.st_mode & S_IWUSR) &&
+                  file_stat.st_uid == geteuid();
+  close(fd);
+  if (writable)
+    *mode = file_stat.st_mode & 07777;
+  return writable;
+}
+
+static bool write_config_file(const char *path, const char *text, mode_t mode) {
+  char folder_path[PATH_MAX];
+  snprintf(folder_path, sizeof(folder_path), "%s", path);
+  if (!create_config_directory_rec(dirname(folder_path)))
+    return false;
+  // Written aside, then renamed over the configuration: an interrupted write
+  // leaves the previous one
+  static const char temporary_suffix[] = ".XXXXXX";
+  size_t path_length = strlen(path);
+  char *temporary = checked_alloc(malloc(path_length + sizeof(temporary_suffix)));
+  memcpy(temporary, path, path_length);
+  memcpy(temporary + path_length, temporary_suffix, sizeof(temporary_suffix));
+  int fd = mkstemp(temporary);
+  FILE *config_file = fd < 0 ? NULL : fdopen(fd, "w");
+  int error = 0;
+  if (!config_file) {
+    error = errno;
+    if (fd >= 0) {
+      close(fd);
+      unlink(temporary);
+    }
+  } else {
+    if (fchmod(fd, mode) != 0 || fputs(text, config_file) == EOF || fflush(config_file) != 0)
+      error = errno ? errno : EIO;
+    if (fclose(config_file) != 0 && !error)
+      error = errno;
+    if (!error && rename(temporary, path) != 0)
+      error = errno;
+    if (error)
+      unlink(temporary);
+  }
+  free(temporary);
+  if (error)
+    fprintf(stderr, "Could not save the configuration to \"%s\": %s\n", path, strerror(error));
+  return !error;
+}
+
+// The whole configuration is written, as kept when the run started with the
+// changes of the run: an instance of nvtop that exits after another replaces
+// what the other saved meanwhile. The last one to exit wins, as with htop,
+// which is intended.
+bool save_interface_options_to_config_file(unsigned total_dev_count, const nvtop_interface_option *options) {
+  if (!options->config_file_location)
+    return false;
+  const struct nvtop_config_state *state = options->config_state;
+  unsigned dev_count;
+  nvtop_interface_option saved = options_to_save(total_dev_count, options, &dev_count);
+  char *text = interface_options_text(dev_count, &saved, state);
+  free(saved.gpu_specific_opts);
+  if (!text) {
+    fprintf(stderr, "Could not save the configuration to \"%s\": %s\n", options->config_file_location,
+            strerror(ENOMEM));
+    return false;
+  }
+  bool success = true;
+  if (!state || !state->configuration_text || strcmp(text, state->configuration_text) != 0) {
+    // Like htop: a configuration reached through a symbolic link is that of
+    // its target. A link that cannot be resolved, as one to a file that does
+    // not exist yet or one past the links the system follows, is not written
+    // through and nothing is saved. Such a configuration is very unlikely,
+    // and htop does not handle it either.
+    char resolved[PATH_MAX];
+    const char *path = realpath(options->config_file_location, resolved) ? resolved : options->config_file_location;
+    mode_t mode;
+    if (config_file_may_be_written(path, &mode))
+      success = write_config_file(path, text, mode);
+  }
+  free(text);
+  return success;
 }
 
 extern inline plot_info_to_draw plot_add_draw_info(enum plot_information set_info, plot_info_to_draw to_draw);

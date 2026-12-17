@@ -706,11 +706,11 @@ int main(int argc, char **argv) {
         continue;
       }
     }
-    // Simulated PIDs must never reach the signal menu, and F12 is disabled
+    // Simulated PIDs must never reach the signal menu
     if (interface_dispatch_key(key, interface, 0) == interface_input_quit)
       break;
   }
-  clean_ncurses(interface);
+  clean_ncurses(interface, false);
   free(gpus);
   if (dump_requested) {
     if (!report) {
