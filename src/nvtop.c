@@ -56,42 +56,44 @@ static void cont_handler(int signum) {
 }
 
 static const char helpstring[] =
-    "Available options:\n"
-    "  -d --delay                : Select the refresh rate (1 == 0.1s)\n"
-    "  -v --version              : Print the version and exit\n"
-    "  -c --config-file          : Provide a custom config file location to load/save "
-    "preferences\n"
-    "  -p --no-plot              : Disable bar plot\n"
-    "     --no-headers           : Hide device headers\n"
-    "     --no-mouse             : Leave the mouse to the terminal\n"
-    "  -P --no-processes         : Disable process list\n"
-    "  -u --dynamic-memory-units : Scale process memory units automatically\n"
-    "  -M --system-memory        : Show the system RAM instead of the device memory for "
-    "devices sharing their memory with the host (interactive mode)\n"
-    "  -r --reverse-abs          : Reverse abscissa: plot the recent data left and "
-    "older on the right\n"
-    "  -C --no-color             : No colors\n"
-    "line information\n"
-    "  -f --freedom-unit         : Use fahrenheit\n"
-    "  -i --gpu-info             : Show dynamic GPU info bar (clock domains, NVLink "
-    "errors)\n"
-    "  -X --all-info             : Also show static GPU specs and the secondary clock "
-    "domains\n"
-    "  -E --encode-hide          : Set encode/decode auto hide time in seconds "
-    "(default 30s, negative = always on screen)\n"
-    "  -L --legacy-plot          : Use the legacy ncurses line plot style\n"
-    "  -B --legacy-bars          : Use the legacy bracketed utilization meters\n"
-    "  -h --help                 : Print help and exit\n"
-    "  -s --snapshot             : Output the current gpu stats without ncurses"
-    "(useful for scripting)\n"
-    "  -l --loop                 : Output the current gpu stats without ncurses in a loop, as a JSON text\n"
-    "                              sequence (RFC 7464)\n"
-    "  -R --replay <path>        : Show the stats written by -l, from a file, a named pipe or - for stdin,\n"
-    "                              at the pace they were written\n"
-    "                              (e.g. nvtop -R <(ssh -n host nvtop -l -d 10))\n"
-    "  -t --type                 : Show only processes of this type: graphics, compute or all\n"
-    "     --user                 : Show only the processes of this user\n"
-    "  -U --hide-user            : Hide the processes of these comma separated users\n";
+    "Usage: nvtop [options]\n"
+    "\n"
+    "Display:\n"
+    "  -d, --delay=N               Refresh every N tenths of a second (10 = 1 s)\n"
+    "  -c, --config-file=FILE      Load and save preferences at FILE\n"
+    "  -p, --no-plot               Hide history charts\n"
+    "      --no-headers            Hide device headers\n"
+    "  -P, --no-processes          Hide the process list\n"
+    "      --no-mouse              Leave mouse input to the terminal\n"
+    "  -C, --no-color              Use monochrome output\n"
+    "  -u, --dynamic-memory-units  Scale process memory units automatically\n"
+    "  -M, --system-memory         Show system RAM for shared-memory devices\n"
+    "  -r, --reverse-abs           Show newest chart readings on the left\n"
+    "  -f, --freedom-unit          Show temperatures in Fahrenheit\n"
+    "  -i, --gpu-info              Show clock domains and NVLink errors\n"
+    "  -X, --all-info              Also show static specs and secondary clocks\n"
+    "  -E, --encode-hide=SECONDS   Hide idle encoder/decoder meters after SECONDS\n"
+    "                              (default 30; negative keeps them visible)\n"
+    "  -L, --legacy-plot           Use legacy line-drawing charts\n"
+    "  -B, --legacy-bars           Use bracketed utilization meters\n"
+    "\n"
+    "Process filters:\n"
+    "  -t, --type=TYPE             Show graphics, compute or all processes\n"
+    "      --user=NAME             Show only this user's processes\n"
+    "  -U, --hide-user=NAMES       Hide these users' processes (comma separated)\n"
+    "\n"
+    "Output and replay:\n"
+    "  -s, --snapshot              Print one JSON snapshot and exit\n"
+    "  -l, --loop                  Write JSON snapshots continuously (RFC 7464)\n"
+    "  -R, --replay=PATH           Display a stream written by -l, from a file,\n"
+    "                              a named pipe or - for stdin\n"
+    "                              e.g. nvtop -R <(ssh -n host nvtop -l -d 10)\n"
+    "\n"
+    "  -h, --help                  Print this help and exit\n"
+    "  -v, --version               Print the version and exit\n"
+    "\n"
+    "Press F1 inside nvtop for interactive help.\n"
+    "See 'man nvtop' for more information.\n";
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
@@ -159,12 +161,12 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       char *endptr = NULL;
       long int delay_val = strtol(optarg, &endptr, 0);
       if (endptr == optarg) {
-        fprintf(stderr, "Error: The delay must be a positive value "
+        fprintf(stderr, "nvtop: the delay must be a positive value "
                         "representing tenths of seconds\n");
         exit(EXIT_FAILURE);
       }
       if (delay_val < 0) {
-        fprintf(stderr, "Error: A negative delay requires a time machine!\n");
+        fprintf(stderr, "nvtop: a negative delay requires a time machine!\n");
         exit(EXIT_FAILURE);
       }
       cli->update_interval_set = true;
@@ -178,7 +180,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       printf("%s\n", versionString);
       exit(EXIT_SUCCESS);
     case 'h':
-      printf("%s\n%s", versionString, helpstring);
+      printf("nvtop " NVTOP_VERSION_STRING " - " NVTOP_COPYRIGHT "\n" NVTOP_LICENSE "\n\n%s", helpstring);
       exit(EXIT_SUCCESS);
     case 'c':
       cli->custom_config_file_path = optarg;
@@ -202,7 +204,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       char *endptr;
       cli->encode_decode_hide_time = strtod(optarg, &endptr);
       if (endptr == optarg || *endptr != '\0' || !isfinite(cli->encode_decode_hide_time)) {
-        fprintf(stderr, "Invalid format for encode/decode hide time: %s\n", optarg);
+        fprintf(stderr, "nvtop: invalid encode/decode hide time: %s\n", optarg);
         exit(EXIT_FAILURE);
       }
       cli->encode_decode_timer_set = true;
@@ -242,7 +244,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       break;
     case 't':
       if (strcmp(optarg, "graphics") != 0 && strcmp(optarg, "compute") != 0 && strcmp(optarg, "all") != 0) {
-        fprintf(stderr, "Error: The process type must be one of graphics, compute or all\n");
+        fprintf(stderr, "nvtop: the process type must be one of graphics, compute or all\n");
         exit(EXIT_FAILURE);
       }
       cli->process_filter.show_graphical_processes = strcmp(optarg, "compute") != 0;
@@ -252,7 +254,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
     case OPT_USER:
       cli->filter_user = optarg;
       if (!interface_set_filter_user(&cli->process_filter, optarg)) {
-        fprintf(stderr, "Error: --user requires a name without whitespace (maximum %zu characters)\n",
+        fprintf(stderr, "nvtop: --user requires a name without whitespace (maximum %zu characters)\n",
                 sizeof(cli->process_filter.filter_user_name) - 1);
         exit(EXIT_FAILURE);
       }
@@ -260,7 +262,7 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
     case 'U':
       cli->hide_users = optarg;
       if (!interface_set_hidden_users(&cli->process_filter, optarg)) {
-        fprintf(stderr, "Error: --hide-user requires nonempty names separated by commas (maximum %zu characters)\n",
+        fprintf(stderr, "nvtop: --hide-user requires nonempty names separated by commas (maximum %zu characters)\n",
                 sizeof(cli->process_filter.hide_user_names) - 1);
         exit(EXIT_FAILURE);
       }
@@ -269,31 +271,58 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
     case '?':
       switch (optopt) {
       case 'd':
-        fprintf(stderr, "Error: The delay option takes a positive value "
+        fprintf(stderr, "nvtop: the delay option takes a positive value "
                         "representing tenths of seconds\n");
         break;
       case 't':
-        fprintf(stderr, "Error: --type requires one of graphics, compute or all\n");
+        fprintf(stderr, "nvtop: --type requires one of graphics, compute or all\n");
         break;
       case OPT_USER:
-        fprintf(stderr, "Error: --user requires a user name\n");
+        fprintf(stderr, "nvtop: --user requires a user name\n");
         break;
       case 'U':
-        fprintf(stderr, "Error: --hide-user requires a comma separated list of user names\n");
+        fprintf(stderr, "nvtop: --hide-user requires a comma separated list of user names\n");
         break;
       case 'R':
-        fprintf(stderr, "Error: --replay requires a file, a named pipe or - for stdin\n");
+        fprintf(stderr, "nvtop: --replay requires a file, a named pipe or - for stdin\n");
         break;
-      default:
-        fprintf(stderr, "Unhandled error in getopt missing argument\n");
-        exit(EXIT_FAILURE);
-        break;
+      default: {
+        // getopt went past the option: a long one is named there, a letter by optopt
+        const char *argument = argv[optind - 1];
+        bool is_long = strncmp(argument, "--", 2) == 0;
+        bool missing = false, takes_none = false;
+        if (is_long) {
+          const char *equal = strchr(argument, '=');
+          size_t name_length = equal ? (size_t)(equal - argument - 2) : strlen(argument + 2);
+          for (const struct option *known = long_opts; known->name; ++known) {
+            if (strlen(known->name) != name_length || strncmp(argument + 2, known->name, name_length) != 0)
+              continue;
+            takes_none = equal && known->has_arg == no_argument;
+            missing = known->has_arg == required_argument;
+          }
+          if (takes_none)
+            fprintf(stderr, "nvtop: option '%.*s' takes no argument\n", (int)(equal - argument), argument);
+        } else if (optopt > 0 && optopt < 256) {
+          const char *listed = strchr(opts, optopt);
+          missing = listed && listed[1] == ':';
+        }
+        if (takes_none) {
+          // Told above
+        } else if (missing)
+          fprintf(stderr, "nvtop: option '%s' requires an argument\n", argument);
+        else if (is_long || optopt <= 0 || optopt >= 256)
+          fprintf(stderr, "nvtop: unrecognized option '%s'\n", argument);
+        else
+          // Also a letter among others, such as the z of -pz
+          fprintf(stderr, "nvtop: unrecognized option '-%c'\n", optopt);
+      } break;
       }
+      fprintf(stderr, "Try nvtop --help\n");
       exit(EXIT_FAILURE);
     }
   }
   if (cli->replay_path && (cli->show_snapshot || cli->loop_snapshot)) {
-    fprintf(stderr, "Error: --replay shows the snapshots in the interface, it cannot be combined with -s or -l\n");
+    fprintf(stderr, "nvtop: --replay shows the snapshots in the interface, it cannot be combined with -s or -l\n");
     exit(EXIT_FAILURE);
   }
 }

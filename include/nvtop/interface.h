@@ -36,8 +36,7 @@ struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned num_d
 // exit; leave save_options false for errors, layout rebuilds and the preview.
 void clean_ncurses(struct nvtop_interface *interface, bool save_options);
 
-// Whether the interface can take more devices now: not while the setup
-// window, which lists them, is open
+// Whether the interface can take more devices now: not while setup or help is open
 bool interface_can_add_devices(const struct nvtop_interface *interface);
 
 // Monitors the devices of added_opts (their linkedGpu), with these options,
@@ -84,8 +83,8 @@ enum interface_input_flags {
 };
 
 // Applies a key, decoded by interface_decode_key, to the interface, text
-// entries included. Text editors consume keys first, then quit and resize
-// actions, then shortcuts.
+// entries included. Help and text editors consume keys before quit actions;
+// resize applies to every screen.
 // F9 only applies when the flags allow it.
 enum interface_input_result interface_dispatch_key(int key, struct nvtop_interface *interface, unsigned flags);
 

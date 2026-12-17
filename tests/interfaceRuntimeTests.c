@@ -20,6 +20,7 @@
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
 #include "nvtop/interface_ring_buffer.h"
+#include "nvtop/version.h"
 
 #include <locale.h>
 #include <stdio.h>
@@ -796,7 +797,10 @@ static bool check_live_filter_editor(void) {
   draw_gpu_info_ncurses(1, &devices, interface);
   char line[256] = {0};
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: 0123456789...", 21) == 0);
+  // An applied query only renames F4, whatever its length
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
+  CHECK(!strstr(line, "0123456789"));
   interface_key('/', interface);
   CHECK(interface->process.filter_position.cursor == strlen(query));
   interface_key(27, interface);
@@ -804,7 +808,7 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface->process.filter[0]);
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
 
-  // Applying a short query must leave its label visible at 80 columns.
+  // Applying a query must leave the whole bar visible at 80 columns.
   CHECK(resize_terminal(30, 80));
   update_window_size_to_terminal_size(interface);
   interface_key('/', interface);
@@ -813,8 +817,9 @@ static bool check_live_filter_editor(void) {
   interface_key('\n', interface);
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
-  CHECK(strstr(line, "F4: Filter"));
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
+  CHECK(strstr(line, "F10: Quit"));
   CHECK(line[79] == ' ');
 
   // The bar follows the process list visibility without a relayout.
@@ -823,12 +828,13 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface_escape_clears_filter(interface));
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F2: Setup"));
   CHECK(!strstr(line, "F4: Filter"));
   interface->options.hide_processes_list = false;
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
   // Esc first clears the applied query, then quits as usual.
   CHECK(is_escape_for_quit(interface));
   interface_key(27, interface);
@@ -836,7 +842,8 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface_escape_clears_filter(interface));
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F2: Setup"));
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
   interface_key('/', interface);
   interface_key(21, interface);
@@ -1303,6 +1310,163 @@ cleanup:
   return failure == NULL;
 }
 
+static bool window_has_text(WINDOW *window, const char *text) {
+  char line[256];
+  for (int row = 0; row < getmaxy(window); ++row) {
+    mvwinnstr(window, row, 0, line, sizeof(line) - 1);
+    if (strstr(line, text))
+      return true;
+  }
+  return false;
+}
+
+static bool check_help(bool color) {
+  struct nvtop_interface *interface = NULL;
+  struct gpu_info gpu = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  CHECK(resize_terminal(24, 80));
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.use_color = color;
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, interface_largest_gpu_name(&devices), options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+  char before[81], restored[81];
+  mvwinnstr(curscr, 0, 0, before, sizeof(before) - 1);
+  interface->process.selected_row = 3;
+  interface->process.offset_column = 8;
+  snprintf(interface->process.filter, sizeof(interface->process.filter), "kept-query");
+  bool descending = interface->options.sort_descending_order;
+  CHECK(interface_dispatch_key(KEY_F(1), interface, 0) == interface_input_handled);
+  CHECK(interface->help_visible && !interface_can_add_devices(interface));
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(stdscr, "nvtop "));
+  CHECK(window_has_text(stdscr, NVTOP_COPYRIGHT));
+  CHECK(window_has_text(stdscr, "man nvtop"));
+  CHECK(window_has_text(stdscr, "Process tree"));
+  if (!color)
+    CHECK((mvwinch(stdscr, 0, 2) & A_COLOR) == 0);
+  CHECK(interface->help_max_offset > 0);
+  CHECK(window_has_text(stdscr, "Any other key: return"));
+  // Scroll keys, the wheel and the PgUp/PgDn shortcuts keep help open.
+  CHECK(interface_dispatch_key(KEY_NPAGE, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset > 0);
+  CHECK(interface_dispatch_key(KEY_END, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset == interface->help_max_offset);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(stdscr, "Shift+drag"));
+  CHECK(interface_dispatch_key(KEY_HOME, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset == 0);
+  CHECK(interface_dispatch_key('j', interface, 0) == interface_input_handled);
+  CHECK(interface_dispatch_key(KEY_UP, interface, 0) == interface_input_handled);
+  CHECK(interface->help_visible && interface->help_offset == 0);
+  MEVENT wheel = {.y = 5, .x = 5, .bstate = BUTTON4_PRESSED};
+  CHECK(ungetmouse(&wheel) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_UP);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  MEVENT page_up = {.y = getbegy(interface->shortcut_window),
+                    .x = getbegx(interface->shortcut_window) + 13,
+                    .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&page_up) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_PPAGE);
+  // A quick second click pages again: the double-click guard is for toggles
+  CHECK(ungetmouse(&page_up) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_PPAGE);
+  // Any other key or click closes help and does nothing else.
+  const int closing_keys[] = {'+', KEY_F(9), KEY_F(10), ' ', 'x'};
+  for (unsigned i = 0; i < sizeof(closing_keys) / sizeof(*closing_keys); ++i) {
+    CHECK(interface_dispatch_key(closing_keys[i], interface, interface_input_allow_signal) ==
+          interface_input_handled);
+    CHECK(!interface->help_visible);
+    CHECK(interface->options.sort_descending_order == descending);
+    CHECK(interface->process.option_window.state == nvtop_option_state_hidden);
+    // Reopened before the next draw, help still restores the monitor
+    CHECK(interface_dispatch_key('?', interface, 0) == interface_input_handled);
+    CHECK(interface->help_visible);
+  }
+  MEVENT click = {.y = 5, .x = 5, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  CHECK(interface_dispatch_key(interface_decode_key(KEY_MOUSE, interface), interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible);
+  CHECK(interface->process.selected_row == 3);
+  CHECK(interface_dispatch_key(KEY_F(1), interface, 0) == interface_input_handled);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_dispatch_key('q', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface_can_add_devices(interface));
+  CHECK(interface->process.selected_row == 3 && interface->process.offset_column == 8);
+  CHECK(strcmp(interface->process.filter, "kept-query") == 0);
+  mvwinnstr(stdscr, 0, 0, restored, sizeof(restored) - 1);
+  CHECK(strcmp(before, restored) == 0);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+
+  // Text editors retain their keys, and help opened from setup returns there.
+  interface_key('/', interface);
+  CHECK(interface_dispatch_key('?', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible);
+  CHECK(strcmp(interface->process.filter, "kept-query?") == 0);
+  interface_key('\n', interface);
+  interface_key(KEY_F(2), interface);
+  interface->setup_win.selected_section = setup_chart_selected;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(1), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->help_visible);
+  CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface->setup_win.visible);
+  CHECK(interface->setup_win.selected_section == setup_chart_selected);
+  // Help opened over setup with a relayout pending, or resized, leaves no text behind
+  for (unsigned resize = 0; resize < 2; ++resize) {
+    if (!resize)
+      interface->relayout_pending = true;
+    interface_key(KEY_F(1), interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(window_has_text(curscr, "Process tree"));
+    if (resize) {
+      CHECK(resize_terminal(30, 100));
+      CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+      draw_gpu_info_ncurses(1, &devices, interface);
+    }
+    CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+    CHECK(!interface->help_visible && interface->setup_win.visible);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(!window_has_text(curscr, "Process tree"));
+    CHECK(!window_has_text(curscr, "Any other key"));
+  }
+  CHECK(resize_terminal(24, 80));
+  CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+
+  // Changing column layout or using a tiny terminal keeps help and its scroll bounds valid.
+  const unsigned sizes[][2] = {{48, 140}, {12, 40}, {8, 12}, {24, 80}};
+  interface_key('?', interface);
+  for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+    CHECK(resize_terminal(sizes[i][0], sizes[i][1]));
+    CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(interface->help_visible);
+    CHECK(interface->help_offset <= interface->help_max_offset);
+    interface_key(KEY_END, interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(interface->help_offset == interface->help_max_offset);
+  }
+  CHECK(interface_dispatch_key('\n', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface->relayout_pending);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface->relayout_pending);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+  CHECK(interface_dispatch_key('q', interface, 0) == interface_input_quit);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
   // The name the shortcut bar shows when asked
@@ -1382,6 +1546,11 @@ int main(void) {
     fprintf(stderr, "Mouse support check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
+  for (unsigned color = 0; color < 2; ++color)
+    if (!check_help(color)) {
+      fprintf(stderr, "Help check failed: color=%u: %s\n", color, failure);
+      return EXIT_FAILURE;
+    }
   // After the others: the label of a replay stays
   if (!check_show_hostname()) {
     fprintf(stderr, "Show hostname check failed: %s\n", failure);

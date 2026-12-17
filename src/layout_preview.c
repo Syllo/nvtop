@@ -294,8 +294,8 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
   // Keep nvtop's filter prompt and applied-query indicator visible, and the
   // shortcuts of its sort window.
-  if (interface->setup_win.visible || interface->process.option_window.state != nvtop_option_state_hidden ||
-      interface->process.filter[0])
+  if (interface->help_visible || interface->setup_win.visible ||
+      interface->process.option_window.state != nvtop_option_state_hidden || interface->process.filter[0])
     return;
   char text[160];
   bool can_filter = !interface->options.hide_processes_list &&
@@ -694,7 +694,7 @@ int main(int argc, char **argv) {
         update_window_size_to_terminal_size(interface);
       continue;
     }
-    if (!interface_is_typing_text(interface)) {
+    if (!interface->help_visible && !interface_is_typing_text(interface)) {
       if (key == 'd') {
         dump_requested = true;
         report = capture_preview_report(interface, extra_rows);

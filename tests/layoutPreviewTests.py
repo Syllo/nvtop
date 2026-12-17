@@ -128,6 +128,21 @@ class PreviewSession:
 
 
 class LayoutPreviewTests(unittest.TestCase):
+    def test_interactive_help_returns_to_preview(self):
+        for key in (b"\x1bOP", b"?"):
+            with self.subTest(key=key):
+                session = PreviewSession([])
+                try:
+                    session.wait_for(b"SIMULATED")
+                    session.send(key)
+                    session.wait_for(b"man nvtop")
+                    self.assertIn(b"Copyright (C) 2017-", session.output)
+                    session.send(b"q")
+                    session.wait_for(b"SIMULATED")
+                    self.assertEqual(session.dump_report()["monitored_gpus"], 4)
+                finally:
+                    session.close()
+
     @unittest.skipUnless(INTERFACE_TESTS, "Interface runtime tests were not built")
     def test_resize_after_setup_closes_rebuilds_once(self):
         session = PreviewSession([], executable=INTERFACE_TESTS)
@@ -228,9 +243,10 @@ class LayoutPreviewTests(unittest.TestCase):
             # Apply before checking the complete query: ncurses transmits
             # individual edits as terminal updates, not complete strings.
             session.send(query + b"\n")
-            session.wait_for(query)
+            # The applied query shows as F4: FILTER in the bar
+            session.wait_for(b"FILTER")
             session.resize(53, 180)
-            session.wait_for(query)
+            session.wait_for(b"FILTER")
             self.assertIn(b"10004", session.output)
             self.assertIn(b"10005", session.output)
             for pid in (10000, 10001, 10002, 10003, 10006, 10007):
@@ -247,10 +263,10 @@ class LayoutPreviewTests(unittest.TestCase):
 
             # The preview's quit, dump and layout shortcuts must be query text.
             session.send(b"\x7f" * len(query) + b"qdt\n")
-            session.wait_for(b"qdt")
+            session.wait_for(b"FILTER")
             self.assertIsNone(session.process.poll())
             session.resize(53, 180)
-            session.wait_for(b"qdt")
+            session.wait_for(b"FILTER")
             self.assertNotIn(b"10004", session.output)
 
             session.send(b"\x1bOS")
@@ -1079,11 +1095,9 @@ class MouseTests(unittest.TestCase):
         self.assertEqual((report["option_window"], report["rows"]), ("hidden", 8))
 
     def test_double_click_on_the_bar(self):
-        # With a query applied, nvtop's bar starts with it
+        # With a query applied, nvtop's bar shows F4 as FILTER
         apply = click(self.bar["x"] + self.filter_bar()["Enter"] + 1, self.bar["y"])
-        bar = self.shortcut_columns(
-            [("F2", "Setup"), ("F4", "Filter"), ("F6", "Sort")], len("Filter: demo  ")
-        )
+        bar = self.shortcut_columns([("F1", "Help"), ("F2", "Setup"), ("F4", "FILTER"), ("F6", "Sort")])
         # The start of F6, where the sort window shows + next
         sort = click(self.bar["x"] + bar["F6"][0] + 1, self.bar["y"])
         session = PreviewSession(self.ARGUMENTS)
