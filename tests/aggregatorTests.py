@@ -669,6 +669,26 @@ class AggregatorTests(unittest.TestCase):
             self.assertEqual(aggregate.stop(), 0)
         self.assertEqual(sources_left(), "")
 
+    def test_option_errors_point_to_help(self):
+        for arguments, message in (
+            (["--bogus"], "nvtop-aggregate: unrecognized option '--bogus'"),
+            (["-vz"], "nvtop-aggregate version"),
+            (["-z"], "nvtop-aggregate: unrecognized option '-z'"),
+            (["-t"], "nvtop-aggregate: option '-t' requires an argument"),
+            (["--log"], "nvtop-aggregate: option '--log' requires an argument"),
+            (["--save-config=x"], "nvtop-aggregate: option '--save-config' takes no argument"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([AGGREGATE, *arguments], capture_output=True, text=True, timeout=10)
+                if arguments == ["-vz"]:
+                    # -v acts before the next letter is read
+                    self.assertEqual(result.returncode, 0)
+                    self.assertIn(message, result.stdout)
+                    continue
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertIn("Try nvtop-aggregate --help", result.stderr)
+
     def test_config_errors(self):
         """A configuration file that cannot be read stops the aggregator,
         telling where"""

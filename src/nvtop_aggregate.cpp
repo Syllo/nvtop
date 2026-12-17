@@ -283,7 +283,10 @@ int main(int argc, char **argv) {
   int option;
   double number;
   unsigned count;
-  while ((option = getopt_long(argc, argv, "+t:c:hv", long_options, nullptr)) != -1) {
+  // Its messages are told below, like those of nvtop
+  opterr = 0;
+  const char short_options[] = "+t:c:hv";
+  while ((option = getopt_long(argc, argv, short_options, long_options, nullptr)) != -1) {
     switch (option) {
     case 't':
       if (!aggregator_parse_timeout(optarg, &number))
@@ -320,9 +323,34 @@ int main(int argc, char **argv) {
     case 'v':
       std::puts("nvtop-aggregate version " NVTOP_VERSION_STRING);
       return EXIT_SUCCESS;
-    default:
-      std::fprintf(stderr, "Try nvtop-aggregate --help\n");
-      return EXIT_FAILURE;
+    default: {
+      // getopt went past the option: a long one is named there, a letter by optopt
+      const char *argument = argv[optind - 1];
+      bool is_long = std::strncmp(argument, "--", 2) == 0;
+      bool missing = false;
+      if (is_long) {
+        const char *equal = std::strchr(argument, '=');
+        size_t name_length = equal ? static_cast<size_t>(equal - argument - 2) : std::strlen(argument + 2);
+        for (const struct option &known : long_options) {
+          if (!known.name || std::strlen(known.name) != name_length ||
+              std::strncmp(argument + 2, known.name, name_length) != 0)
+            continue;
+          if (equal && known.has_arg == no_argument)
+            usage_error("option '%s' takes no argument", std::string(argument, equal).c_str());
+          missing = known.has_arg == required_argument;
+        }
+      } else if (optopt > 0 && optopt < 256) {
+        const char *listed = std::strchr(short_options + 1, optopt);
+        missing = listed && listed[1] == ':';
+      }
+      if (missing)
+        usage_error("option '%s' requires an argument", argument);
+      if (is_long || optopt <= 0 || optopt >= 256)
+        usage_error("unrecognized option '%s'", argument);
+      // Also a letter among others, such as the z of -vz
+      const char letter[] = {'-', static_cast<char>(optopt), '\0'};
+      usage_error("unrecognized option '%s'", letter);
+    }
     }
   }
   for (int i = optind; i < argc; ++i)

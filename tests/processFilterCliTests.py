@@ -42,7 +42,7 @@ class ProcessFilterCliTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=5,
                 )
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("Invalid format for encode/decode hide time", result.stderr)
+                self.assertIn("nvtop: invalid encode/decode hide time", result.stderr)
 
         for value in ("-1", "0", "0.25"):
             with self.subTest(value=value):
@@ -83,13 +83,13 @@ class ProcessFilterCliTests(unittest.TestCase):
                     env={**os.environ, "NVTOP_TEST_NO_GPUS": "1"}, timeout=5,
                 )
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("Error: --hide-user", result.stderr)
+                self.assertIn("nvtop: --hide-user", result.stderr)
                 self.assertNotIn("discovery attempted", result.stderr)
                 self.assertEqual(result.stdout, "")
 
     def test_missing_filter_values_name_the_option(self):
-        for argument, message in (("-t", "Error: --type requires"), ("--type", "Error: --type requires"),
-                                  ("--user", "Error: --user requires"), ("-U", "Error: --hide-user requires")):
+        for argument, message in (("-t", "nvtop: --type requires"), ("--type", "nvtop: --type requires"),
+                                  ("--user", "nvtop: --user requires"), ("-U", "nvtop: --hide-user requires")):
             with self.subTest(argument=argument):
                 result = subprocess.run(
                     [NVTOP, argument], capture_output=True, text=True,
@@ -98,6 +98,24 @@ class ProcessFilterCliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Unhandled error", result.stderr)
+
+    def test_option_errors_point_to_help(self):
+        for arguments, message in (
+            (["--bogus"], "nvtop: unrecognized option '--bogus'"),
+            (["-pz"], "nvtop: unrecognized option '-z'"),
+            (["-c"], "nvtop: option '-c' requires an argument"),
+            (["--config-file"], "nvtop: option '--config-file' requires an argument"),
+            (["--no-plot=x"], "nvtop: option '--no-plot' takes no argument"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    [NVTOP, *arguments], capture_output=True, text=True,
+                    env={**os.environ, "NVTOP_TEST_NO_GPUS": "1"}, timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertIn("Try nvtop --help", result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_maximum_length_and_normalization(self):
         self.assert_processes(self.snapshot("--hide-user", "x" * 255), list(range(8)))
