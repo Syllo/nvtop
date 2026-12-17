@@ -3091,22 +3091,22 @@ static void draw_shortcuts(struct nvtop_interface *interface) {
 // longer than the terminal are cut, not wrapped, so the columns stay aligned.
 static const char *const help_lines[] = {
     "{c:GPU meter}  [{c:effective}/{g:utilization}   util%(eff N%)]  {c:eff} = util x power/limit",
-    "{c:MEM meter}  [{g:used}                       used/total]",
+    "{c:MEM meter}  [{g:used}                       used/total]   {c:Charts} match the legend",
     "{c:Meter fill} {g:normal} / {y:warning} / {r:high}  (warning levels: F2 > Devices)",
-    "{c:Process}    {m:Compute} / {y:Graphics}           {c:Charts} line colors match the legend",
     "{c:N/A}        not reported by the driver   {c:--}     not measurable for this VF",
     "",
-    "{c:Process tree} (F2 > Processes > Process tree)",
+    "{c:Process tree} (F2 > Processes): Auto on SR-IOV devices only, Always on all",
     "    TYPE  Command",
     "     {c:DEV}  GPU0                   a device",
-    " {m:Compute}  ├─ train.py            a process on that device",
-    "{y:Graphics}  └─ render",
+    "     ·{m:C}·  ├─ train.py            a process on that device",
+    "     {y:G}··  └─ render",
     "     {c:DEV}  GPU1 ◆ PF+2VF ◆        an SR-IOV device with 2 virtual functions",
-    " {m:Compute}  ├─ train.py            a process on the physical function (PF)",
-    "     {c:VF1}  ├─VF1 xe               a virtual function (VF) and its host driver",
-    " {m:Compute}  │ └─ infer.py          a process inside VF1",
-    "     {c:VF2}  └─VF2 vfio-pci         a VF passed to a virtual machine",
-    "Auto: a tree only with VFs, a flat list otherwise. Always: a tree for all.",
+    "     ·{m:C}·  ├─ train.py            a process on the physical function (PF)",
+    "     {c:VF1}  ├─VF1 vfio-pci         a VF passed to a virtual machine",
+    "     {c:VF2}  └─VF2 xe               a virtual function (VF) and its host driver",
+    "     ···    └─ infer.py          an idle process inside VF2",
+    "{c:TYPE}: {y:G} graphics, {m:C} compute, {g:V} video (encode/decode), combined as in {y:G}{m:C}{g:V}",
+    "      · for no work of that kind: ·{m:C}· is compute only; ··· is idle",
     "",
     "          {c:F1 ?}: this help                      {c:F6}: choose the sort column",
     "            {c:F2}: setup and preferences         {c:+ -}: sort ascending/descending",
@@ -3139,8 +3139,10 @@ static short help_markup_color(char tag) {
 }
 
 // Draw one help line from column 2, cut at the right edge. Without box
-// drawing glyphs, the tree sample uses the ASCII the process list falls back to.
-static void draw_help_line(struct nvtop_interface *interface, int row, const char *text, bool box_drawing) {
+// drawing or middle dot glyphs, the samples use the ASCII the process list
+// falls back to.
+static void draw_help_line(struct nvtop_interface *interface, int row, const char *text, bool box_drawing,
+                           bool middle_dot) {
   static const char *const ascii[][2] = {{"├─", "|-"}, {"└─", "`-"}, {"│", "|"}, {"◆", "-"}};
   int cols = getmaxx(stdscr) - 1;
   int column = 2;
@@ -3163,7 +3165,10 @@ static void draw_help_line(struct nvtop_interface *interface, int row, const cha
       ++length;
     const char *glyph = text;
     size_t glyph_length = length;
-    if (!box_drawing) {
+    if (!middle_dot && length == 2 && strncmp(text, "\u00B7", 2) == 0) {
+      glyph = "-";
+      glyph_length = 1;
+    } else if (!box_drawing) {
       for (size_t i = 0; i < ARRAY_SIZE(ascii); ++i) {
         size_t match = strlen(ascii[i][0]);
         if (strncmp(text, ascii[i][0], match) == 0) {
@@ -3199,10 +3204,11 @@ static void draw_help(struct nvtop_interface *interface) {
   if (rows > 2)
     mvwaddnstr(stdscr, 1, 2, NVTOP_LICENSE " For command-line options, run: man nvtop",
                max(0, cols - 3));
-  bool box_drawing = nvtop_meter_available_glyphs().box_drawing;
+  struct nvtop_meter_glyphs glyphs = nvtop_meter_available_glyphs();
   for (unsigned line = interface->help_offset; line < lines && 3 + (int)(line - interface->help_offset) < rows - 2;
        ++line)
-    draw_help_line(interface, 3 + (int)(line - interface->help_offset), help_lines[line], box_drawing);
+    draw_help_line(interface, 3 + (int)(line - interface->help_offset), help_lines[line], glyphs.box_drawing,
+                   glyphs.middle_dot);
   if (rows > 5) {
     char position[96] = "Press any key to return.";
     if (interface->help_max_offset)

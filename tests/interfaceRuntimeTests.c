@@ -1437,6 +1437,7 @@ static bool check_help(bool color) {
   CHECK(window_has_text(stdscr, NVTOP_COPYRIGHT));
   CHECK(window_has_text(stdscr, "man nvtop"));
   CHECK(window_has_text(stdscr, "Process tree"));
+  CHECK(window_has_text(stdscr, " graphics, "));
   if (!color)
     CHECK((mvwinch(stdscr, 0, 2) & A_COLOR) == 0);
   CHECK(interface->help_max_offset > 0);
