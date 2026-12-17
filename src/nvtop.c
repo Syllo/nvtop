@@ -28,6 +28,7 @@
 
 #include <getopt.h>
 #include <locale.h>
+#include <math.h>
 #include <ncurses.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -198,7 +199,9 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       cli->show_all_info_bar = true;
       break;
     case 'E': {
-      if (sscanf(optarg, "%lf", &cli->encode_decode_hide_time) == EOF) {
+      char *endptr;
+      cli->encode_decode_hide_time = strtod(optarg, &endptr);
+      if (endptr == optarg || *endptr != '\0' || !isfinite(cli->encode_decode_hide_time)) {
         fprintf(stderr, "Invalid format for encode/decode hide time: %s\n", optarg);
         exit(EXIT_FAILURE);
       }
