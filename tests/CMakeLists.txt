@@ -124,7 +124,7 @@ if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
       # Run nvtop's actual CLI and snapshot loop against deterministic devices.
       add_executable(processFilterCliTests processFilterCliFixture.c
         ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/nvtop_monitor.c
-        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop_replay.c
         ${PROJECT_SOURCE_DIR}/src/json/snapshot_reader.c ${PROJECT_SOURCE_DIR}/src/json/cJSON.c
         ${interface_runtime_sources})
       target_include_directories(processFilterCliTests PRIVATE
@@ -164,7 +164,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
-    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c
@@ -233,7 +232,6 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
-    ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/time.c
     ${PROJECT_SOURCE_DIR}/src/plot.c

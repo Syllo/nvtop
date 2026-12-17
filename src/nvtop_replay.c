@@ -637,7 +637,6 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
     list_add_tail(&devices[i].list, &monitoredGpus);
   }
 
-  // The startup messages are about the local drivers: none here
   nvtop_interface_option allDevicesOptions;
   setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
   allDevicesOptions.imported_processes = true;

@@ -104,7 +104,8 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
   if (change != unchanged) {
     interface->setup_win.selected_section = change == hide_headers ? setup_general_selected : setup_header_selected;
     interface->setup_win.indentation_level = 1;
-    interface->setup_win.options_selected[0] = change == dynamic_info ? 3 : 4;
+    // Hide device headers in General, or the info bars in Header
+    interface->setup_win.options_selected[0] = change == static_info ? 4 : 3;
     interface_key('\n', interface);
     CHECK(interface->options.hide_device_headers == (change == hide_headers));
     CHECK(interface->options.has_gpu_info_bar == ((extra_rows > 0) != (change == dynamic_info)));
@@ -464,7 +465,7 @@ static bool check_stream_update_interval(void) {
   interface_key(KEY_F(2), interface);
   draw_gpu_info_ncurses(1, &devices, interface);
   char line[256] = {0};
-  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "[ 0.5] Update interval (seconds) (using 2.0, the stream's)"));
   // In milliseconds, not in tenths: with the decimals it needs
   const struct {
@@ -475,7 +476,7 @@ static bool check_stream_update_interval(void) {
   for (unsigned i = 0; i < ARRAY_SIZE(notes); ++i) {
     interface_set_stream_update_interval(interface, notes[i].interval);
     draw_gpu_info_ncurses(1, &devices, interface);
-    mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+    mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
     CHECK(strstr(line, notes[i].note));
   }
   interface_set_update_interval(interface, 500);
@@ -485,7 +486,7 @@ static bool check_stream_update_interval(void) {
   interface_set_update_interval(interface, 2500);
   CHECK(interface_update_interval(interface) == 2500);
   draw_gpu_info_ncurses(1, &devices, interface);
-  mvwinnstr(interface->setup_win.single, 3, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "[ 2.5] Update interval (seconds)") && !strstr(line, "stream"));
   CHECK(interface->setup_win.visible);
   interface_key(KEY_F(2), interface);
@@ -1045,11 +1046,11 @@ static bool check_show_hostname(void) {
   // F2, General, Show the hostname
   interface_key(KEY_F(2), interface);
   interface_key(KEY_RIGHT, interface);
-  for (unsigned i = 0; i < 6; ++i)
+  for (unsigned i = 0; i < 5; ++i)
     interface_key(KEY_DOWN, interface);
   interface_key('\n', interface);
   draw_gpu_info_ncurses(1, &devices, interface);
-  mvwinnstr(interface->setup_win.single, 7, 0, line, sizeof(line) - 1);
+  mvwinnstr(interface->setup_win.single, 6, 0, line, sizeof(line) - 1);
   CHECK(strstr(line, "Show the hostname") && line[1] != ' ');
   CHECK(interface->options.show_hostname);
   interface_key(KEY_F(2), interface);

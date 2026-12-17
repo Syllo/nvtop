@@ -118,8 +118,6 @@ void interface_set_stream_update_interval(struct nvtop_interface *interface, int
 // label shows nothing there
 void interface_set_shortcut_bar_label(const char *label);
 
-bool show_information_messages(unsigned num_messages, const char **messages);
-
 void apply_plot_colors(const unsigned char plot_color_idx[MAX_LINES_PER_PLOT]);
 
 #endif // INTERFACE_H_

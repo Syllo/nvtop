@@ -22,7 +22,6 @@
 
 #include "nvtop/extract_gpuinfo.h"
 #include "nvtop/hostname.h"
-#include "nvtop/info_messages.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
 #include "nvtop/interface_options.h"
@@ -173,10 +172,6 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
     return EXIT_SUCCESS;
   }
 
-  unsigned numWarningMessages = 0;
-  const char **warningMessages;
-  get_info_messages(&monitoredGpus, &numWarningMessages, &warningMessages);
-
   nvtop_interface_option allDevicesOptions;
   setup_interface_options(cli, allDevCount, &monitoredGpus, &allDevicesOptions);
 
@@ -190,12 +185,6 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
   nvtop_probe_nvlink_list(&monitoredGpus);
   nvtop_probe_ecc_list(&monitoredGpus);
   nvtop_probe_mem_temp_list(&monitoredGpus);
-
-  if (allDevicesOptions.show_startup_messages) {
-    bool dont_show_again = show_information_messages(numWarningMessages, warningMessages);
-    if (dont_show_again)
-      allDevicesOptions.show_startup_messages = false;
-  }
 
   struct nvtop_interface *interface =
       initialize_curses(allDevCount, numMonitoredGpus, interface_largest_gpu_name(&monitoredGpus), allDevicesOptions);

@@ -149,7 +149,7 @@ class InteractiveTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.config = os.path.join(directory.name, "interface.ini")
-        self.initial_config = "[GeneralOption]\nShowInfoMessages = false\nUpdateInterval = 100\n"
+        self.initial_config = "[GeneralOption]\nUpdateInterval = 100\n"
         with open(self.config, "w") as config:
             config.write(self.initial_config)
 
@@ -336,7 +336,7 @@ class InteractiveTests(unittest.TestCase):
 
     def test_setup_changes_replace_temporary_overrides(self):
         # Mouse support in General: turn the --no-mouse value back on, then off.
-        stopped, _ = self.run_interface(["--no-mouse"], [F2, RIGHT + DOWN * 7 + b"\n\n", b"q"])
+        stopped, _ = self.run_interface(["--no-mouse"], [F2, RIGHT + DOWN * 6 + b"\n\n", b"q"])
         self.assertTrue(stopped)
         self.assertIn("MouseSupport = false", self.read_config())
         # Hide users in Processes: commit a replacement for the CLI filter.
@@ -371,7 +371,7 @@ class InteractiveTests(unittest.TestCase):
     def test_replay_setup_interval_is_saved(self):
         # Increment the interval from the recording, then quit in setup.
         stopped, _ = self.run_interface(["-R", self.recording(interval=5000)],
-                                       [F2, RIGHT + DOWN * 2 + b"+", b"q"])
+                                       [F2, RIGHT + DOWN + b"+", b"q"])
         self.assertTrue(stopped)
         self.assertIn("UpdateInterval = 5100", self.read_config())
 

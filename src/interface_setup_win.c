@@ -47,7 +47,6 @@ enum setup_window_type {
 
 enum setup_general_options {
   setup_general_color,
-  setup_general_show_startup_support_messages,
   setup_general_update_interval,
   setup_general_group_headers_with_plots,
   setup_general_hide_device_headers,
@@ -59,7 +58,6 @@ enum setup_general_options {
 
 static const char *setup_general_option_description[setup_general_options_count] = {
     "Disable color (requires restart)",
-    "Show support messages on startup",
     "Update interval (seconds)",
     "Group device headers with their plots",
     "Hide device headers",
@@ -442,8 +440,6 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   mvwchgat(interface->setup_win.single, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
 
   draw_setup_general_checkbox(interface, setup_general_color, !interface->options.use_color);
-  draw_setup_general_checkbox(interface, setup_general_show_startup_support_messages,
-                              interface->options.show_startup_messages);
 
   int update_deciseconds = (interface->options.update_interval / 100) % 10;
   int update_seconds = interface->options.update_interval / 1000;
@@ -1394,9 +1390,6 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
       if (interface->setup_win.selected_section == setup_general_selected) {
         if (interface->setup_win.options_selected[0] == setup_general_color) {
           interface->options.use_color = !interface->options.use_color;
-        }
-        if (interface->setup_win.options_selected[0] == setup_general_show_startup_support_messages) {
-          interface->options.show_startup_messages = !interface->options.show_startup_messages;
         }
         if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
         }
