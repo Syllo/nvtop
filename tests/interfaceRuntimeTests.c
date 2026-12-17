@@ -19,12 +19,15 @@
 
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
+#include "nvtop/interface_ring_buffer.h"
+#include "nvtop/version.h"
 
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static unsigned layouts;
@@ -102,7 +105,8 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
   if (change != unchanged) {
     interface->setup_win.selected_section = change == hide_headers ? setup_general_selected : setup_header_selected;
     interface->setup_win.indentation_level = 1;
-    interface->setup_win.options_selected[0] = change == dynamic_info ? 3 : 4;
+    // Hide device headers in General, or the info bars in Header
+    interface->setup_win.options_selected[0] = change == static_info ? 4 : 3;
     interface_key('\n', interface);
     CHECK(interface->options.hide_device_headers == (change == hide_headers));
     CHECK(interface->options.has_gpu_info_bar == ((extra_rows > 0) != (change == dynamic_info)));
@@ -176,7 +180,7 @@ static bool check_layout(bool grouped, unsigned extra_rows, int close_key, enum 
 
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -222,7 +226,7 @@ static bool check_narrow_title(unsigned devices, bool valid_name) {
   CHECK(getmaxy(interface->plots[0].plot_window) == 5);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -260,7 +264,90 @@ static bool check_nvlink_rows(void) {
   CHECK(strncmp(text, "NVL FL:00003 EE:N/A   CR:00000", strlen("NVL FL:00003 EE:N/A   CR:00000")) == 0);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// Devices added after those monitored: these keep their chart history and the
+// device not monitored keeps its options, after those of the added devices
+static bool check_add_monitored_devices(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[4] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 4; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  for (unsigned i = 0; i < 3; ++i)
+    list_add_tail(&gpus[i].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 3, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < 3; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  options.gpu_specific_opts[2].doNotMonitor = true;
+  unsigned monitored_count = interface_check_and_fix_monitored_gpus(3, &monitored, &not_monitored, &options);
+  CHECK(monitored_count == 2);
+  interface = initialize_curses(3, monitored_count, interface_largest_gpu_name(&monitored), options);
+  interface_ring_buffer *ring = &interface->saved_data_ring;
+  interface_ring_buffer_push(ring, 0, 0, 10);
+  interface_ring_buffer_push(ring, 1, 0, 20);
+  interface_ring_buffer_push(ring, 1, 0, 21);
+  CHECK(interface_can_add_devices(interface));
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[3]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  ring = &interface->saved_data_ring;
+  CHECK(monitored_count == 3 && interface->total_dev_count == 4 && interface->monitored_dev_count == 3);
+  CHECK(list_entry(monitored.prev, struct gpu_info, list) == &gpus[3]);
+  CHECK(list_first_entry(&not_monitored, struct gpu_info, list) == &gpus[2]);
+  const nvtop_interface_gpu_opts *opts = interface->options.gpu_specific_opts;
+  CHECK(opts[0].linkedGpu == &gpus[0] && opts[1].linkedGpu == &gpus[1]);
+  CHECK(opts[2].linkedGpu == &gpus[3] && !opts[2].doNotMonitor);
+  CHECK(opts[3].linkedGpu == &gpus[2] && opts[3].doNotMonitor);
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 1 && interface_ring_buffer_get(ring, 0, 0, 0) == 10);
+  CHECK(interface_ring_buffer_data_stored(ring, 1, 0) == 2 && interface_ring_buffer_get(ring, 1, 0, 1) == 21);
+  CHECK(interface_ring_buffer_data_stored(ring, 2, 0) == 0);
+  draw_gpu_info_ncurses(monitored_count, &monitored, interface);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// After devices are added, the memory chart of a device showing the system
+// memory keeps its history
+static bool check_add_keeps_memory_plot(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[2] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 2; ++i)
+    initialize_gpu(&gpus[i], i, 0);
+  gpus[0].static_info.memory_shared_with_host = true;
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_total_memory, 1000);
+  SET_GPUINFO_DYNAMIC(&gpus[0].dynamic_info, system_free_memory, 600);
+  list_add_tail(&gpus[0].list, &monitored);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_add_draw_info(plot_gpu_mem_rate, 0);
+  options.gpu_specific_opts[0].show_system_memory = true;
+  unsigned monitored_count = 1;
+  interface = initialize_curses(1, monitored_count, interface_largest_gpu_name(&monitored), options);
+  save_current_data_to_ring(&monitored, interface);
+  CHECK(interface_ring_buffer_data_stored(&interface->saved_data_ring, 0, 0) == 1);
+
+  nvtop_interface_gpu_opts added = {.to_draw = plot_default_draw_info(), .linkedGpu = &gpus[1]};
+  CHECK(interface_add_monitored_devices(&interface, &added, 1, &monitored_count, &monitored, &not_monitored));
+  CHECK(interface->devices_win[0].memory_plot_system_memory && interface->devices_win[0].memory_plot_system_option);
+  save_current_data_to_ring(&monitored, interface);
+  const interface_ring_buffer *ring = &interface->saved_data_ring;
+  CHECK(interface_ring_buffer_data_stored(ring, 0, 0) == 2 && interface_ring_buffer_get(ring, 0, 0, 0) == 40);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -306,7 +393,7 @@ static bool check_merged_plot_legends(enum nvtop_plot_style style, bool newest_l
   CHECK((mvwinch(plot->win, 6, 44) & A_CHARTEXT) == (ACS_LRCORNER & A_CHARTEXT));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -338,6 +425,81 @@ static bool check_hidden_users_view(struct nvtop_interface *interface, struct li
   CHECK(check_text_entry_view(window, row, col, getmaxx(window) - col - 1, interface->setup_win.text_edit,
                               &interface->setup_win.text_position));
 cleanup:
+  return failure == NULL;
+}
+
+// A replay refreshes no more often than its stream, whatever interval was
+// chosen, and the setup window tells when the stream's is used
+static bool check_stream_update_interval(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-stream-interval-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  options.update_interval = 500;
+  options.stream_update_interval = 2000;
+  interface = initialize_curses(1, 1, 0, options);
+  CHECK(interface_update_interval(interface) == 2000);
+  // The time axis of the charts follows the interval used
+  CHECK(interface->num_plots == 1);
+  char axis[256] = {0}, axis_twice[256] = {0}, axis_again[256] = {0};
+  int axis_row = getmaxy(interface->plots[0].win) - 1;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis, sizeof(axis) - 1);
+  interface_set_stream_update_interval(interface, 4000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_twice, sizeof(axis_twice) - 1);
+  CHECK(strcmp(axis, axis_twice) != 0);
+  interface_set_stream_update_interval(interface, 2000);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) == 0);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  char line[256] = {0};
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 0.5] Update interval (seconds) (using 2.0, the stream's)"));
+  // In milliseconds, not in tenths: with the decimals it needs
+  const struct {
+    int interval;
+    const char *note;
+  } notes[] = {{150, "(using 0.15, the stream's)"}, {1025, "(using 1.025, the stream's)"}};
+  interface_set_update_interval(interface, 100);
+  for (unsigned i = 0; i < ARRAY_SIZE(notes); ++i) {
+    interface_set_stream_update_interval(interface, notes[i].interval);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
+    CHECK(strstr(line, notes[i].note));
+  }
+  interface_set_update_interval(interface, 500);
+  interface_set_stream_update_interval(interface, 2000);
+  // A longer one chosen is used, without telling the stream's. The charts
+  // are laid out again once the setup window is closed.
+  interface_set_update_interval(interface, 2500);
+  CHECK(interface_update_interval(interface) == 2500);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 2, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ 2.5] Update interval (seconds)") && !strstr(line, "stream"));
+  CHECK(interface->setup_win.visible);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->plots[0].win, axis_row, 0, axis_again, sizeof(axis_again) - 1);
+  CHECK(strcmp(axis, axis_again) != 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
   return failure == NULL;
 }
 
@@ -380,7 +542,7 @@ static bool check_text_editor(void) {
   CHECK(!interface_is_typing_text(interface));
   CHECK(interface->setup_win.visible);
   CHECK(strcmp(interface->options.hide_user_names, users) == 0);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   interface->options.hide_user_names[0] = '\0';
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(strcmp(interface->options.hide_user_names, users) == 0);
@@ -467,14 +629,16 @@ static bool check_text_editor(void) {
   interface_key(' ', interface);
   interface_key('\n', interface);
   CHECK(!interface->options.hide_user_names[0]);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   snprintf(interface->options.hide_user_names, sizeof(interface->options.hide_user_names), "root");
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(!interface->options.hide_user_names[0]);
 
-  // A --user override applies to this run only: F12 does not save it.
+  // A --user override applies to this run only: saving does not keep it.
+  interface_options_keep_configuration(1, &interface->options);
   snprintf(interface->options.filter_user_name, sizeof(interface->options.filter_user_name), "alice");
-  interface_key(KEY_F(12), interface);
+  interface_options_keep_command_line(1, &interface->options);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(!interface->options.filter_user_name[0]);
 
@@ -499,7 +663,7 @@ static bool check_text_editor(void) {
   CHECK(!interface_is_typing_text(interface));
   CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
   CHECK(!interface->options.hide_user_names[0]);
-  interface_key(KEY_F(12), interface);
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
   interface->options.filter_user_name[0] = '\0';
   CHECK(load_interface_options_from_config_file(1, &interface->options));
   CHECK(strcmp(interface->options.filter_user_name, "bob") == 0);
@@ -518,7 +682,7 @@ static bool check_text_editor(void) {
   CHECK(!interface->options.filter_user_name[0]);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   if (config_fd >= 0)
     close(config_fd);
   unlink(config_path);
@@ -633,7 +797,10 @@ static bool check_live_filter_editor(void) {
   draw_gpu_info_ncurses(1, &devices, interface);
   char line[256] = {0};
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: 0123456789...", 21) == 0);
+  // An applied query only renames F4, whatever its length
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
+  CHECK(!strstr(line, "0123456789"));
   interface_key('/', interface);
   CHECK(interface->process.filter_position.cursor == strlen(query));
   interface_key(27, interface);
@@ -641,7 +808,7 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface->process.filter[0]);
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
 
-  // Applying a short query must leave its label visible at 80 columns.
+  // Applying a query must leave the whole bar visible at 80 columns.
   CHECK(resize_terminal(30, 80));
   update_window_size_to_terminal_size(interface);
   interface_key('/', interface);
@@ -650,8 +817,9 @@ static bool check_live_filter_editor(void) {
   interface_key('\n', interface);
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
-  CHECK(strstr(line, "F4: Filter"));
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
+  CHECK(strstr(line, "F10: Quit"));
   CHECK(line[79] == ' ');
 
   // The bar follows the process list visibility without a relayout.
@@ -660,12 +828,13 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface_escape_clears_filter(interface));
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F2: Setup"));
   CHECK(!strstr(line, "F4: Filter"));
   interface->options.hide_processes_list = false;
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "Filter: PYTHON", 14) == 0);
+  CHECK(strstr(line, "F4: FILTER"));
   // Esc first clears the applied query, then quits as usual.
   CHECK(is_escape_for_quit(interface));
   interface_key(27, interface);
@@ -673,7 +842,8 @@ static bool check_live_filter_editor(void) {
   CHECK(!interface_escape_clears_filter(interface));
   draw_gpu_info_ncurses(1, &devices, interface);
   mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
-  CHECK(strncmp(line, "F2: Setup", 9) == 0);
+  CHECK(strncmp(line, "F1: Help", 8) == 0);
+  CHECK(strstr(line, "F2: Setup"));
   CHECK(check_visible_processes(interface, &devices, all, ARRAY_SIZE(all)));
   interface_key('/', interface);
   interface_key(21, interface);
@@ -682,7 +852,7 @@ static bool check_live_filter_editor(void) {
   CHECK(check_live_filter_view(interface, &devices));
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
@@ -853,12 +1023,454 @@ static bool check_process_sorting(void) {
   CHECK(interface->options.process_sort_fields[0] == process_gpu_id);
 cleanup:
   if (interface)
-    clean_ncurses(interface);
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// The hostname shows at the end of the shortcut bar once chosen in the setup
+// window, which is saved on exit. A replay always shows its label.
+static bool check_show_hostname(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-show-hostname-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  config_fd = -1;
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(!options.show_hostname);
+  interface = initialize_curses(1, 1, 0, options);
+  char line[256] = {0};
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  // F2, General, Show the hostname
+  interface_key(KEY_F(2), interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 5; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->setup_win.single, 6, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Show the hostname") && line[1] != ' ');
+  CHECK(interface->options.show_hostname);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "@runtime-host"));
+  // Hidden again, but for the label of a replay
+  interface_toggle_show_hostname(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "@runtime-host"));
+  interface_set_shortcut_bar_label("replaying @other-host");
+  draw_gpu_info_ncurses(1, &devices, interface);
+  mvwinnstr(interface->shortcut_window, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "replaying @other-host"));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  if (config_fd >= 0)
+    close(config_fd);
+  unlink(config_path);
+  return failure == NULL;
+}
+
+// Turns of the wheel handled one after the other, before the list is drawn
+// again, as replay mode does: the selection stops at the last process. Only
+// with the wheel down, which version 1 of the ncurses mouse lacks.
+#ifdef BUTTON5_PRESSED
+static bool check_wheel_without_redraw(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpus[2] = {0};
+  struct gpu_process processes[8] = {0};
+  LIST_HEAD(devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    gpus[i].processes = &processes[i * 4];
+    gpus[i].processes_count = 4;
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  for (unsigned i = 0; i < 8; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 2, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(2, 2, 0, options);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  CHECK(interface->process.displayed_count == 8 && interface->process.selected_row == 0);
+  // The resizes of the checks before, never read, leave no room for the events
+  flushinp();
+  WINDOW *list = interface->process.process_win;
+  MEVENT event = {.y = getbegy(list) + 2, .x = getbegx(list) + 2, .bstate = BUTTON5_PRESSED};
+  for (unsigned i = 0; i < 3; ++i)
+    CHECK(ungetmouse(&event) == OK);
+  event.bstate = BUTTON4_PRESSED;
+  CHECK(ungetmouse(&event) == OK);
+  for (unsigned i = 0; i < 4; ++i)
+    CHECK(interface_mouse_event(interface) == ERR);
+  CHECK(interface->process.selected_row == 4);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+#endif
+
+// A double-click in the signal window only selects: the signal is sent with
+// Enter or its shortcut, as two delayed clicks could look like a double-click.
+static bool check_no_signal_on_double_click(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[2] = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  gpu.processes = processes;
+  gpu.processes_count = 2;
+  list_add_tail(&gpu.list, &devices);
+  // Beyond Linux's PID range: no process is ever signaled
+  for (unsigned i = 0; i < 2; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(9), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.option_window.state == nvtop_option_state_kill);
+  flushinp();
+  // The row of SIGHUP, after the title and Cancel
+  WINDOW *signals = interface->process.option_window.option_win;
+  MEVENT event = {.y = getbegy(signals) + 2, .x = getbegx(signals) + 1, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&event) == OK && ungetmouse(&event) == OK);
+  CHECK(interface_mouse_event(interface) == ERR && interface_mouse_event(interface) == ERR);
+  CHECK(interface->process.option_window.state == nvtop_option_state_kill);
+  CHECK(interface->process.option_window.selected_row == 1);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// A click elsewhere on the bar breaks the double-click guard: a later click
+// on the same shortcut acts again instead of being ignored.
+static bool check_click_elsewhere_resets_shortcut_double_click(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[2] = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  gpu.processes = processes;
+  gpu.processes_count = 2;
+  list_add_tail(&gpu.list, &devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->shortcut_regions.count > 0);
+  int col = -1;
+  for (unsigned i = 0; i < interface->shortcut_regions.count; ++i)
+    if (interface->shortcut_regions.regions[i].key == KEY_F(4)) {
+      col = interface->shortcut_regions.regions[i].start;
+      break;
+    }
+  CHECK(col >= 0);
+  flushinp();
+  WINDOW *bar = interface->shortcut_window;
+  MEVENT click_shortcut = {.y = getbegy(bar), .x = getbegx(bar) + col, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click_shortcut) == OK);
+  CHECK(interface_mouse_event(interface) == KEY_F(4));
+  WINDOW *list = interface->process.process_win;
+  MEVENT click_list = {.y = getbegy(list) + 1, .x = getbegx(list) + 2, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click_list) == OK);
+  CHECK(interface_mouse_event(interface) == ERR);
+  CHECK(ungetmouse(&click_shortcut) == OK);
+  CHECK(interface_mouse_event(interface) == KEY_F(4));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// The probe detects the queue order, and next_mouse_event honors both possible
+// orders, whichever this ncurses returns.
+#ifdef BUTTON5_PRESSED
+static bool check_mouse_event_order_both_ways(void) {
+  struct nvtop_interface *interface = NULL;
+  // What the probe finds, restored after the orders forced here
+  enum mouse_event_order actual = interface_mouse_event_order();
+  CHECK(resize_terminal(40, 180));
+  struct gpu_info gpus[2] = {0};
+  struct gpu_process processes[8] = {0};
+  LIST_HEAD(devices);
+  for (unsigned i = 0; i < 2; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    gpus[i].processes = &processes[i * 4];
+    gpus[i].processes_count = 4;
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  for (unsigned i = 0; i < 8; ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 2, &devices, &options);
+  options.hide_plots = true;
+  options.hide_device_headers = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(2, 2, 0, options);
+  draw_gpu_info_ncurses(2, &devices, interface);
+  actual = interface_mouse_event_order();
+  CHECK(actual == mouse_event_order_newest_first || actual == mouse_event_order_oldest_first);
+  const enum mouse_event_order orders[] = {mouse_event_order_newest_first, mouse_event_order_oldest_first};
+  for (unsigned o = 0; o < ARRAY_SIZE(orders); ++o) {
+    interface_set_mouse_event_order(orders[o]);
+    interface->process.selected_row = 0;
+    interface->process.offset = 0;
+    flushinp();
+    WINDOW *list = interface->process.process_win;
+    MEVENT event = {.y = getbegy(list) + 2, .x = getbegx(list) + 2, .bstate = BUTTON5_PRESSED};
+    for (unsigned i = 0; i < 3; ++i)
+      CHECK(ungetmouse(&event) == OK);
+    event.bstate = BUTTON4_PRESSED;
+    CHECK(ungetmouse(&event) == OK);
+    for (unsigned i = 0; i < 4; ++i)
+      CHECK(interface_mouse_event(interface) == ERR);
+    // Chronological order ends on the fourth row; reversed order on the seventh
+    CHECK(interface->process.selected_row == (orders[o] == actual ? 4 : 7));
+  }
+cleanup:
+  interface_set_mouse_event_order(actual);
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+#endif
+
+// The mouse is on by default. Turned off in the setup window, saving keeps it;
+// turned off for the run, as --no-mouse does, it is not saved.
+static bool check_mouse_support_saved(void) {
+  char config_path[] = "/tmp/nvtop-mouse-support-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0}, loaded = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  CHECK(options.mouse_support);
+  interface_options_keep_configuration(1, &options);
+  options.mouse_support = false;
+  interface_options_keep_command_line(1, &options);
+  // Nothing else changed: the configuration is left as it was
+  CHECK(save_interface_options_to_config_file(1, &options));
+  struct stat config_stat;
+  CHECK(stat(config_path, &config_stat) == 0 && config_stat.st_size == 0);
+  // Turned on then off again in the setup window, it is saved off
+  for (unsigned i = 0; i < 2; ++i) {
+    nvtop_interface_option before = interface_options_before_setup_change(1, &options);
+    options.mouse_support = !options.mouse_support;
+    interface_options_note_setup_change(1, &before, &options);
+  }
+  CHECK(save_interface_options_to_config_file(1, &options));
+  CHECK(load_interface_options_from_config_file(1, &loaded));
+  CHECK(!loaded.mouse_support);
+cleanup:
+  free_interface_options_internals(&options);
+  free_interface_options_internals(&loaded);
+  unlink(config_path);
+  return failure == NULL;
+}
+
+static bool window_has_text(WINDOW *window, const char *text) {
+  char line[256];
+  for (int row = 0; row < getmaxy(window); ++row) {
+    mvwinnstr(window, row, 0, line, sizeof(line) - 1);
+    if (strstr(line, text))
+      return true;
+  }
+  return false;
+}
+
+static bool check_help(bool color) {
+  struct nvtop_interface *interface = NULL;
+  struct gpu_info gpu = {0};
+  LIST_HEAD(devices);
+  initialize_gpu(&gpu, 0, 0);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  CHECK(resize_terminal(24, 80));
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.use_color = color;
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, interface_largest_gpu_name(&devices), options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+  char before[81], restored[81];
+  mvwinnstr(curscr, 0, 0, before, sizeof(before) - 1);
+  interface->process.selected_row = 3;
+  interface->process.offset_column = 8;
+  snprintf(interface->process.filter, sizeof(interface->process.filter), "kept-query");
+  bool descending = interface->options.sort_descending_order;
+  CHECK(interface_dispatch_key(KEY_F(1), interface, 0) == interface_input_handled);
+  CHECK(interface->help_visible && !interface_can_add_devices(interface));
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(stdscr, "nvtop "));
+  CHECK(window_has_text(stdscr, NVTOP_COPYRIGHT));
+  CHECK(window_has_text(stdscr, "man nvtop"));
+  CHECK(window_has_text(stdscr, "Process tree"));
+  if (!color)
+    CHECK((mvwinch(stdscr, 0, 2) & A_COLOR) == 0);
+  CHECK(interface->help_max_offset > 0);
+  CHECK(window_has_text(stdscr, "Any other key: return"));
+  // Scroll keys, the wheel and the PgUp/PgDn shortcuts keep help open.
+  CHECK(interface_dispatch_key(KEY_NPAGE, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset > 0);
+  CHECK(interface_dispatch_key(KEY_END, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset == interface->help_max_offset);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(stdscr, "Shift+drag"));
+  CHECK(interface_dispatch_key(KEY_HOME, interface, 0) == interface_input_handled);
+  CHECK(interface->help_offset == 0);
+  CHECK(interface_dispatch_key('j', interface, 0) == interface_input_handled);
+  CHECK(interface_dispatch_key(KEY_UP, interface, 0) == interface_input_handled);
+  CHECK(interface->help_visible && interface->help_offset == 0);
+  MEVENT wheel = {.y = 5, .x = 5, .bstate = BUTTON4_PRESSED};
+  CHECK(ungetmouse(&wheel) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_UP);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  MEVENT page_up = {.y = getbegy(interface->shortcut_window),
+                    .x = getbegx(interface->shortcut_window) + 13,
+                    .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&page_up) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_PPAGE);
+  // A quick second click pages again: the double-click guard is for toggles
+  CHECK(ungetmouse(&page_up) == OK);
+  CHECK(interface_decode_key(KEY_MOUSE, interface) == KEY_PPAGE);
+  // Any other key or click closes help and does nothing else.
+  const int closing_keys[] = {'+', KEY_F(9), KEY_F(10), ' ', 'x'};
+  for (unsigned i = 0; i < sizeof(closing_keys) / sizeof(*closing_keys); ++i) {
+    CHECK(interface_dispatch_key(closing_keys[i], interface, interface_input_allow_signal) ==
+          interface_input_handled);
+    CHECK(!interface->help_visible);
+    CHECK(interface->options.sort_descending_order == descending);
+    CHECK(interface->process.option_window.state == nvtop_option_state_hidden);
+    // Reopened before the next draw, help still restores the monitor
+    CHECK(interface_dispatch_key('?', interface, 0) == interface_input_handled);
+    CHECK(interface->help_visible);
+  }
+  MEVENT click = {.y = 5, .x = 5, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  CHECK(interface_dispatch_key(interface_decode_key(KEY_MOUSE, interface), interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible);
+  CHECK(interface->process.selected_row == 3);
+  CHECK(interface_dispatch_key(KEY_F(1), interface, 0) == interface_input_handled);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_dispatch_key('q', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface_can_add_devices(interface));
+  CHECK(interface->process.selected_row == 3 && interface->process.offset_column == 8);
+  CHECK(strcmp(interface->process.filter, "kept-query") == 0);
+  mvwinnstr(stdscr, 0, 0, restored, sizeof(restored) - 1);
+  CHECK(strcmp(before, restored) == 0);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+
+  // Text editors retain their keys, and help opened from setup returns there.
+  interface_key('/', interface);
+  CHECK(interface_dispatch_key('?', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible);
+  CHECK(strcmp(interface->process.filter, "kept-query?") == 0);
+  interface_key('\n', interface);
+  interface_key(KEY_F(2), interface);
+  interface->setup_win.selected_section = setup_chart_selected;
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(1), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->help_visible);
+  CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface->setup_win.visible);
+  CHECK(interface->setup_win.selected_section == setup_chart_selected);
+  // Help opened over setup with a relayout pending, or resized, leaves no text behind
+  for (unsigned resize = 0; resize < 2; ++resize) {
+    if (!resize)
+      interface->relayout_pending = true;
+    interface_key(KEY_F(1), interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(window_has_text(curscr, "Process tree"));
+    if (resize) {
+      CHECK(resize_terminal(30, 100));
+      CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+      draw_gpu_info_ncurses(1, &devices, interface);
+    }
+    CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+    CHECK(!interface->help_visible && interface->setup_win.visible);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(!window_has_text(curscr, "Process tree"));
+    CHECK(!window_has_text(curscr, "Any other key"));
+  }
+  CHECK(resize_terminal(24, 80));
+  CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+
+  // Changing column layout or using a tiny terminal keeps help and its scroll bounds valid.
+  const unsigned sizes[][2] = {{48, 140}, {12, 40}, {8, 12}, {24, 80}};
+  interface_key('?', interface);
+  for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+    CHECK(resize_terminal(sizes[i][0], sizes[i][1]));
+    CHECK(interface_dispatch_key(KEY_RESIZE, interface, 0) == interface_input_handled);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(interface->help_visible);
+    CHECK(interface->help_offset <= interface->help_max_offset);
+    interface_key(KEY_END, interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(interface->help_offset == interface->help_max_offset);
+  }
+  CHECK(interface_dispatch_key('\n', interface, 0) == interface_input_handled);
+  CHECK(!interface->help_visible && interface->relayout_pending);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface->relayout_pending);
+  CHECK(window_has_text(interface->shortcut_window, "F1: Help"));
+  CHECK(interface_dispatch_key('q', interface, 0) == interface_input_quit);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
   return failure == NULL;
 }
 
 int main(void) {
   setlocale(LC_CTYPE, "");
+  // The name the shortcut bar shows when asked
+  setenv("NVTOP_HOSTNAME", "runtime-host", 1);
   unsigned cases = 0;
   for (unsigned grouped = 0; grouped < 2; ++grouped)
     for (unsigned extra_rows = 0; extra_rows <= 3; ++extra_rows)
@@ -886,6 +1498,18 @@ int main(void) {
         fprintf(stderr, "Merged chart legend check failed: style=%u newest_left=%u: %s\n", styles[s], newest_left, failure);
         return EXIT_FAILURE;
       }
+  if (!check_add_monitored_devices()) {
+    fprintf(stderr, "Added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_add_keeps_memory_plot()) {
+    fprintf(stderr, "Memory chart of added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_stream_update_interval()) {
+    fprintf(stderr, "Stream update interval check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   if (!check_text_editor()) {
     fprintf(stderr, "Hidden users editor check failed: %s\n", failure);
     return EXIT_FAILURE;
@@ -896,6 +1520,40 @@ int main(void) {
   }
   if (!check_process_sorting()) {
     fprintf(stderr, "Process sorting check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#ifdef BUTTON5_PRESSED
+  if (!check_wheel_without_redraw()) {
+    fprintf(stderr, "Wheel without redraw check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#endif
+  if (!check_no_signal_on_double_click()) {
+    fprintf(stderr, "No signal on double-click check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_click_elsewhere_resets_shortcut_double_click()) {
+    fprintf(stderr, "Shortcut click reset check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#ifdef BUTTON5_PRESSED
+  if (!check_mouse_event_order_both_ways()) {
+    fprintf(stderr, "Mouse event order check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+#endif
+  if (!check_mouse_support_saved()) {
+    fprintf(stderr, "Mouse support check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  for (unsigned color = 0; color < 2; ++color)
+    if (!check_help(color)) {
+      fprintf(stderr, "Help check failed: color=%u: %s\n", color, failure);
+      return EXIT_FAILURE;
+    }
+  // After the others: the label of a replay stays
+  if (!check_show_hostname()) {
+    fprintf(stderr, "Show hostname check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   // Last: the NVLink probe keeps its flags for the layouts that follow

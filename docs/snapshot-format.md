@@ -10,11 +10,26 @@ interface.
 ```json
 {
  "nvtop_snapshot_format_version": 1,
+ "time": 86400123,
+ "unix_time": 1765000000123,
+ "update_interval": 1000,
+ "host": "server-a",
  "devices": [
   { "device_name": "...", "gpu_util": 42, "temp": 324150, "...": "..." }
  ]
 }
 ```
+
+`time` and `unix_time` tell when the snapshot was written, in milliseconds.
+`time` is read on a monotonic clock: it starts anywhere, and only the time
+between two snapshots of one writer means something. It does not jump when the
+clock of the machine is set, and `nvtop --replay` paces the updates with it.
+`unix_time` is the time since 1970-01-01 UTC, which can jump.
+`update_interval` is how often the writer writes a snapshot, the `-d` of
+`nvtop -l`: `nvtop --replay` refreshes as often. `nvtop -s` leaves it out.
+
+`host` is the name of the machine of the devices: `NVTOP_HOSTNAME` when set and
+not empty, else the host name.
 
 `nvtop_snapshot_format_version` changes only when a program reading the
 snapshots could not notice the change on its own: a key removed or renamed, or a
@@ -34,6 +49,7 @@ without a fraction or an exponent.
 | bytes per second | throughputs |
 | percent | utilizations and the fan speed |
 | revolutions per minute | `fan_rpm` |
+| milliseconds | `time`, `unix_time` and `update_interval` |
 
 A key is there only when it has a value: a value the device or its driver does
 not report is left out, as are the keys that do not apply to the device.

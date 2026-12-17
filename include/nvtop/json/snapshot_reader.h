@@ -64,6 +64,21 @@ enum snapshot_frame_result {
   snapshot_frame_not_sequence, // The input is no JSON text sequence, from then on
 };
 
+// Largest update nvtop --replay and nvtop-aggregate keep, far above what
+// nvtop writes for real systems (about 360 KiB for 8 GPUs of 100 processes
+// each), which bounds the memory a malformed or hostile input can take
+#define SNAPSHOT_MAX_UPDATE_LENGTH (4u << 20)
+
+// The update_interval read, in milliseconds: that of nvtop -d
+#define SNAPSHOT_MIN_UPDATE_INTERVAL 100u
+#define SNAPSHOT_MAX_UPDATE_INTERVAL 99900u
+
+// A reader pacing the updates by their time starts the pace again after a
+// gap of more than that many update_interval of the writer, or of
+// SNAPSHOT_LONGEST_GAP_WITHOUT_INTERVAL milliseconds without one
+#define SNAPSHOT_GAP_INTERVALS 10u
+#define SNAPSHOT_LONGEST_GAP_WITHOUT_INTERVAL 5000u
+
 void snapshot_framer_init(struct snapshot_framer *framer, size_t max_length);
 void snapshot_framer_free(struct snapshot_framer *framer);
 // Adds received bytes. Returns false when out of memory.
@@ -79,6 +94,13 @@ enum snapshot_frame_result snapshot_framer_next(struct snapshot_framer *framer, 
 // left unset.
 struct snapshot {
   unsigned format_version; // nvtop_snapshot_format_version
+  // When the writer wrote it, and how often it writes, in milliseconds (see
+  // struct snapshot_time). An update_interval outside the range of nvtop -d
+  // is left out.
+  bool has_time, has_unix_time, has_update_interval;
+  unsigned long long time, unix_time;
+  unsigned update_interval;
+  char host[256]; // The machine of the devices, empty when not given
   unsigned device_count;
   struct gpu_info *devices;
   // Left out past the limits: devices of the update, and the most processes

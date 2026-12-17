@@ -1,5 +1,7 @@
 include(CheckCSourceCompiles)
 
+# The last year of the copyright notice in F1 help and --help, like the manual's date
+string(TIMESTAMP NVTOP_BUILD_YEAR "%Y")
 configure_file(
   "${PROJECT_SOURCE_DIR}/include/nvtop/version.h.in"
   "${PROJECT_BINARY_DIR}/include/nvtop/version.h"
@@ -9,6 +11,7 @@ configure_file(
 set(nvtop_interface_sources
   interface.c
   process_filter.c
+  hostname.c
   json/snapshot_writer.c
   interface_layout_selection.c
   interface_options.c
@@ -29,14 +32,16 @@ endif()
 
 # Reading back the snapshots of nvtop -l, for the replay mode
 set(nvtop_snapshot_reader_sources json/snapshot_reader.c json/cJSON.c)
-# cJSON is kept as released: do not warn about its code with the debug options
+# cJSON is kept as released, but for its global_error being _Thread_local, as
+# the threads of nvtop-aggregate parse at once: do not warn about its code
+# with the debug options
 include(CheckCCompilerFlag)
 check_c_compiler_flag(-Wno-float-equal compiler_has_Wno_float_equal)
 if(compiler_has_Wno_float_equal)
   set_source_files_properties(json/cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-float-equal)
 endif()
 
-add_executable(nvtop nvtop.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
+add_executable(nvtop nvtop.c nvtop_monitor.c nvtop_replay.c ${nvtop_snapshot_reader_sources} ${nvtop_interface_sources} ${nvtop_process_info_sources})
 
 if(NVTOP_BUILD_LAYOUT_PREVIEW)
   add_executable(nvtop-layout-preview
@@ -72,12 +77,6 @@ endif()
 find_package(UDev)
 find_package(Systemd)
 option(USE_LIBUDEV_OVER_LIBSYSTEMD "Use libudev, even if libsystemd is present" OFF)
-
-if(UNIX AND NOT APPLE)
-  target_sources(nvtop PRIVATE info_messages_linux.c)
-elseif(APPLE)
-  target_sources(nvtop PRIVATE info_messages_mac.c)
-endif()
 
 if(NVIDIA_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_nvidia.c)
@@ -332,3 +331,47 @@ include(${PROJECT_SOURCE_DIR}/cmake/optimization_flags.cmake)
 
 add_compiler_option_to_target_type(nvtop Debug PRIVATE ${ADDITIONAL_DEBUG_COMPILE_OPTIONS})
 add_linker_option_to_all_but_target_type(nvtop dummy PRIVATE ${ADDITIONAL_RELEASE_LINK_OPTIONS})
+
+# nvtop-aggregate merges the snapshots of several sources for nvtop --replay.
+# It reuses the reader and the writer of the snapshots, without ncurses or the
+# GPU backends.
+set(NVTOP_AGGREGATOR_BUILT OFF PARENT_SCOPE)
+if(NVTOP_BUILD_AGGREGATOR AND UNIX)
+  find_package(Threads)
+  if(Threads_FOUND AND "cxx_std_17" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    set(nvtop_aggregator_core_sources
+      aggregator_core.c
+      ${nvtop_snapshot_reader_sources}
+      json/snapshot_writer.c
+      process_filter.c)
+    list(TRANSFORM nvtop_aggregator_core_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    set(nvtop_aggregator_core_sources ${nvtop_aggregator_core_sources} PARENT_SCOPE)
+    add_executable(nvtop-aggregate nvtop_aggregate.cpp aggregator_source.cpp aggregator_config.cpp ini.c
+      ${nvtop_aggregator_core_sources})
+    # Its configuration file holds commands: no inline comment cuts one at
+    # " ;", no indented line is taken for another source, a section is
+    # checked even without keys, and a line of more than 4096 bytes is an
+    # error rather than cut short
+    target_compile_definitions(nvtop-aggregate PRIVATE INI_ALLOW_INLINE_COMMENTS=0 INI_ALLOW_MULTILINE=0
+      INI_STOP_ON_FIRST_ERROR=1 INI_CALL_HANDLER_ON_NEW_SECTION=1 INI_MAX_LINE=4097)
+    target_include_directories(nvtop-aggregate PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    target_compile_definitions(nvtop-aggregate PRIVATE _GNU_SOURCE)
+    if(HAS_REALLOCARRAY)
+      target_compile_definitions(nvtop-aggregate PRIVATE HAS_REALLOCARRAY)
+    endif()
+    set_property(TARGET nvtop-aggregate PROPERTY C_STANDARD 11)
+    target_compile_features(nvtop-aggregate PRIVATE cxx_std_17)
+    target_link_libraries(nvtop-aggregate PRIVATE Threads::Threads m)
+    add_sanitizers(nvtop-aggregate)
+    foreach(option ${ADDITIONAL_DEBUG_COMPILE_OPTIONS})
+      target_compile_options(nvtop-aggregate PRIVATE $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C>>:${option}>)
+    endforeach()
+    target_compile_options(nvtop-aggregate PRIVATE
+      $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CXX>>:-Wall -Wextra -Wshadow -Wformat-security>)
+    install(TARGETS nvtop-aggregate RUNTIME DESTINATION bin)
+    set(NVTOP_AGGREGATOR_BUILT ON PARENT_SCOPE)
+    message(STATUS "Building nvtop-aggregate")
+  else()
+    message(STATUS "Not building nvtop-aggregate: it needs C++17 and threads")
+  endif()
+endif()

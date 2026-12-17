@@ -13,6 +13,8 @@ static int snapshot_test_sleep(const struct timespec *delay, struct timespec *re
 #define gpuinfo_init_info_extraction snapshot_test_init
 #define nanosleep snapshot_test_sleep
 #include "../src/nvtop.c"
+#include "../src/nvtop_monitor.c"
+#include "../src/nvtop_replay.c"
 #undef nanosleep
 #undef gpuinfo_init_info_extraction
 #undef main
@@ -132,7 +134,7 @@ static bool snapshot_test_init(unsigned *count, struct list_head *devices) {
       return false;
   }
   register_gpu_vendor(&test_vendor);
-  num_devices = mode("none") ? 0 : mode("dual") ? 2 : 1;
+  num_devices = mode("none") || mode("hidden_host") ? 0 : mode("dual") ? 2 : 1;
   *count = num_devices;
   for (unsigned i = 0; i < num_devices; ++i) {
     test_devices[i].vendor = &test_vendor;
@@ -182,6 +184,16 @@ int main(int argc, char **argv) {
   int original_stderr = dup(STDERR_FILENO);
   CHECK(original_stdout >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
   CHECK(original_stderr >= 0 && dup2(fileno(diagnostics), STDERR_FILENO) >= 0);
+  // The host written is NVTOP_HOSTNAME. Set empty, it names nothing: the
+  // host name is written.
+  CHECK(setenv("NVTOP_HOSTNAME", mode("hidden_host") ? "" : "snapshot-host", 1) == 0);
+  char host[300] = "\n \"host\": \"snapshot-host\",\n";
+  if (mode("hidden_host")) {
+    char name[256];
+    CHECK(gethostname(name, sizeof(name)) == 0);
+    name[sizeof(name) - 1] = '\0';
+    snprintf(host, sizeof(host), "\n \"host\": \"%s\",\n", name);
+  }
   char *args[] = {"nvtop", continuous() ? "-l" : "-s", "-P", NULL};
   int result = nvtop_snapshot_main(3, args);
   fflush(stdout);
@@ -201,10 +213,27 @@ int main(int argc, char **argv) {
   CHECK(!ferror(diagnostics) && feof(diagnostics));
   fclose(diagnostics);
   CHECK(!strstr(json, "SDK "));
+  // The times, then the host written
+  const char *header = strstr(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"time\": ");
+  CHECK(header);
+  unsigned long long written_time, unix_time;
+  int header_length = 0;
+  CHECK(sscanf(header, "{\n \"nvtop_snapshot_format_version\": 1,\n \"time\": %llu,\n \"unix_time\": %llu,%n",
+               &written_time, &unix_time, &header_length) == 2 &&
+        header_length > 0);
+  unsigned long long now = (unsigned long long)time(NULL) * 1000;
+  CHECK(unix_time + 60000 > now && unix_time < now + 60000);
+  // How often -l writes, 0.1 s without -d. -s writes once.
+  static const char interval[] = "\n \"update_interval\": 100,";
+  bool has_interval = strncmp(header + header_length, interval, sizeof(interval) - 1) == 0;
+  CHECK(has_interval == continuous());
+  if (has_interval)
+    header_length += (int)sizeof(interval) - 1;
+  CHECK(strncmp(header + header_length, host, strlen(host)) == 0);
   // Without devices, the output stays valid JSON and the message goes to stderr
-  if (mode("none")) {
-    CHECK(result == EXIT_SUCCESS &&
-          strcmp(json, "{\n \"nvtop_snapshot_format_version\": 1,\n \"devices\": []\n}\n") == 0);
+  if (mode("none") || mode("hidden_host")) {
+    static const char empty[] = " \"devices\": []\n}\n";
+    CHECK(result == EXIT_SUCCESS && header == json && strcmp(header + header_length + strlen(host), empty) == 0);
     CHECK(strstr(diagnostic_text, "No GPU to monitor."));
     return EXIT_SUCCESS;
   }

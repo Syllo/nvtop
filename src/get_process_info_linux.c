@@ -202,11 +202,19 @@ bool get_process_info(pid_t pid, struct process_cpu_usage *usage) {
   unsigned long virtual_memory;    // In bytes
   long resident_memory;            // In page number?
 
-  int retval = fscanf(stat_file,
-                      "%*d %*[^)]) %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u "
+  // The task name in /proc/<pid>/stat may itself contain ')' or a newline.
+  // Only the last ')' delimits it from the state and numeric fields.
+  char buffer[1024];
+  size_t length = fread(buffer, 1, sizeof(buffer) - 1, stat_file);
+  fclose(stat_file);
+  buffer[length] = '\0';
+  const char *end_name = strrchr(buffer, ')');
+  if (!end_name)
+    return false;
+  int retval = sscanf(end_name + 1,
+                      " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u "
                       "%*u %lu %lu %*d %*d %*d %*d %*d %*d %*u %lu %ld",
                       &total_user_time, &total_kernel_time, &virtual_memory, &resident_memory);
-  fclose(stat_file);
   if (retval != 4)
     return false;
   usage->total_user_time = total_user_time / clock_ticks_per_second;

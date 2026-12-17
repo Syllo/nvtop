@@ -108,6 +108,14 @@ std::string command_line(pid_t pid) {
 
 } // namespace
 
+TEST(ProcessInfo, UsageWithParenthesesInName) {
+  Child child({"/bin/sh", "-c", "printf 'train(0) gpu' > /proc/self/comm && echo && read line"});
+  ASSERT_TRUE(child.ready);
+  struct process_cpu_usage usage{};
+  ASSERT_TRUE(get_process_info(child.pid, &usage));
+  EXPECT_GT(usage.virtual_memory, 0u);
+}
+
 TEST(ProcessInfo, CommandLineWithControlCharacters) {
   Child child({"/bin/sh", "-c", "echo; read line",
                "first\nsecond\r\x1b[2J\t\x7f"

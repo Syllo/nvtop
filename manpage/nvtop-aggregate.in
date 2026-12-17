@@ -1,0 +1,142 @@
+.\" Manpage for nvtop-aggregate
+.\" Contact maxime.schmitt91@gmail.com
+
+.TH nvtop-aggregate 1 "@TODAY_MANPAGE@" "Version @nvtop_VERSION_MAJOR@.@nvtop_VERSION_MINOR@.@nvtop_VERSION_PATCH@" "User Commands"
+
+.SH NAME
+nvtop-aggregate \- show the GPUs of several machines in one nvtop
+
+.SH SYNOPSIS
+.B nvtop-aggregate
+.RI [ options ]
+.RI [ source ...]
+.B | nvtop \-R \-
+
+.SH DESCRIPTION
+.B nvtop-aggregate
+reads the streams written by \fBnvtop \-l\fR on several machines and merges
+them into one stream. Pipe it to \fBnvtop \-R \-\fR to monitor all their
+devices together, or save it to replay later.
+
+.SH EXAMPLES
+.TP
+.B nvtop\-aggregate \-\-log aggregate.log 'ssh a nvtop \-l \-d 10' 'ssh b nvtop \-l \-d 10' | nvtop \-R \-
+Monitor machines \fBa\fR and \fBb\fR, refreshing once per second.
+.TP
+.B nvtop\-aggregate \-\-log aggregate.log @a.jsonseq @b.jsonseq | nvtop \-R \-
+Replay two recordings together, as they were recorded.
+.TP
+.B nvtop\-aggregate \-\-log aggregate.log 'ssh a nvtop \-l' 'ssh b nvtop \-l' > merged.jsonseq
+Record both machines; replay later with \fBnvtop \-R merged.jsonseq\fR.
+.TP
+.B nvtop\-aggregate \-\-save\-config \-\-log aggregate.log 'ssh a nvtop \-l' 'ssh b nvtop \-l'
+Save the sources and options. Then \fBnvtop\-aggregate | nvtop \-R \-\fR is enough.
+
+.SH SOURCES
+.TP
+.I command
+Run with \fBsh \-c\fR, such as \fB'ssh host nvtop \-l'\fR.
+A command that exits is started again, after 1 second, then up to 30 seconds
+between attempts (see \fB\-\-retry\-for\fR).
+Commands have no terminal: they cannot ask for a password (see \fBNOTES\fR).
+.TP
+.BI @ path
+A file or named pipe holding a stream written by \fBnvtop \-l\fR.
+.PP
+Only streams from \fBnvtop \-l\fR are read. A source sending anything else,
+such as the output of \fBnvtop \-s\fR, is stopped.
+
+.SH READING THE MERGED DISPLAY
+.TP
+.B Device names
+Each device is named after its machine: \fIname\fR \fB@\fR\fIhost\fR.
+Two sources from the same machine are told apart by their position on the
+command line: \fB@\fR\fIhost\fR\fB#2\fR.
+A source that does not tell its machine shows as \fB@aggregator\fR \fIN\fR.
+.TP
+.B Silent sources
+A source that sends nothing for the timeout (\fB\-t\fR) keeps its devices,
+shown without readings, until it updates again.
+A slow or silent source never holds up the others.
+.TP
+.B Timing
+Each source keeps its own recorded pace, so recordings replay together.
+The merged stream updates as often as the fastest source.
+Set it with \fB\-d\fR in the sources' \fBnvtop \-l\fR.
+.PP
+nvtop-aggregate exits when all its sources have ended or when nvtop exits.
+It then stops the commands it started.
+The exit status is 1 if no source sent valid data.
+
+.SH OPTIONS
+.TP
+.BI \-t " seconds" ", \-\-timeout=" seconds
+Show a source's devices without readings after \fIseconds\fR without data,
+or three of its update intervals if longer. Default: 5.
+.TP
+.BI \-\-retry\-for= seconds
+Stop restarting a command after \fIseconds\fR without valid data.
+0 retries forever. Default: 300.
+.TP
+.BI \-\-max\-failures= n
+Stop reading a source after \fIn\fR invalid snapshots in a row. Default: 5.
+.TP
+.BI \-\-log= file
+Write messages from nvtop-aggregate and its commands to \fIfile\fR.
+Without it they go to the terminal, where nvtop draws over them.
+.TP
+.BI \-c " file" ", \-\-config=" file
+Use this configuration file instead of the default one (see \fBFILES\fR).
+.TP
+.B \-\-save\-config
+Save the sources and options in effect to the configuration file, then run.
+Without a source, only save. Relative paths are saved as absolute paths;
+comments in the file are not kept.
+.TP
+.B \-h, \-\-help
+Print command-line help and exit.
+.TP
+.B \-v, \-\-version
+Print the version and exit.
+
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/nvtop/aggregate.ini
+Sources and options, read when present. Defaults to
+\fI$HOME/.config/nvtop/aggregate.ini\fR when \fBXDG_CONFIG_HOME\fR is unset.
+.PP
+Sources given on the command line replace those of the file; options given
+on the command line override those of the file. For example:
+.PP
+.RS
+.nf
+[Sources]
+Source = ssh gpu1 nvtop \-l \-d 10
+Source = ssh gpu2 nvtop \-l \-d 10
+Source = @/var/log/nvtop/gpu3.jsonseq
+
+[Options]
+Timeout = 10
+Log = /tmp/aggregate.log
+.fi
+.RE
+.PP
+Options are \fBTimeout\fR, \fBRetryFor\fR, \fBMaxFailures\fR and \fBLog\fR,
+with the values of the matching command-line options.
+Lines starting with \fB;\fR or \fB#\fR are comments. Values cannot have a
+trailing comment, so a command can contain \fB;\fR.
+
+.SH NOTES
+Commands cannot ask for a password or to accept a host key. Use SSH keys or
+an agent, and connect to each machine once beforehand. A command that asks
+fails, as shown in the log, and is started again.
+.PP
+nvtop-aggregate runs the commands it is given as your user. Do not build
+them from untrusted text.
+
+.SH SEE ALSO
+.BR nvtop (1),
+.BR ssh (1)
+
+.SH AUTHOR
+Written by Maxime Schmitt and contributors.

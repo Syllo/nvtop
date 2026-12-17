@@ -1,187 +1,411 @@
 .\" Manpage for nvtop
 .\" Contact maxime.schmitt91@gmail.com
 
-.TH nvtop 1 "@TODAY_MANPAGE@" "Version @nvtop_VERSION_MAJOR@.@nvtop_VERSION_MINOR@.@nvtop_VERSION_PATCH@" "nvtop command"
+.TH nvtop 1 "@TODAY_MANPAGE@" "Version @nvtop_VERSION_MAJOR@.@nvtop_VERSION_MINOR@.@nvtop_VERSION_PATCH@" "User Commands"
 
 .SH NAME
 nvtop \- interactive GPU process viewer
 
 .SH SYNOPSIS
 .B nvtop
-\fR[\fB\-hvCfpPurislXMLB\fR]
-\fR[\fB\-d\fR \fIdelay\fR]
-\fR[\fB\-c\fR \fIconfig-file\fR]
-\fR[\fB\-E\fR \fIseconds\fR]
-\fR[\fB\-R\fR \fIpath\fR]
+.RI [ options ]
 
 .SH DESCRIPTION
-nvtop is a ncurses\-based GPU status viewer for AMD, Intel and NVIDIA GPUs.
-
-.SH COMMAND\-LINE OPTIONS
-.TP
-.BR \-d ", " \-\-delay =\fIdelay\fR
-Delay between updates, in tenths of seconds (\fIdelay\fR * 0.1s).
-.TP
-.BR \-v ", " \-\-version
-Print the version and exit.
-.TP
-.BR \-c ", " \-\-config\-file =\fIconfig\-file\fR
-Provide a custom config file location to load and save the preferences.
-.TP
-.BR \-p ", " \-\-no\-plot
-Hide plots while preserving the selected metrics. Re-enable plots in F2, General, by disabling Hide plots.
-.TP
-.BR \-\-no\-headers
-Hide the device information headers. Re-enable them in F2, General, by disabling Hide device headers.
-.TP
-.BR \-P ", " \-\-no\-processes
-Do not display the process list.
-.TP
-.BR \-u ", " \-\-dynamic\-memory\-units
-Automatically scale the process memory units, choosing a suitable binary unit from bytes up to PiB instead of always displaying MiB.
-.TP
-.BR \-M ", " \-\-system\-memory
-For the devices sharing their memory with the host (integrated GPUs and NPUs, unified-memory systems), show the system RAM (\fIMemTotal\fR as the total and \fIMemTotal\fR \- \fIMemAvailable\fR as used) instead of the device memory derived from the allocations of their processes. Applies to all devices sharing their memory with the host; the setup window also offers it per device. This changes the interactive display only: snapshot and loop output always report the device counters separately from \fIsystem_total_memory\fR and \fIsystem_free_memory\fR.
-.TP
-.BR \-r ", " \-\-reverse\-abs
-Reverse abscissa: switch the plot data order from "old --- recent" (default) to "recent --- old".
-.TP
-.BR \-C ", " \-\-no\-color ", " \-\-no\-colour
-Monochrome mode.
-.TP
-.BR \-f ", " \-\-freedom\-unit
-Use fahrenheit as temperature scale. Snapshots always give the temperatures in millikelvin.
-.TP
-.BR \-i ", " \-\-gpu\-info
-Show a bar with the dynamic GPU parameters a driver reports besides the graphics and memory clocks. On NVIDIA these are the XBAR, SYS and NVD clocks, read through the NvAPI library the driver installs. The bar takes no room on a GPU that reports nothing.
-.TP
-.BR \-X ", " \-\-all\-info
-Also show the static GPU specs (shader cores, L2 cache, execution engines) and the secondary clock domains, the ones that sit at a fixed frequency most of the time. On NVIDIA these are HUB, HOST, DISP, MSD and UTILS.
-.TP
-.BR \-E ", " \-\-encode\-hide =\fIseconds\fR
-Modify the setting for the encode/decode auto-hide timer. Always visible if negative. Default to 30 seconds.
-.TP
-.BR \-L ", " \-\-legacy\-plot
-Use the legacy ncurses line-drawing plot style instead of the finer plot lines.
-.TP
-.BR \-B ", " \-\-legacy\-bars
-Use the legacy bracketed pipe utilization meters instead of the graphical meters.
-.TP
-.BR \-h ", " \-\-help
-Print the help and exit.
-.TP
-.BR \-s ", " \-\-snapshot
-Output the current GPU stats without ncurses, then exit (useful for scripting). Like the other snapshot settings, the process list ignores the configuration file: only the \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR filters of the command line apply.
-.TP
-.BR \-l ", " \-\-loop
-Keep outputting the current GPU stats without ncurses in a loop, one snapshot after the other, as a JSON text sequence (RFC 7464): each snapshot is between two record separators (RS, 0x1E), which \fBjq \-\-seq\fR reads.
-.IP
-Each snapshot is a JSON object holding \fBnvtop_snapshot_format_version\fR, an integer, and \fBdevices\fR, the list of the devices and their stats. \fBnvtop_snapshot_format_version\fR changes only when the meaning of the output changes in a way a program reading it cannot detect on its own: a key removed or renamed, or a value given in another unit or with another meaning. Keys can be added without changing it, since a program can see whether a key is there. The values are JSON numbers in SI units: temperatures in millikelvin, clocks in hertz, power in milliwatts, memory in bytes, throughputs in bytes per second, utilizations in percent and fan speeds in percent or RPM.
-.TP
-.BR \-R ", " \-\-replay =\fIpath\fR
-Show the GPU stats written by \fB\-l\fR instead of those of the local devices. Any other input, such as the output of \fB\-s\fR, is refused. \fIpath\fR is a file, a named pipe, or \fB\-\fR to read stdin, in which case the keyboard is read from the terminal. A file is shown one update per refresh interval; from anything else, each refresh shows the latest update received. The devices are those of the first update, and nvtop exits once the input ends. The processes belong to the system that wrote the stats, so they cannot be killed.
-.IP
-\fB\-l\fR writes an update every 0.1 s unless given \fB\-d\fR, while the interface refreshes at its own interval, 1 s by default. With the defaults, a recording thus replays ten times slower than it was written, and from a pipe only one update out of ten is shown. Give both the same \fB\-d\fR to avoid it. The program writing the stats must not read the terminal, or it takes the keys meant for nvtop: run \fBssh\fR with \fB\-n\fR. For example, to show the devices of another machine:
-.RS
+.B nvtop
+shows device activity, memory usage, history charts and the processes using
+your GPUs and other supported accelerators.
+The readings available depend on the device and its driver.
 .PP
-nvtop \-R <(ssh \-n host nvtop \-l \-d 10)
-.RE
-.TP
-.BR \-t ", " \-\-type =\fItype\fR
-Show only the processes of the given type: \fBgraphics\fR, \fBcompute\fR or \fBall\fR (default). When given more than once, the last one applies. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
-.TP
-.BR \-\-user =\fIusername\fR
-Show only the processes belonging to \fIusername\fR. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
-.TP
-.BR \-U ", " \-\-hide\-user =\fIuser1,user2\fR
-Hide the processes belonging to any user of the comma separated list. It overrides the setting of the setup window for this run only: \fBF12\fR does not save it.
+Start with \fBnvtop\fR, press \fBF1\fR for help, and use \fBF2\fR to customize
+the display. Preferences are saved automatically when you exit cleanly.
 
-.SH INTERACTIVE SETUP WINDOW
+.SH EXAMPLES
 .TP
-You can enter the setup utility by pressing \fBF2\fR to view and modify the following interface options:
+.B nvtop
+Monitor this machine.
 .TP
-.I General
-This section deals with general interface options. \fBColor support\fR and \fBinterface update interval\fR can be modified. \fBGroup device headers with their plots\fR (enabled by default) places each header above its chart, stacking groups vertically or side by side as space permits. Disable it to restore all headers above all charts. \fBHide device headers\fR and \fBHide plots\fR control panel visibility; hiding plots preserves the selected metrics. The layout changes upon leaving setup; \fBF12\fR saves the choices. Very small terminals use the compact layout when individual groups cannot fit. Process list visibility is configured in the Processes section.
+.B nvtop \-d 10
+Refresh once per second.
 .TP
-.I Devices
-This section deals with device headers. You can \fBswitch the temperature scale to fahrenheit\fR, \fBset the encoder/decoder hiding timer\fR, \fBdisplay the dynamic GPU info bar\fR, \fBdisplay the static GPU info and secondary clock domains\fR, \fBswitch between graphical and legacy utilization meters\fR, \fBshow the effective load on the utilization meters\fR, \fBset the levels from which the graphical meters turn yellow and red\fR (\fBEnter\fR turns a level on or off; the right arrow selects its percentage, which \fB+\fR and \fB-\fR change by 5%), \fBchoose how the SR-IOV virtual functions of a device show in its header\fR (\fBfull\fR with bars, \fBcompact\fR values or \fBoff\fR; a terminal too small for the choice shows less) and \fBshow the system RAM instead of the device memory\fR for all the devices sharing their memory with the host. The SR-IOV option is shown only when at least one monitored device has virtual functions, and the system RAM option only when at least one monitored device shares its memory with the host.
+.B nvtop \-\-user alice \-t compute
+Show only Alice's compute processes.
 .TP
-.I Chart
-This section deals with the line plots. You can \fBreverse the plot direction\fR, \fBchoose between finer plot lines (Unicode braille dots) and the legacy line style\fR, \fBshow the latest value in the plot legends\fR and \fBselect which metric is being shown in the plots\fR. When device headers are hidden, the top border lists the plotted devices as \fB0: Name, 1: Name\fR, ending with an ellipsis when the names do not fit. The legends also omit the processing unit prefix in this mode, using labels such as \fB2 %\fR and \fB2 mem%\fR. The entry of a device sharing its memory with the host also offers to \fBshow the system RAM instead of the device memory\fR for that device. The available metrics are GPU utilization, GPU memory utilization, encoder rate, decoder rate, temperature, power draw rate, fan speed, GPU clock rate, GPU memory clock rate, effective load rate and PCIe RX / TX load. The PCIe RX and TX load are the receive and transmit throughput expressed as a percentage of the maximum link bandwidth (link generation times link width).
+.B nvtop \-p
+Hide the history charts.
 .TP
-.I Processes
-This section deals with the process list (bottom of the interface). \fBHide users\fR edits a comma-separated list of users whose processes are hidden. Press \fBEnter\fR to start editing, \fBEscape\fR (or \fBEnter\fR) to validate and apply the list, and \fBCtrl+U\fR to clear the input. Spaces around each name are removed; empty names between commas and whitespace inside a name are rejected. Invalid input stays in edit mode for correction. The same validation applies when loading \fBHideUsers\fR from the configuration file; invalid lists leave the current setting unchanged. The list can contain at most 255 characters after spaces around names are removed. An empty list hides no users. After applying, \fBEscape\fR exits setup and \fBF12\fR saves the list. \fBShow only user\fR is edited the same way and sets the single user whose processes are shown, like \fB\-\-user\fR; surrounding spaces are removed, whitespace inside the name is rejected and an empty name shows all users. \fBF12\fR saves it as \fBFilterUser\fR. The type and user filters of the command line (\fB\-t\fR, \fB\-\-user\fR, \fB\-U\fR) apply to the current run only: \fBF12\fR saves the values of this section, and editing one of them here makes it the saved value. You can \fBscale the process memory units automatically\fR, \fBchoose when the process list is a tree\fR (each device gets a row with its own values, its processes below it, and the processes are sorted within their device and function): \fBAuto\fR only when a monitored device has SR-IOV virtual functions, \fBAlways\fR also without them; \fBF12\fR saves it as \fBProcessTree\fR, \fBselect the sort order\fR, \fBselect multiple sort keys\fR, \fBfilter the graphics or compute processes out\fR and \fBselect which metric is displayed\fR.
+.B nvtop \-s | jq .
+Get one JSON snapshot for a script.
+.TP
+.B nvtop \-l \-d 10 > recording.jsonseq
+Record one update per second. Stop with \fBCtrl+C\fR.
+.TP
+.B nvtop \-R recording.jsonseq
+Replay a recording.
+.TP
+.B nvtop \-R <(ssh \-n host nvtop \-l \-d 10)
+Monitor another machine from a shell supporting process substitution,
+such as Bash. \fBssh \-n\fR leaves the keyboard available to nvtop.
 
-In \fBSort by\fR, \fBEnter\fR adds an unselected field as the next sort key or removes a selected field. One selected field is marked \fB[*]\fR; multiple selected fields are numbered \fB[1]\fR, \fB[2]\fR, and so on, in priority order. A later key sorts only processes equal on all earlier keys. On a selected field, \fB+\fR raises its priority and \fB-\fR lowers it, swapping it with the neighbouring key. Removing a key renumbers the others; at least one key remains when sortable fields are displayed. Hiding a field also removes its sort key. The ascending or descending setting applies to all keys, and unavailable values sort last in either direction. \fBF6\fR selects a single sort key, replacing the list. \fBF12\fR saves the ordered keys as a comma-separated \fBSortBy\fR value; existing single-field values remain supported.
+.SH READING THE SCREEN
+.TP
+.B Device headers
+Each header identifies a device and shows its current readings: clocks,
+temperature, fan speed, power, activity and memory, when available.
+By default, each header sits above its history chart.
+.TP
+.B GPU / NPU
+How busy the device is, as a percentage.
+\fBbusiest\fR shows the busiest engine when the average hides it.
+\fBeff\fR, or the cyan part of the meter, is the effective load:
+utilization \(mu power draw / power limit.
+.TP
+.B MEM / RAM
+Used memory and total capacity. \fBMEM\fR is device memory;
+\fBRAM\fR is system memory, when selected for a device sharing memory with the host.
+Memory sizes use binary units: 1 KiB is 1024 bytes.
+.TP
+.B ENC / DEC
+Video encoder and decoder activity. These meters appear when active and
+hide after 30 idle seconds by default. Change the timer in \fBF2\fR,
+\fBDevices\fR, or with \fB\-E\fR.
+Some devices show a shared \fBENC/DEC\fR meter or \fBHVX/HMX\fR engine meters.
+.TP
+.B Clocks and temperatures
+Current GPU and memory clock speeds, followed by their temperatures.
+.TP
+.B FAN / POW
+Fan speed and power draw. Power is shown in watts, with its limit when known.
+.TP
+.B PCIe / NVL / ECC
+PCIe and NVLink connection status and traffic: RX receives data, TX transmits it.
+ECC shows corrected and uncorrected memory error counts.
+.TP
+.B SR-IOV virtual functions
+A device with virtual functions (VFs) shows one cell per function below its
+meters: \fBPF\fR for its own share, then \fBVF1\fR, \fBVF2\fR, etc.
+Choose \fBfull\fR, \fBcompact\fR or \fBoff\fR in \fBF2\fR, \fBDevices\fR.
+.TP
+.B History charts
+Match each line to its legend. New readings arrive on the right by default.
+Choose metrics, line colors and direction in \fBF2\fR, \fBChart\fR.
+PCIe RX/TX load is receive/transmit throughput as a percentage of link bandwidth.
+.TP
+.B Process list
+Tasks using the devices, with their user, workload type, device memory,
+CPU usage and command. Select a row with the arrow keys.
+Choose visible columns in \fBF2\fR, \fBProcesses\fR.
+With SR-IOV, the list becomes a tree: a row for the device, then its
+processes and one row per VF with the processes inside it.
+.TP
+.B N/A
+The driver did not report a reading. This does not mean zero.
+Shared DRM clients are counted once; other processes sharing the client
+may be listed without its GPU readings.
+\fB\-\-\fR marks a reading that cannot be measured for a VF,
+such as one passed to a virtual machine.
 
-For drivers whose process list comes from DRM fdinfo, a DRM client shared by several processes (for example an fd inherited through \fBfork\fR) is counted once for its GPU utilization, encoder/decoder rates and memory. These values are attributed to the first process found holding the client; the other holders are listed without GPU metrics for that client. A holder that later opens its own DRM client gets separate metrics for it.
+.SH COLORS
+Colors have different meanings in meters, process types and charts.
+.TP
+.B Green
+Meter fill below the enabled warning levels. Temperature below the warning range.
+.TP
+.B Yellow
+Graphical meter warning level. Temperature within 5 degrees Celsius of
+its limit. Also marks \fBGraphics\fR processes.
+.TP
+.B Red
+Graphical meter high level. Temperature at or above its limit.
+Also marks some hardware error counts.
+.TP
+.B Cyan
+Labels, selected rows, the sort column and effective load on graphical meters.
+.TP
+.B Magenta
+\fBCompute\fR processes and device or link details.
+.TP
+.B Chart colors
+Identify lines; they do not indicate warning levels. Match them to the legend.
+Choose colors in \fBF2\fR, \fBChart\fR.
+.TP
+.B Legacy meters
+Use green fill and, when enabled, a yellow effective-load overlay.
+.PP
+Set graphical meter warning levels in \fBF2\fR, \fBDevices\fR.
+GPU temperatures use the slowdown threshold; memory temperatures use the
+maximum operating threshold, when known.
+Use \fB\-C\fR for monochrome output.
 
-.SH INTERACTIVE COMMANDS
+.SH KEYBOARD SHORTCUTS
 .TP
-The following commands are available while in nvtop:
+.B F1, ?
+Open help. Any key or click closes it, except those that scroll:
+\fBUp/Down\fR, \fBj/k\fR, \fBPgUp/PgDn\fR, \fBHome/End\fR and the wheel.
 .TP
-.BR Up
-Select (highlight) the previous process.
+.B F2
+Open setup. \fBF2\fR or \fBEsc\fR returns to the monitor.
 .TP
-.BR Down
-Select (highlight) the next process.
+.B F4, /
+Filter processes by command or user name. Results change as you type.
+\fBEnter\fR keeps the query; \fBEsc\fR clears it.
+While a filter is kept, the bar shows \fBF4: FILTER\fR and \fBEsc\fR clears it before quitting.
 .TP
-.BR Left\ /\ Right
-Scroll in the process row.
+.B F6
+Choose a sort column. \fBEnter\fR applies it; \fBEsc\fR cancels.
+This replaces any list of sort keys chosen in setup.
 .TP
-.BR +
-Sort increasingly.
+.B F9
+Choose a signal for the selected process. \fBEnter\fR sends it;
+\fBEsc\fR cancels. You can type the signal number to select it.
+Unavailable for replayed processes and device rows.
 .TP
-.BR -
-Sort decreasingly.
+.B Up/Down, k/j
+Select the previous/next process or menu entry.
 .TP
-.BR F2
-Enter the setup utility to modify the interface options.
+.B Left/Right, h/l
+Scroll across process columns. In setup, use the arrow keys to move
+between categories, options and values.
 .TP
-.BR F12
-Save the current interface options to persistent storage.
-See the \fBCONFIGURATION FILE\fR section.
+.B +, \-
+Sort ascending/descending. In setup, change a numeric value or sort-key priority.
 .TP
-.BR F9
-"Kill" process: Select a signal to send to the highlighted process.
+.B Enter
+Apply a menu choice or toggle a setup option.
 .TP
-.BR F4 ", " /
-Filter: Type a query to show only the processes whose command or user name contains it. The process list is filtered as you type. \fBEnter\fR keeps the filter and gives the keyboard back to the process list, \fBEsc\fR clears it. With a kept filter shown, \fBEsc\fR clears it instead of quitting.
+.B F5, Ctrl+L
+Redraw the interface.
 .TP
-.BR F6
-Sort: Select the field for sorting. The current sort field is highlighted inside the header bar.
-.TP
-.BR F10 ", " q ", " Esc
-Quit. \fBEsc\fR first clears a kept process filter.
+.B F10, q, Esc
+Quit the monitor. \fBEsc\fR first closes a menu or clears a process filter.
+.PP
+While editing text, letters such as \fBq\fR type text.
+Use \fBLeft/Right\fR to move, \fBHome/End\fR or \fBCtrl+A/Ctrl+E\fR to
+jump, \fBBackspace/Delete\fR to erase, and \fBCtrl+U\fR to clear the input.
 
-.SH DYNAMIC METERS
+.SH SETUP
+Press \fBF2\fR. Use arrow keys to navigate, \fBEnter\fR to select or toggle,
+and \fB+\fR/\fB\-\fR to change numeric values.
+Layout changes take effect when you leave setup.
 .TP
-When the video encoder (ENC) and decoder (DEC) of the GPU are in use, new percentage meters will appear next to the GPU utilization bar. They will disappear automatically after some time of inactivity (see option -E).
-
-.SH CONFIGURATION FILE
-.LP
-The configuration file follows the \fIXDG Base Directory Specification\fR and is stored at \fI$XDG_CONFIG_HOME/nvtop/interface.ini\fR. The location defaults to \fI$HOME/.config/nvtop/interface.ini\fR if the XDG location is not defined.
-.LP
-Do not edit this file. The file is automatically created or updated upon toggling the interface saving key \fBF12\fR.
-.LP
-The configuration is loaded during program initialization.
-If no configuration file is present, default options are used.
-
-.SH MEMORY SIZES
+.B General
+Refresh interval, colors, layout, header/chart visibility, hostname and mouse.
+Disabling colors requires a restart. Hiding charts keeps the selected metrics.
+Small terminals use a compact layout when device groups cannot fit.
 .TP
-Memory sizes in nvtop are displayed as multiples of 1024 bytes or 1 KiB.
-The process list can also scale each process memory value to the most suitable binary unit, from bytes up to PiB, by enabling \fBDynamic memory units\fR in the \fBProcesses\fR section of the setup window (see \fBINTERACTIVE SETUP WINDOW\fR).
-
-.SH BUGS
+.B Devices
+Temperature scale and sensor, idle encoder/decoder timer, extra information,
+meter style, effective-load overlay and meter warning levels.
+For a warning level, \fBEnter\fR enables/disables it; \fBRight\fR selects its
+percentage; \fB+\fR/\fB\-\fR changes it by 5 percentage points.
+When applicable, this category also offers SR-IOV header detail and system RAM.
 .TP
-.BR "Some fields are shown as N/A"
-Ask AMD or NVIDIA for better support of your hardware!
-
-If your card uses the AMDGPU driver, a more recent kernel might have improved support.
+.B Chart
+Metrics per device, line style, direction, latest values in legends and line colors.
+Available metrics include device/memory utilization, encoder/decoder activity,
+temperature, power, fan speed, clocks, effective load and PCIe RX/TX load.
+A device sharing memory with the host also offers system RAM here.
 .TP
-.BR "Compatibility issues"
-Does not work with nouveau driver stack and older NVIDIA GPU for the time being.
+.B Processes
+List visibility, columns, memory units, workload types, user filters and sorting.
+Tree view groups processes under their device and SR-IOV function:
+\fBAuto\fR uses it when virtual functions are present; \fBAlways\fR uses it for all devices.
+.TP
+.B GPU Select
+Choose which devices to monitor.
+.SS Filtering by user
+\fBHide users\fR accepts a comma-separated list; \fBShow only user\fR accepts one name.
+Press \fBEnter\fR to edit, then \fBEnter\fR or \fBEsc\fR to apply.
+Empty input removes the filter. Spaces around names are ignored;
+empty names between commas and spaces inside a name are rejected.
+Invalid input stays open for correction.
+.SS Sorting by several columns
+In \fBSort by\fR, \fBEnter\fR adds or removes a key.
+Numbers \fB[1]\fR, \fB[2]\fR, etc. show priority;
+a later key breaks ties left by earlier keys.
+On a selected key, \fB+\fR raises its priority and \fB\-\fR lowers it.
+.PP
+The sort direction applies to all keys. Missing values sort last.
+Hiding a column removes its sort key. \fBF6\fR returns to a single sort column.
 
-Does not work for AMD graphics card using the old radeon driver.
+.SH MOUSE
+Mouse support is enabled by default. Disable it in \fBF2\fR, \fBGeneral\fR,
+or with \fB\-\-no\-mouse\fR.
+.TP
+.B Click
+Use a bottom shortcut, select a process or menu entry, or sort by a column header.
+Clicking the current sort column reverses its order. In help, a click closes it.
+.TP
+.B Double-click
+Apply a setup or sort entry. A bottom shortcut acts once.
+Sending a signal requires \fBEnter\fR or the \fBSend\fR shortcut.
+.TP
+.B Wheel
+Scroll processes, sort/signal menus and help. In setup, change the selected
+numeric value; scrolling up increases it.
+.PP
+Most terminals let you select text with \fBShift\fR held while dragging.
+
+.SH COMMAND-LINE OPTIONS
+Command-line options apply to this run. Use \fBF2\fR for saved preferences.
+.SS Display
+.TP
+.BI \-d " delay" ", \-\-delay=" delay
+Refresh delay in tenths of a second: \fB\-d 10\fR means one second.
+.TP
+.BI \-c " file" ", \-\-config\-file=" file
+Load and save preferences at this path.
+.TP
+.B \-p, \-\-no\-plot
+Hide history charts.
+.TP
+.B \-\-no\-headers
+Hide device headers.
+.TP
+.B \-P, \-\-no\-processes
+Hide the process list.
+.TP
+.B \-\-no\-mouse
+Leave mouse input to the terminal.
+.TP
+.B \-C, \-\-no\-color, \-\-no\-colour
+Use monochrome output.
+.TP
+.B \-u, \-\-dynamic\-memory\-units
+Scale process memory from bytes up to PiB, instead of always using MiB.
+.TP
+.B \-M, \-\-system\-memory
+Show system RAM for devices sharing memory with the host.
+Used RAM is \fIMemTotal\fR minus \fIMemAvailable\fR.
+This changes the interactive display; JSON retains separate device and system counters.
+.TP
+.B \-r, \-\-reverse\-abs
+Show newest chart readings on the left.
+.TP
+.B \-f, \-\-freedom\-unit
+Show temperatures in Fahrenheit.
+.TP
+.B \-i, \-\-gpu\-info
+Show extra dynamic information, such as clock domains and NVLink error counts,
+when reported by the driver.
+.TP
+.B \-X, \-\-all\-info
+Also show static specifications and secondary clock domains.
+.TP
+.BI \-E " seconds" ", \-\-encode\-hide=" seconds
+Hide idle encoder/decoder meters after this many seconds.
+Default: 30. A negative value keeps them visible.
+.TP
+.B \-L, \-\-legacy\-plot
+Use legacy line-drawing charts instead of finer Unicode lines.
+.TP
+.B \-B, \-\-legacy\-bars
+Use bracketed utilization meters.
+.SS Process filters
+.TP
+.BI \-t " type" ", \-\-type=" type
+Show \fBgraphics\fR, \fBcompute\fR or \fBall\fR processes (default: all).
+If repeated, the last value applies.
+.TP
+.BI \-\-user= name
+Show only this user's processes.
+.TP
+.BI \-U " names" ", \-\-hide\-user=" names
+Hide these users' processes; separate names with commas.
+.SS Output and replay
+.TP
+.B \-s, \-\-snapshot
+Print one JSON snapshot and exit.
+.TP
+.B \-l, \-\-loop
+Write JSON snapshots continuously. Default interval: 0.1 seconds;
+use \fB\-d\fR to change it. Stop with \fBCtrl+C\fR.
+.TP
+.BI \-R " path" ", \-\-replay=" path
+Display a stream recorded with \fB\-l\fR.
+Read from a file, named pipe, or \fB\-\fR for standard input.
+See \fBRECORDING AND REPLAY\fR.
+.SS Information
+.TP
+.B \-h, \-\-help
+Print command-line help and exit. For interactive help, press \fBF1\fR.
+.TP
+.B \-v, \-\-version
+Print the version and exit.
+
+.SH RECORDING AND REPLAY
+\fB\-l\fR writes a JSON text sequence (RFC 7464), with record separators
+(RS, byte 0x1E) around each snapshot. Read it with \fBjq \-\-seq\fR,
+save it to a file, or pipe it to \fBnvtop \-R \-\fR.
+A single \fB\-s\fR snapshot cannot be replayed.
+.PP
+Replay follows the recorded timing, catches up after stalls and skips gaps
+longer than ten update intervals. Updates without timestamps appear immediately
+from a stream, or once per refresh interval from a file.
+nvtop exits when the input ends.
+.PP
+New devices join the display as they appear, up to 64.
+A device missing from an update keeps its place without readings.
+Replayed processes belong to the source machine and cannot be signaled.
+.PP
+Replay refreshes at the recording's interval or a slower interval chosen
+with \fB\-d\fR or in setup. Setup shows when the recording's interval takes precedence.
+Only an interval edited in setup is saved as a preference.
+.SS JSON for scripts
+Snapshots contain \fBhost\fR, \fBdevices\fR and
+\fBnvtop_snapshot_format_version\fR.
+Programs should accept additional keys; the format version changes when
+existing data changes incompatibly.
+.PP
+Values use these units, regardless of display preferences:
+.TP
+.B Temperature
+Millikelvin.
+.TP
+.B Clocks / power
+Hertz / milliwatts.
+.TP
+.B Memory / throughput
+Bytes / bytes per second.
+.TP
+.B Utilization / fan speed
+Percent / percent or RPM.
+.PP
+Snapshot and loop modes ignore interface preferences.
+Their process filters come from \fB\-t\fR, \fB\-\-user\fR and \fB\-U\fR.
+
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/nvtop/interface.ini
+Saved preferences. Defaults to \fI$HOME/.config/nvtop/interface.ini\fR
+when \fBXDG_CONFIG_HOME\fR is unset.
+Use \fB\-c\fR to choose another path, and \fBF2\fR to edit preferences.
+.PP
+Missing configuration files use defaults.
+Changed preferences are saved on a clean exit from the monitor or replay;
+errors, snapshot modes and the layout preview do not save them.
+Settings for absent devices are kept, and replay preserves local device settings.
+
+.SH ENVIRONMENT
+.TP
+.B NVTOP_HOSTNAME
+Override the machine name in snapshots and the shortcut bar.
+An empty value is ignored. This does not change the saved hostname preference.
+
+.SH TROUBLESHOOTING
+.TP
+.B Missing readings
+Support depends on hardware, driver and kernel version.
+A newer driver or kernel may provide more readings.
+.TP
+.B Device not detected
+Check that nvtop was built with support for your device and that its required
+driver libraries are installed. Older AMD GPUs using the radeon driver have
+limited readings. NVIDIA GPUs using NVML need the NVIDIA driver; nouveau is unsupported.
+
+.SH SEE ALSO
+.BR htop (1),
+.BR top (1),
+.BR jq (1)
+
 .SH AUTHOR
-Written by Maxime Schmitt.
+Written by Maxime Schmitt and contributors.

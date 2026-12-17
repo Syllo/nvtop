@@ -28,4 +28,8 @@
 
 #define NVTOP_VERSION_STRING "@nvtop_VERSION_MAJOR@.@nvtop_VERSION_MINOR@.@nvtop_VERSION_PATCH@"
 
+// The notice of F1 help and --help
+#define NVTOP_COPYRIGHT "Copyright (C) 2017-@NVTOP_BUILD_YEAR@ Maxime Schmitt and contributors"
+#define NVTOP_LICENSE "Released under the GNU GPLv3+."
+
 #endif // __NVTOP_VERSION_H_

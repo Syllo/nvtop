@@ -23,6 +23,10 @@ podman run --rm -it --arch arm64 -v "$PWD:/nvtop" -w /nvtop almalinux:8 ./AppIma
 The resulting `nvtop-<version>-<arch>.AppImage` is written to the repository
 root.
 
+It holds `nvtop` and `nvtop-aggregate`. `AppRun` runs `nvtop-aggregate` when
+the first argument is `aggregate`, or when the AppImage is called through a
+link named `nvtop-aggregate`, and `nvtop` otherwise.
+
 GitHub Actions builds both architectures automatically when a release is
 published, and uploads the AppImages to that release. The workflow can also be
 started manually from the Actions tab; see `.github/workflows/appimage.yml`.
