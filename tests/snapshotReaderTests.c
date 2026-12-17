@@ -639,6 +639,45 @@ static int test_parse_nulls(void) {
   return EXIT_SUCCESS;
 }
 
+// Every process type is written and read back as itself
+static int test_roundtrip_types(void) {
+  const enum gpu_process_type types[] = {gpu_process_unknown,
+                                         gpu_process_idle,
+                                         gpu_process_graphical,
+                                         gpu_process_compute,
+                                         gpu_process_video,
+                                         gpu_process_graphical_compute,
+                                         (enum gpu_process_type)(gpu_process_graphical | gpu_process_video),
+                                         (enum gpu_process_type)(gpu_process_compute | gpu_process_video),
+                                         gpu_process_all_work};
+  for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i) {
+    LIST_HEAD(devices);
+    fill_roundtrip_devices(&devices);
+    roundtrip_processes[0].type = types[i];
+    char *text = NULL;
+    size_t text_length = 0;
+    FILE *output = open_memstream(&text, &text_length);
+    CHECK(output);
+    // Without filter, every process is written
+    print_snapshot_record(output, NULL, NULL, &devices, false, NULL);
+    CHECK(fclose(output) == 0);
+    struct snapshot_framer framer;
+    snapshot_framer_init(&framer, 1 << 20);
+    CHECK(snapshot_framer_append(&framer, text, text_length));
+    const char *document;
+    size_t length;
+    CHECK(snapshot_framer_next(&framer, &document, &length) == snapshot_frame_ready);
+    struct snapshot snapshot;
+    const char *error = NULL;
+    CHECK(snapshot_parse(document, length, &snapshot, &error));
+    snapshot_framer_free(&framer);
+    free(text);
+    CHECK(snapshot.devices[0].processes_count == 3 && snapshot.devices[0].processes[0].type == types[i]);
+    snapshot_free(&snapshot);
+  }
+  return EXIT_SUCCESS;
+}
+
 static int test_roundtrip(void) { return check_roundtrip("server \"a\""); }
 static int test_roundtrip_no_host(void) { return check_roundtrip(NULL); }
 
@@ -675,6 +714,7 @@ static const struct {
     {"parse_control_characters", test_parse_control_characters},
     {"roundtrip", test_roundtrip},
     {"roundtrip_no_host", test_roundtrip_no_host},
+    {"roundtrip_types", test_roundtrip_types},
 };
 
 int main(int argc, char **argv) {

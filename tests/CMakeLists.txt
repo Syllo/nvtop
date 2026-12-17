@@ -92,7 +92,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(sriovInterfaceTests PRIVATE -Wl,--gc-sections)
   target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
   add_sanitizers(sriovInterfaceTests)
-  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
+  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows draw_types
                     device_row_like_header line_columns header_rows header_room sriov_memory_width draw_header_cells
                     process_memory_of_vf pf_memory_counts_vf_quotas)
     add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
@@ -212,7 +212,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(snapshotReaderTests)
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format parse_time
                     parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
-                    roundtrip_no_host)
+                    roundtrip_no_host roundtrip_types)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 

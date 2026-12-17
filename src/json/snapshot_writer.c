@@ -219,19 +219,14 @@ static void json_bool(struct json_fields *fields, const char *key, bool value) {
 #define DYNAMIC_NUMBER(fields, key, field, value)                                                                      \
   json_number(fields, key, GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, field), value)
 
+// The kind of a process: its works joined by " & ", or idle. None when unknown.
 static const char *process_kind_name(enum gpu_process_type type) {
-  switch (type) {
-  case gpu_process_graphical:
-    return "graphic";
-  case gpu_process_compute:
-    return "compute";
-  case gpu_process_graphical_compute:
-    return "graphic & compute";
-  case gpu_process_idle:
+  static const char *works[gpu_process_all_work + 1] = {
+      NULL,    "graphic",         "compute",         "graphic & compute",
+      "video", "graphic & video", "compute & video", "graphic & compute & video"};
+  if (type == gpu_process_idle)
     return "idle";
-  default:
-    return NULL;
-  }
+  return works[gpu_process_type_work(type)];
 }
 
 static void print_sriov_functions(FILE *output, const struct gpu_info *device) {

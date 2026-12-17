@@ -68,7 +68,7 @@ class ProcessFilterCliTests(unittest.TestCase):
             (["--hide-user", "root,demo,demon"], [6]),
             (["--hide-user", "root", "--hide-user", " "], list(range(8))),
             (["--type", "graphics", "--user", "demo"], [2]),
-            (["--type", "compute", "--hide-user", "root"], [1, 2, 6, 7]),
+            (["--type", "compute", "--hide-user", "root"], [1, 2, 6]),
             (["--user", "missing"], []),
             (["--user", "demo", "--hide-user", "demo"], []),
         ):

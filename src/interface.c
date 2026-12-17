@@ -272,7 +272,7 @@ void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname) {
 }
 
 static unsigned int sizeof_process_field[process_field_count] = {
-    [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 8,
+    [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 4,
     [process_gpu_rate] = 4,  [process_enc_rate] = 4,      [process_dec_rate] = 4,
     [process_memory] = 14, // 9 for mem 5 for %
     [process_cpu_usage] = 6, [process_cpu_mem_usage] = 9, [process_command] = 0,
@@ -960,8 +960,6 @@ static void initialize_colors(const unsigned char plot_color_idx[MAX_LINES_PER_P
   init_pair(blue_color, COLOR_BLUE, background_color);
   init_pair(magenta_color, COLOR_MAGENTA, background_color);
   nvtop_meter_init_colors();
-  // Grey is bright black; with only 8 colours, grey_attr() dims the default colour instead.
-  init_pair(grey_color, COLORS >= 16 ? 8 : background_color == -1 ? -1 : COLOR_WHITE, background_color);
   static const short gpu_plot_pairs[MAX_LINES_PER_PLOT] = {
       gpu_util_plot_color, gpu_mem_plot_color, gpu_plot_color_3, gpu_plot_color_4};
   for (unsigned s = 0; s < MAX_LINES_PER_PLOT; ++s)
@@ -976,8 +974,27 @@ static int sriov_header_suffix(const struct nvtop_interface *interface, unsigned
     return snprintf(buf, len, " PF+%uVF", gpu->sriov_function_count - 1);
   return 0;
 }
-// Attribute that goes with grey_color: dim when the terminal has no bright black.
-static attr_t grey_attr(void) { return COLORS >= 16 ? A_NORMAL : A_DIM; }
+
+// Prints the type of a process like permissions: G for graphics, C for
+// compute and V for video work at their place, a dot where the process does
+// not do that work ("G·V"), three dots for an idle process and N/A for an
+// unknown one. Right-aligned in its column, then a space. Returns the bytes
+// printed.
+static int print_process_type(char *buffer, size_t size, enum gpu_process_type type) {
+  const char *dot = nvtop_meter_available_glyphs().middle_dot ? "\u00B7" : "-";
+  int printed = snprintf(buffer, size, "%*s", (int)sizeof_process_field[process_type] - 3, "");
+  if (type == gpu_process_unknown)
+    return printed + snprintf(buffer + printed, size - printed, "N/A ");
+  static const char letters[] = "GCV";
+  unsigned work = gpu_process_type_work(type);
+  for (unsigned bit = 0; bit < 3; ++bit) {
+    if (work & (1u << bit))
+      printed += snprintf(buffer + printed, size - printed, "%c", letters[bit]);
+    else
+      printed += snprintf(buffer + printed, size - printed, "%s", dot);
+  }
+  return printed + snprintf(buffer + printed, size - printed, " ");
+}
 
 struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devices_count, unsigned largest_device_name,
                                           nvtop_interface_option options) {
@@ -2481,21 +2498,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         snprintf(function_name, sizeof(function_name), "VF%u", processes[i].sriov_function);
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                             sizeof_process_field[process_type], function_name);
-      } else if (processes[i].process->type == gpu_process_graphical_compute) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Both G+C");
-      } else if (processes[i].process->type == gpu_process_graphical) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Graphic");
-      } else if (processes[i].process->type == gpu_process_idle) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "(idle)");
-      } else if (processes[i].process->type == gpu_process_unknown) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "N/A");
       } else {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Compute");
+        printed += print_process_type(&process_print_buffer[printed], process_buffer_line_size - printed,
+                                      processes[i].process->type);
       }
     }
 
@@ -2618,24 +2623,15 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         if (info_row) {
           set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
                                 end_col_process_type - (int)process->offset_column, 0, cyan_color);
-        } else if (processes[i].process->type == gpu_process_graphical_compute) {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                start_col_process_type - (int)process->offset_column + 4, 0, cyan_color);
-          set_attribute_between(win, write_at, end_col_process_type - (int)process->offset_column - 3,
-                                end_col_process_type - (int)process->offset_column - 2, 0, yellow_color);
-          set_attribute_between(win, write_at, end_col_process_type - (int)process->offset_column - 1,
-                                end_col_process_type - (int)process->offset_column, 0, magenta_color);
-        } else if (processes[i].process->type == gpu_process_graphical) {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                end_col_process_type - (int)process->offset_column, 0, yellow_color);
-        } else if (processes[i].process->type == gpu_process_idle) {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                end_col_process_type - (int)process->offset_column, grey_attr(), grey_color);
-        } else if (processes[i].process->type == gpu_process_unknown) {
-          // Shown in the default colour, like the other unknown values
         } else {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                end_col_process_type - (int)process->offset_column, 0, magenta_color);
+          // Each letter of the work in its colour; the dots, idle and N/A in the default one
+          static const enum interface_color work_colors[] = {yellow_color, magenta_color, green_color};
+          unsigned work = gpu_process_type_work(processes[i].process->type);
+          int first = end_col_process_type - (int)process->offset_column - (int)ARRAY_SIZE(work_colors);
+          for (unsigned bit = 0; bit < ARRAY_SIZE(work_colors); ++bit) {
+            if (work & (1u << bit))
+              set_attribute_between(win, write_at, first + (int)bit, first + (int)bit + 1, 0, work_colors[bit]);
+          }
         }
       }
     }

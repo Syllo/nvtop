@@ -203,7 +203,7 @@ Each process is an object:
 | `pid` | integer |
 | `sriov_function` | integer, the `function` of `sriov_functions` the process runs on; only on a PF with VFs |
 | `cmdline` | string, the command line |
-| `kind` | `"graphic"`, `"compute"`, `"graphic & compute"` or `"idle"` |
+| `kind` | the work of the process, `"graphic"`, `"compute"` and `"video"` (encoding or decoding), several joined by `" & "` in this order (e.g. `"graphic & video"`); or `"idle"`; absent when the type is unknown |
 | `user` | string, the user name |
 | `gpu_usage` | percent of the device |
 | `gpu_mem_bytes_alloc` | bytes of device memory |

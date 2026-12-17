@@ -62,7 +62,6 @@ enum interface_color {
   bar_effective_green_color,
   bar_effective_yellow_color,
   bar_effective_red_color,
-  grey_color,
 };
 
 struct device_window {

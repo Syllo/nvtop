@@ -38,12 +38,13 @@ static bool user_in_list(const char *user, const char *list) {
 bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options) {
   if (!options)
     return true;
+  // Video processes have no filter of their own: always shown
   unsigned type_mask = (options->show_graphical_processes ? gpu_process_graphical : 0) |
-                       (options->show_compute_processes ? gpu_process_compute : 0);
+                       (options->show_compute_processes ? gpu_process_compute : 0) | gpu_process_video;
   // Processes of unknown type are always shown, there is nothing to filter on.
   // Idle processes are neither graphical nor compute: they are shown unless a type is filtered out.
   if (process->type == gpu_process_idle) {
-    if (type_mask != (gpu_process_graphical | gpu_process_compute))
+    if ((type_mask & gpu_process_graphical_compute) != gpu_process_graphical_compute)
       return false;
   } else if (process->type != gpu_process_unknown && !(process->type & type_mask))
     return false;
