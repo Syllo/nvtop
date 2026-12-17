@@ -139,7 +139,7 @@ else()
 endif()
 
 # TPU, Enflame GCU, Gaudi and T-Head PPU support is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
   # Check for libtpuinfo.so to set the default for TPU support
   find_library(LIBTPUINFO
     NAMES libtpuinfo.so
@@ -163,7 +163,7 @@ endif()
 
 # Rockchip support is only available on Linux on arm
 # Enable Rockchip support only on ARM Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT AND
     (CMAKE_SYSTEM_PROCESSOR MATCHES "armv7" OR CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64"))
   set(ROCKCHIP_SUPPORT_DEFAULT ON)
 else()
@@ -172,21 +172,21 @@ endif()
 
 # NVIDIA Tegra (Jetson) support through the nvgpu driver is only available on
 # Linux. It only reads sysfs, so it is also built where no Tegra exists.
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
   set(TEGRA_SUPPORT_DEFAULT ON)
 else()
   set(TEGRA_SUPPORT_DEFAULT OFF)
 endif()
 
 # Intel NPU support (intel_vpu accel driver) is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
   set(INTEL_NPU_SUPPORT_DEFAULT ON)
 else()
   set(INTEL_NPU_SUPPORT_DEFAULT OFF)
 endif()
 
 # AMD NPU support (amdxdna accel driver) is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
   set(AMD_NPU_SUPPORT_DEFAULT ON)
   set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT ON)
 else()
@@ -195,7 +195,7 @@ else()
 endif()
 
 # Tenstorrent support is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
   set(TENSTORRENT_SUPPORT_DEFAULT ON)
 else()
   set(TENSTORRENT_SUPPORT_DEFAULT OFF)
