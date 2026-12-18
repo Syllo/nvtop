@@ -67,6 +67,9 @@ struct gpu_info_mali {
   enum mali_version version;
   struct gpu_info base;
   int fd;
+  // The driver counts the engine time or cycles of its clients: only then do
+  // zero counters tell that a client has not used the GPU
+  bool profiling_enabled;
 
    // Cached processes info
   struct mali_process_info_cache *last_update_process_cache;

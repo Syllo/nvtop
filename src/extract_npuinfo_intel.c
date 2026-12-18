@@ -177,9 +177,8 @@ static bool parse_drm_fdinfo_intel_vpu(struct gpu_info *info, FILE *fdinfo_file,
     if (shared)
       SET_GPUINFO_PROCESS(process_info, gpu_memory_shared, shared);
   }
-  // NPU work is compute by definition; the generic sweep also defaults unknown
-  // NPU process types to compute.
-  process_info->type |= gpu_process_compute;
+  // The driver exposes no cumulative execution counter to establish idle.
+  process_info->type = gpu_process_compute;
   return true;
 }
 

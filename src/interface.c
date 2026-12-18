@@ -272,7 +272,7 @@ void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname) {
 }
 
 static unsigned int sizeof_process_field[process_field_count] = {
-    [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 8,
+    [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 4,
     [process_gpu_rate] = 4,  [process_enc_rate] = 4,      [process_dec_rate] = 4,
     [process_memory] = 14, // 9 for mem 5 for %
     [process_cpu_usage] = 6, [process_cpu_mem_usage] = 9, [process_command] = 0,
@@ -973,6 +973,27 @@ static int sriov_header_suffix(const struct nvtop_interface *interface, unsigned
   if (gpu->sriov_function_count)
     return snprintf(buf, len, " PF+%uVF", gpu->sriov_function_count - 1);
   return 0;
+}
+
+// Prints the type of a process like permissions: G for graphics, C for
+// compute and V for video work at their place, a dot where the process does
+// not do that work ("G·V"), three dots for an idle process and N/A for an
+// unknown one. Right-aligned in its column, then a space. Returns the bytes
+// printed.
+static int print_process_type(char *buffer, size_t size, enum gpu_process_type type) {
+  const char *dot = nvtop_meter_available_glyphs().middle_dot ? "\u00B7" : "-";
+  int printed = snprintf(buffer, size, "%*s", (int)sizeof_process_field[process_type] - 3, "");
+  if (type == gpu_process_unknown)
+    return printed + snprintf(buffer + printed, size - printed, "N/A ");
+  static const char letters[] = "GCV";
+  unsigned work = gpu_process_type_work(type);
+  for (unsigned bit = 0; bit < 3; ++bit) {
+    if (work & (1u << bit))
+      printed += snprintf(buffer + printed, size - printed, "%c", letters[bit]);
+    else
+      printed += snprintf(buffer + printed, size - printed, "%s", dot);
+  }
+  return printed + snprintf(buffer + printed, size - printed, " ");
 }
 
 struct nvtop_interface *initialize_curses(unsigned total_devices, unsigned devices_count, unsigned largest_device_name,
@@ -2127,6 +2148,26 @@ static void compute_process_tree(all_processes *all_procs) {
   }
 }
 
+// Sort order of the process types: unknown, idle, then the work of the
+// process, one kind of work before two, and all three last
+static unsigned process_type_rank(enum gpu_process_type type) {
+  if (type == gpu_process_unknown)
+    return 0;
+  if (type == gpu_process_idle)
+    return 1;
+  // Indexed by the work bits
+  static const unsigned work_rank[gpu_process_all_work + 1] = {
+      [gpu_process_video] = 2,
+      [gpu_process_graphical] = 3,
+      [gpu_process_compute] = 4,
+      [gpu_process_graphical | gpu_process_video] = 5,
+      [gpu_process_compute | gpu_process_video] = 6,
+      [gpu_process_graphical_compute] = 7,
+      [gpu_process_all_work] = 8,
+  };
+  return work_rank[gpu_process_type_work(type)];
+}
+
 static int compare_process_field(const struct gpuid_and_process *p1, const struct gpuid_and_process *p2,
                                   enum process_field field, bool descending) {
   const struct gpu_process *a = p1->process, *b = p2->process;
@@ -2145,7 +2186,8 @@ static int compare_process_field(const struct gpuid_and_process *p1, const struc
     comparison = (p1->gpu_id > p2->gpu_id) - (p1->gpu_id < p2->gpu_id);
     break;
   case process_type:
-    comparison = (a->type > b->type) - (a->type < b->type);
+    comparison = (process_type_rank(a->type) > process_type_rank(b->type)) -
+                 (process_type_rank(a->type) < process_type_rank(b->type));
     break;
   case process_user:
     valid_a = GPUINFO_PROCESS_FIELD_VALID(a, user_name);
@@ -2477,15 +2519,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         snprintf(function_name, sizeof(function_name), "VF%u", processes[i].sriov_function);
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                             sizeof_process_field[process_type], function_name);
-      } else if (processes[i].process->type == gpu_process_graphical_compute) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Both G+C");
-      } else if (processes[i].process->type == gpu_process_graphical) {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Graphic");
       } else {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
-                            sizeof_process_field[process_type], "Compute");
+        printed += print_process_type(&process_print_buffer[printed], process_buffer_line_size - printed,
+                                      processes[i].process->type);
       }
     }
 
@@ -2608,19 +2644,15 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         if (info_row) {
           set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
                                 end_col_process_type - (int)process->offset_column, 0, cyan_color);
-        } else if (processes[i].process->type == gpu_process_graphical_compute) {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                start_col_process_type - (int)process->offset_column + 4, 0, cyan_color);
-          set_attribute_between(win, write_at, end_col_process_type - (int)process->offset_column - 3,
-                                end_col_process_type - (int)process->offset_column - 2, 0, yellow_color);
-          set_attribute_between(win, write_at, end_col_process_type - (int)process->offset_column - 1,
-                                end_col_process_type - (int)process->offset_column, 0, magenta_color);
-        } else if (processes[i].process->type == gpu_process_graphical) {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                end_col_process_type - (int)process->offset_column, 0, yellow_color);
         } else {
-          set_attribute_between(win, write_at, start_col_process_type - (int)process->offset_column,
-                                end_col_process_type - (int)process->offset_column, 0, magenta_color);
+          // Each letter of the work in its colour; the dots, idle and N/A in the default one
+          static const enum interface_color work_colors[] = {yellow_color, magenta_color, green_color};
+          unsigned work = gpu_process_type_work(processes[i].process->type);
+          int first = end_col_process_type - (int)process->offset_column - (int)ARRAY_SIZE(work_colors);
+          for (unsigned bit = 0; bit < ARRAY_SIZE(work_colors); ++bit) {
+            if (work & (1u << bit))
+              set_attribute_between(win, write_at, first + (int)bit, first + (int)bit + 1, 0, work_colors[bit]);
+          }
         }
       }
     }
@@ -3059,22 +3091,22 @@ static void draw_shortcuts(struct nvtop_interface *interface) {
 // longer than the terminal are cut, not wrapped, so the columns stay aligned.
 static const char *const help_lines[] = {
     "{c:GPU meter}  [{c:effective}/{g:utilization}   util%(eff N%)]  {c:eff} = util x power/limit",
-    "{c:MEM meter}  [{g:used}                       used/total]",
+    "{c:MEM meter}  [{g:used}                       used/total]   {c:Charts} match the legend",
     "{c:Meter fill} {g:normal} / {y:warning} / {r:high}  (warning levels: F2 > Devices)",
-    "{c:Process}    {m:Compute} / {y:Graphics}           {c:Charts} line colors match the legend",
     "{c:N/A}        not reported by the driver   {c:--}     not measurable for this VF",
     "",
-    "{c:Process tree} (F2 > Processes > Process tree)",
+    "{c:Process tree} (F2 > Processes): Auto on SR-IOV devices only, Always on all",
     "    TYPE  Command",
     "     {c:DEV}  GPU0                   a device",
-    " {m:Compute}  ├─ train.py            a process on that device",
-    "{y:Graphics}  └─ render",
+    "     ·{m:C}·  ├─ train.py            a process on that device",
+    "     {y:G}··  └─ render",
     "     {c:DEV}  GPU1 ◆ PF+2VF ◆        an SR-IOV device with 2 virtual functions",
-    " {m:Compute}  ├─ train.py            a process on the physical function (PF)",
-    "     {c:VF1}  ├─VF1 xe               a virtual function (VF) and its host driver",
-    " {m:Compute}  │ └─ infer.py          a process inside VF1",
-    "     {c:VF2}  └─VF2 vfio-pci         a VF passed to a virtual machine",
-    "Auto: a tree only with VFs, a flat list otherwise. Always: a tree for all.",
+    "     ·{m:C}·  ├─ train.py            a process on the physical function (PF)",
+    "     {c:VF1}  ├─VF1 vfio-pci         a VF passed to a virtual machine",
+    "     {c:VF2}  └─VF2 xe               a virtual function (VF) and its host driver",
+    "     ···    └─ infer.py          an idle process inside VF2",
+    "{c:TYPE}: {y:G} graphics, {m:C} compute, {g:V} video (encode/decode), combined as in {y:G}{m:C}{g:V}",
+    "      · for no work of that kind: ·{m:C}· is compute only; ··· is idle",
     "",
     "          {c:F1 ?}: this help                      {c:F6}: choose the sort column",
     "            {c:F2}: setup and preferences         {c:+ -}: sort ascending/descending",
@@ -3107,8 +3139,10 @@ static short help_markup_color(char tag) {
 }
 
 // Draw one help line from column 2, cut at the right edge. Without box
-// drawing glyphs, the tree sample uses the ASCII the process list falls back to.
-static void draw_help_line(struct nvtop_interface *interface, int row, const char *text, bool box_drawing) {
+// drawing or middle dot glyphs, the samples use the ASCII the process list
+// falls back to.
+static void draw_help_line(struct nvtop_interface *interface, int row, const char *text, bool box_drawing,
+                           bool middle_dot) {
   static const char *const ascii[][2] = {{"├─", "|-"}, {"└─", "`-"}, {"│", "|"}, {"◆", "-"}};
   int cols = getmaxx(stdscr) - 1;
   int column = 2;
@@ -3131,7 +3165,10 @@ static void draw_help_line(struct nvtop_interface *interface, int row, const cha
       ++length;
     const char *glyph = text;
     size_t glyph_length = length;
-    if (!box_drawing) {
+    if (!middle_dot && length == 2 && strncmp(text, "\u00B7", 2) == 0) {
+      glyph = "-";
+      glyph_length = 1;
+    } else if (!box_drawing) {
       for (size_t i = 0; i < ARRAY_SIZE(ascii); ++i) {
         size_t match = strlen(ascii[i][0]);
         if (strncmp(text, ascii[i][0], match) == 0) {
@@ -3167,10 +3204,11 @@ static void draw_help(struct nvtop_interface *interface) {
   if (rows > 2)
     mvwaddnstr(stdscr, 1, 2, NVTOP_LICENSE " For command-line options, run: man nvtop",
                max(0, cols - 3));
-  bool box_drawing = nvtop_meter_available_glyphs().box_drawing;
+  struct nvtop_meter_glyphs glyphs = nvtop_meter_available_glyphs();
   for (unsigned line = interface->help_offset; line < lines && 3 + (int)(line - interface->help_offset) < rows - 2;
        ++line)
-    draw_help_line(interface, 3 + (int)(line - interface->help_offset), help_lines[line], box_drawing);
+    draw_help_line(interface, 3 + (int)(line - interface->help_offset), help_lines[line], glyphs.box_drawing,
+                   glyphs.middle_dot);
   if (rows > 5) {
     char position[96] = "Press any key to return.";
     if (interface->help_max_offset)

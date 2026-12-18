@@ -198,6 +198,7 @@ static bool panfrost_enable_profiling(struct gpu_info_mali *gpu_info) {
     return true;
   }
   if (value == '1') {
+    gpu_info->profiling_enabled = true;
     close(fd);
     return true;
   }
@@ -220,6 +221,7 @@ static bool panfrost_enable_profiling(struct gpu_info_mali *gpu_info) {
   }
   close(fd);
 
+  gpu_info->profiling_enabled = true;
   profile->original_profiling_state = value;
   profile->sysfs_filename = filename;
   return true;

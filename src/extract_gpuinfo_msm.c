@@ -323,8 +323,13 @@ static bool parse_drm_fdinfo_msm(struct gpu_info *info, FILE *fdinfo_file, struc
   if (total_memory_seen && !GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_memory_usage))
     SET_GPUINFO_PROCESS(process_info, gpu_memory_usage, 0);
 
-  // The msm driver does not expose compute engine metrics as of yet
-  process_info->type |= gpu_process_graphical;
+  // The msm driver counts the graphics and compute work of a client together,
+  // in its one engine: a client with recorded work does work of unknown kind,
+  // as does one without the engine counter.
+  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used) && !process_info->gfx_engine_used)
+    process_info->type = gpu_process_idle;
+  else
+    process_info->type = gpu_process_unknown;
 
   struct msm_process_info_cache *cache_entry;
   struct unique_cache_id ucid = {.client_id = cid, .pid = process_info->pid};

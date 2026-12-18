@@ -342,6 +342,7 @@ static bool read_process(const cJSON *object, const struct gpu_info *device, str
   if (!read_scaled(member(object, "pid"), 1., INT_MAX, &pid))
     return false;
   process->pid = (pid_t)pid;
+  process->type = gpu_process_unknown;
   unsigned function;
   if (read_number(object, "sriov_function", &function) && function < device->sriov_function_count)
     process->sriov_function = function;
@@ -355,12 +356,15 @@ static bool read_process(const cJSON *object, const struct gpu_info *device, str
 
   const cJSON *kind = member(object, "kind");
   if (cJSON_IsString(kind)) {
-    if (strcmp(kind->valuestring, "graphic") == 0)
-      process->type = gpu_process_graphical;
-    else if (strcmp(kind->valuestring, "compute") == 0)
-      process->type = gpu_process_compute;
-    else if (strcmp(kind->valuestring, "graphic & compute") == 0)
-      process->type = gpu_process_graphical_compute;
+    // Its works joined by " & ", in this order, or idle
+    static const char *works[gpu_process_all_work + 1] = {
+        NULL,    "graphic",         "compute",         "graphic & compute",
+        "video", "graphic & video", "compute & video", "graphic & compute & video"};
+    for (unsigned work = 1; work <= gpu_process_all_work; ++work)
+      if (strcmp(kind->valuestring, works[work]) == 0)
+        process->type = (enum gpu_process_type)work;
+    if (strcmp(kind->valuestring, "idle") == 0)
+      process->type = gpu_process_idle;
   }
 
   READ_PROCESS(read_percent, "gpu_usage", gpu_usage);

@@ -22,7 +22,7 @@ function(add_mali_profiling_tests driver driver_upper test_prefix)
   target_link_libraries(${target} PRIVATE m ${CMAKE_DL_LIBS})
   add_sanitizers(${target})
   foreach(test_case states read_only read_only_enabled missing malformed read_failure enable_failure
-                   restore_failure reopen_failure interrupted multiple rejected)
+                   restore_failure reopen_failure interrupted multiple rejected fdinfo_types)
     add_test(NAME ${test_prefix}.${test_case} COMMAND ${target} ${test_case})
   endforeach()
 endfunction()
@@ -61,7 +61,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
                     baseline_required busy_clients grace_process_values energy_long_pause display_active
-                    sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes)
+                    sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes
+                    fdinfo_types)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
@@ -92,11 +93,31 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(sriovInterfaceTests PRIVATE -Wl,--gc-sections)
   target_link_libraries(sriovInterfaceTests PRIVATE ncurses m)
   add_sanitizers(sriovInterfaceTests)
-  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows
+  foreach (test_case tree_order flat_order filter_keeps_vfs tree_glyphs selection_over_vfs draw_rows draw_types
                     device_row_like_header line_columns header_rows header_room sriov_memory_width draw_header_cells
                     process_memory_of_vf pf_memory_counts_vf_quotas)
     add_test(NAME SriovInterface.${test_case} COMMAND sriovInterfaceTests ${test_case})
   endforeach()
+endif()
+
+if(BUILD_TESTING AND V3D_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(v3dTests v3dTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_v3d_utils.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
+    ${PROJECT_SOURCE_DIR}/src/time.c)
+  target_include_directories(v3dTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(v3dTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
+  if(HAS_REALLOCARRAY)
+    target_compile_definitions(v3dTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET v3dTests PROPERTY C_STANDARD 11)
+  target_link_libraries(v3dTests PRIVATE m ${CMAKE_DL_LIBS} ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(v3dTests)
+  add_test(NAME V3d.fdinfo_types COMMAND v3dTests)
 endif()
 
 if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
@@ -212,7 +233,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(snapshotReaderTests)
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format parse_time
                     parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
-                    roundtrip_no_host)
+                    roundtrip_no_host roundtrip_types)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 
@@ -628,23 +649,27 @@ if(BUILD_TESTING AND NVTOP_DEVICE_DISCOVERY_LIBRARY)
   set_tests_properties(PcieLink.sysfs PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-# The amdgpu tests decode gpu_metrics tables and need no AMD GPU.
-if(BUILD_TESTING AND AMDGPU_SUPPORT)
+# The amdgpu tests decode gpu_metrics and fdinfo without an AMD GPU.
+if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Libdrm REQUIRED)
   add_executable(amdgpuTests
     amdgpuTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_utils.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
     ${PROJECT_SOURCE_DIR}/src/time.c
   )
-  target_include_directories(amdgpuTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
-  target_compile_definitions(amdgpuTests PRIVATE _GNU_SOURCE)
+  target_include_directories(amdgpuTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
+  target_compile_definitions(amdgpuTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
   if (HAS_REALLOCARRAY)
     target_compile_definitions(amdgpuTests PRIVATE HAS_REALLOCARRAY)
   endif()
   set_property(TARGET amdgpuTests PROPERTY C_STANDARD 11)
-  target_link_libraries(amdgpuTests PRIVATE m ${CMAKE_DL_LIBS})
+  target_link_libraries(amdgpuTests PRIVATE m ${CMAKE_DL_LIBS} ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
   add_sanitizers(amdgpuTests)
   foreach (test_case metrics_navi31_passthrough metrics_speeds metrics_v1_0_layout metrics_v1_0_x86_32_layout
                     metrics_unreported metrics_other_tables metrics_truncated metrics_v1_5_to_v1_8
@@ -652,7 +677,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT)
                     metrics_video_v1_3 metrics_video_v1_5 metrics_video_v1_7_v1_8 metrics_video_v1_9 metrics_video_apu
                     metrics_pcie_bandwidth_fixed metrics_pcie_bandwidth_v1_9
                     metrics_clocks_dgpu metrics_clocks_mi300 metrics_clocks_apu metrics_gfx_power
-                    metrics_dram_throughput metrics_npu)
+                    metrics_dram_throughput metrics_npu fdinfo_types kfd_types)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()

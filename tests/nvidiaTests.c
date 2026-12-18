@@ -1110,7 +1110,9 @@ static bool utilization_samples(void) {
   struct gpu_info_nvidia gpu = {0};
   struct gpu_process procs[2] = {0};
   procs[0].pid = 101;
+  procs[0].type = gpu_process_compute;
   procs[1].pid = 202;
+  procs[1].type = gpu_process_graphical;
   utilization_calls = 0;
   nvmlDeviceGetProcessUtilization = utilization_one_sample;
   gpuinfo_nvidia_get_process_utilization(&gpu, 2, procs);
@@ -1119,7 +1121,10 @@ static bool utilization_samples(void) {
   CHECK(procs[0].gpu_usage == 50);
   CHECK(procs[0].encode_usage == 10);
   CHECK(procs[0].decode_usage == 20);
+  // Encoding or decoding in the last period is video work
+  CHECK(procs[0].type == (gpu_process_compute | gpu_process_video));
   CHECK(check_idle(&procs[1]));
+  CHECK(procs[1].type == gpu_process_graphical);
   CHECK(gpu.last_utilization_timestamp == 1);
   return true;
 }

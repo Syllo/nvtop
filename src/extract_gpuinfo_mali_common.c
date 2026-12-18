@@ -375,6 +375,15 @@ void mali_common_parse_fdinfo_handle_cache(struct gpu_info_mali *gpu_info,
   HASH_ADD_CLIENT(gpu_info->current_update_process_cache, cache_entry);
 }
 
+static void mali_note_engine_work(const char *engine, bool *fragment, bool *vertex_tiler, bool *other) {
+  if (!strcmp(engine, "fragment"))
+    *fragment = true;
+  else if (!strcmp(engine, "vertex-tiler"))
+    *vertex_tiler = true;
+  else
+    *other = true;
+}
+
 bool mali_common_parse_drm_fdinfo(struct gpu_info *info, FILE *fdinfo_file,
 				  struct gpu_process *process_info,
 				  struct gpuinfo_dynamic_info *dynamic_info,
@@ -385,7 +394,9 @@ bool mali_common_parse_drm_fdinfo(struct gpu_info *info, FILE *fdinfo_file,
   static char *line = NULL;
   static size_t line_buf_size = 0;
   uint64_t total_time = 0;
-  bool client_id_set = false, total_memory_seen = false;
+  bool client_id_set = false, total_memory_seen = false, cycles_reported = false;
+  // Engines with recorded work, by kind (see the type below)
+  bool fragment_used = false, vertex_tiler_used = false, other_engine_used = false;
   ssize_t count = 0;
 
   fid->engine_count = 0;
@@ -425,6 +436,9 @@ bool mali_common_parse_drm_fdinfo(struct gpu_info *info, FILE *fdinfo_file,
 
         total_time += time_spent;
         fid->engine_count++;
+        if (time_spent)
+          mali_note_engine_work(key + sizeof("drm-engine-") - 1, &fragment_used, &vertex_tiler_used,
+                                &other_engine_used);
       } else if (is_maxfreq || is_curfreq) {
         char *endptr;
         uint64_t freq = strtoull(val, &endptr, 10);
@@ -443,6 +457,10 @@ bool mali_common_parse_drm_fdinfo(struct gpu_info *info, FILE *fdinfo_file,
           continue;
 
         fid->total_cycles += cycles;
+        cycles_reported = true;
+        if (cycles)
+          mali_note_engine_work(key + sizeof("drm-cycles-") - 1, &fragment_used, &vertex_tiler_used,
+                                &other_engine_used);
       } else if (is_resident || is_shared) {
         unsigned long long mem_bytes;
         if (!extract_drm_fdinfo_size(val, &mem_bytes))
@@ -470,8 +488,30 @@ bool mali_common_parse_drm_fdinfo(struct gpu_info *info, FILE *fdinfo_file,
   if (total_memory_seen && !GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_memory_usage))
     SET_GPUINFO_PROCESS(process_info, gpu_memory_usage, 0);
 
-  //  driver does not expose compute engine metrics as of yet
-  process_info->type |= gpu_process_graphical;
+  // The counters stay zero while profiling is disabled: without profiling,
+  // or without counters, the work of the client is unknown.
+  //
+  // Panfrost runs the fragment jobs on a job slot of their own, and all the
+  // others (vertex, tiler and compute) on the vertex-tiler one. Drawing always
+  // makes fragment jobs, so fragment work is graphics and vertex-tiler work
+  // alone is compute; the compute of a client that also draws cannot be told
+  // apart. Panthor counts the work of all the queues together: its kind is
+  // unknown.
+  //
+  // Known limitation, judged not worth a fix: the counters only cover the
+  // time since profiling was enabled. A client that worked before nvtop
+  // enabled it, and has been still since, shows as idle; so do the clients of
+  // an nvtop that found profiling enabled by another nvtop, once that one
+  // exits and disables it again.
+  struct gpu_info_mali *gpu_info = container_of(info, struct gpu_info_mali, base);
+  if (!gpu_info->profiling_enabled || (!fid->engine_count && !cycles_reported) || other_engine_used)
+    process_info->type = gpu_process_unknown;
+  else if (fragment_used)
+    process_info->type = gpu_process_graphical;
+  else if (vertex_tiler_used)
+    process_info->type = gpu_process_compute;
+  else
+    process_info->type = gpu_process_idle;
 
   return true;
 }

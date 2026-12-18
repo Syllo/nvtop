@@ -145,6 +145,9 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->hide_processes_list = false;
   options->show_graphical_processes = true;
   options->show_compute_processes = true;
+  options->show_video_processes = true;
+  options->show_idle_processes = true;
+  options->show_unknown_processes = true;
   options->filter_user_name[0] = '\0';
   options->hide_user_names[0] = '\0';
   options->has_gpu_info_bar = false;
@@ -441,6 +444,9 @@ static const char process_tree[] = "ProcessTree";
 static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
 static const char process_show_graphical[] = "ShowGraphicalProcesses";
 static const char process_show_compute[] = "ShowComputeProcesses";
+static const char process_show_video[] = "ShowVideoProcesses";
+static const char process_show_idle[] = "ShowIdleProcesses";
+static const char process_show_unknown[] = "ShowUnknownProcesses";
 static const char process_filter_user[] = "FilterUser";
 static const char process_hide_users[] = "HideUsers";
 static const char process_value_sortby[] = "SortBy";
@@ -658,6 +664,30 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
         ini_data->options->show_compute_processes = false;
       }
     }
+    if (strcmp(name, process_show_video) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_video_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_video_processes = false;
+      }
+    }
+    if (strcmp(name, process_show_idle) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_idle_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_idle_processes = false;
+      }
+    }
+    if (strcmp(name, process_show_unknown) == 0) {
+      if (strcmp(value, "true") == 0) {
+        ini_data->options->show_unknown_processes = true;
+      }
+      if (strcmp(value, "false") == 0) {
+        ini_data->options->show_unknown_processes = false;
+      }
+    }
     if (strcmp(name, process_filter_user) == 0) {
       interface_set_filter_user(ini_data->options, value);
     }
@@ -828,6 +858,9 @@ static void write_interface_options(FILE *config_file, unsigned dev_count, const
   fprintf(config_file, "%s = %s\n", process_tree, process_tree_names[options->process_tree]);
   fprintf(config_file, "%s = %s\n", process_show_graphical, boolean_string(options->show_graphical_processes));
   fprintf(config_file, "%s = %s\n", process_show_compute, boolean_string(options->show_compute_processes));
+  fprintf(config_file, "%s = %s\n", process_show_video, boolean_string(options->show_video_processes));
+  fprintf(config_file, "%s = %s\n", process_show_idle, boolean_string(options->show_idle_processes));
+  fprintf(config_file, "%s = %s\n", process_show_unknown, boolean_string(options->show_unknown_processes));
   fprintf(config_file, "%s = %s\n", process_filter_user, options->filter_user_name);
   fprintf(config_file, "%s = %s\n", process_hide_users, options->hide_user_names);
   fprintf(config_file, "%s = %s\n", process_value_sort_order,
@@ -902,6 +935,9 @@ void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_o
   SCALAR(hide_processes_list)                                                                                          \
   SCALAR(show_graphical_processes)                                                                                     \
   SCALAR(show_compute_processes)                                                                                       \
+  SCALAR(show_video_processes)                                                                                         \
+  SCALAR(show_idle_processes)                                                                                          \
+  SCALAR(show_unknown_processes)                                                                                       \
   STRING(filter_user_name)                                                                                             \
   STRING(hide_user_names)                                                                                              \
   SCALAR(encode_decode_hiding_timer)                                                                                   \

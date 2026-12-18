@@ -35,13 +35,52 @@ static bool user_in_list(const char *user, const char *list) {
   return false;
 }
 
+bool process_filter_set_types(nvtop_interface_option *options, const char *list) {
+  static const char *names[] = {"graphics", "compute", "video", "idle", "unknown", "all"};
+  enum { names_count = sizeof(names) / sizeof(names[0]) };
+  bool shown[names_count] = {false};
+  // Each name, empty ones included, must be one of the names
+  for (const char *name = list;; ++name) {
+    size_t length = strcspn(name, ",");
+    unsigned type = 0;
+    while (type < names_count && (strlen(names[type]) != length || strncmp(name, names[type], length) != 0))
+      ++type;
+    if (type == names_count)
+      return false;
+    shown[type] = true;
+    name += length;
+    if (!*name)
+      break;
+  }
+  bool all = shown[5];
+  options->show_graphical_processes = all || shown[0];
+  options->show_compute_processes = all || shown[1];
+  options->show_video_processes = all || shown[2];
+  options->show_idle_processes = all || shown[3];
+  options->show_unknown_processes = all || shown[4];
+  return true;
+}
+
 bool process_matches_options(const struct gpu_process *process, const nvtop_interface_option *options) {
   if (!options)
     return true;
-  unsigned type_mask = (options->show_graphical_processes ? gpu_process_graphical : 0) |
-                       (options->show_compute_processes ? gpu_process_compute : 0);
-  // Processes of unknown type are always shown, there is nothing to filter on.
-  if (process->type != gpu_process_unknown && !(process->type & type_mask))
+  bool shown_type;
+  switch (process->type) {
+  case gpu_process_unknown:
+    shown_type = options->show_unknown_processes;
+    break;
+  case gpu_process_idle:
+    shown_type = options->show_idle_processes;
+    break;
+  default:
+    // A process doing several kinds of work shows while any of them is shown
+    shown_type =
+        (options->show_graphical_processes && gpu_process_type_includes(process->type, gpu_process_graphical)) ||
+        (options->show_compute_processes && gpu_process_type_includes(process->type, gpu_process_compute)) ||
+        (options->show_video_processes && gpu_process_type_includes(process->type, gpu_process_video));
+    break;
+  }
+  if (!shown_type)
     return false;
   if (options->filter_user_name[0] && (!GPUINFO_PROCESS_FIELD_VALID(process, user_name) || !process->user_name ||
                                        strcmp(process->user_name, options->filter_user_name) != 0))

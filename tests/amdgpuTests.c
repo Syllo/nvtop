@@ -3,6 +3,7 @@
 /* The gpu_metrics parsing of the amdgpu backend, checked without an AMD GPU. */
 #include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
 #include "nvtop/extract_gpuinfo_common.h"
+#include "../src/extract_gpuinfo_amdgpu.c"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -674,11 +675,72 @@ static bool metrics_npu(void) {
   return true;
 }
 
+static bool fdinfo_types(void) {
+  const struct {
+    const char *counters;
+    enum gpu_process_type type;
+  } cases[] = {{"", gpu_process_idle},
+               {"drm-engine-gfx: 0 ns\ndrm-engine-compute: 0 ns\n", gpu_process_idle},
+               {"drm-engine-gfx: 5 ns\n", gpu_process_graphical},
+               {"drm-engine-compute: 5 ns\n", gpu_process_compute},
+               {"drm-engine-gfx: 5 ns\ndrm-engine-compute: 5 ns\n", gpu_process_graphical_compute},
+               {"drm-engine-enc: 5 ns\n", gpu_process_video},
+               {"drm-engine-enc_1: 5 ns\n", gpu_process_video},
+               {"drm-engine-dec: 5 ns\n", gpu_process_video},
+               {"drm-engine-jpeg: 5 ns\n", gpu_process_video},
+               {"drm-engine-vpe: 5 ns\n", gpu_process_video},
+               {"drm-engine-gfx: 5 ns\ndrm-engine-dec: 5 ns\n",
+                (enum gpu_process_type)(gpu_process_graphical | gpu_process_video)},
+               {"drm-engine-dma: 5 ns\n", gpu_process_unknown},
+               {"drm-engine-dma: 5 ns\ndrm-engine-dec: 5 ns\n", gpu_process_video},
+               {"drm-engine-dec: 0 ns\ndrm-engine-dma: 0 ns\n", gpu_process_idle},
+               {"gfx0: 0%\n", gpu_process_graphical},
+               {"enc0: 0%\n", gpu_process_video},
+               {"dec0: 25%\n", gpu_process_video},
+               {"compute0: 0%\n", gpu_process_compute}};
+  struct gpu_info_amdgpu gpu = {0};
+  snprintf(gpu.base.pdev, sizeof(gpu.base.pdev), "0000:01:00.0");
+  for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    for (unsigned sample = 0; sample < 2; ++sample) {
+      FILE *file = tmpfile();
+      CHECK(file);
+      fprintf(file, "drm-pdev: %s\ndrm-client-id: %u\n%s", gpu.base.pdev, i + 1, cases[i].counters);
+      rewind(file);
+      struct gpu_process process = {.pid = 4242, .type = gpu_process_unknown};
+      bool accepted = parse_drm_fdinfo_amd(&gpu.base, file, &process);
+      fclose(file);
+      CHECK(accepted && process.type == cases[i].type);
+      swap_process_cache_for_next_update(&gpu);
+    }
+  }
+  swap_process_cache_for_next_update(&gpu);
+  return true;
+}
+
+// A process known to KFD is compute, and does the graphics or video work of
+// its DRM clients too: the type does not depend on whether its usage is known
+// yet.
+static bool kfd_types(void) {
+  const enum gpu_process_type graphic_video = (enum gpu_process_type)(gpu_process_graphical | gpu_process_video);
+  const enum gpu_process_type compute_video = (enum gpu_process_type)(gpu_process_compute | gpu_process_video);
+  const enum gpu_process_type drm[] = {gpu_process_unknown,   gpu_process_idle,    gpu_process_video,
+                                       gpu_process_graphical, gpu_process_compute, gpu_process_graphical_compute,
+                                       graphic_video};
+  const enum gpu_process_type kfd[] = {
+      gpu_process_compute, gpu_process_compute,           compute_video,       gpu_process_graphical_compute,
+      gpu_process_compute, gpu_process_graphical_compute, gpu_process_all_work};
+  for (unsigned i = 0; i < sizeof(drm) / sizeof(*drm); ++i)
+    CHECK(kfd_process_type(drm[i]) == kfd[i]);
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
     bool (*run)(void);
   } tests[] = {
+      {"fdinfo_types", fdinfo_types},
+      {"kfd_types", kfd_types},
       {"metrics_navi31_passthrough", metrics_navi31_passthrough},
       {"metrics_speeds", metrics_speeds},
       {"metrics_v1_0_layout", metrics_v1_0_layout},

@@ -205,7 +205,7 @@ static bool qaic_parse_fdinfo(struct gpu_info *info, FILE *fp, struct gpu_proces
   }
   free(line);
   if (driver)
-    process->type |= gpu_process_compute;
+    process->type = gpu_process_compute;
   return driver;
 }
 

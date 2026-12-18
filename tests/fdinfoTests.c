@@ -20,6 +20,7 @@
 // stands for that character device; any other file is not a device.
 static char fixture_root[] = "/tmp/nvtop-fdinfo-XXXXXX";
 static bool fail_proc_open, fail_proc_read;
+static bool fail_fd_read;
 static const char *failed_path;
 static int injected_errno;
 static unsigned fdinfo_opens;
@@ -46,6 +47,10 @@ static DIR *fixture_opendir(const char *path) {
 
 static struct dirent *fixture_readdir(DIR *dir) {
   if (dir == fixture_dir && fail_proc_read) {
+    errno = EIO;
+    return NULL;
+  }
+  if (dir != fixture_dir && fail_fd_read && fdinfo_opens) {
     errno = EIO;
     return NULL;
   }
@@ -143,7 +148,9 @@ static bool write_fixture(const char *suffix, const char *contents);
 
 // A fdinfo reading "reused" (or "reused-drm") stands for a descriptor whose
 // number was reused for a non-DRM file (or another device's DRM node) between
-// the sweep's stat and the fdinfo read.
+// the sweep's stat and the fdinfo read. An optional "engines <gfx> <compute>"
+// line after the memory line gives the engine usage, "engines unknown" or
+// "engines video" the type of a client of unknown or video work.
 static bool parse_fixture(struct gpu_info *device, FILE *fp, struct gpu_process *process) {
   char line[64], name[32];
   unsigned long long memory, shared;
@@ -162,6 +169,24 @@ static bool parse_fixture(struct gpu_info *device, FILE *fp, struct gpu_process 
     SET_GPUINFO_PROCESS(process, gpu_memory_usage, memory);
   if (fields == 3)
     SET_GPUINFO_PROCESS(process, gpu_memory_shared, shared);
+  process->type = device->vendor && device->vendor->processing_unit == gpu_processing_unit_npu ? gpu_process_compute
+                                                                                               : gpu_process_graphical;
+  unsigned long long gfx, compute;
+  if (fgets(line, sizeof(line), fp) && sscanf(line, "engines %llu %llu", &gfx, &compute) == 2) {
+    SET_GPUINFO_PROCESS(process, gfx_engine_used, gfx);
+    SET_GPUINFO_PROCESS(process, compute_engine_used, compute);
+    process->type = gpu_process_unknown;
+    if (gfx)
+      process->type |= gpu_process_graphical;
+    if (compute)
+      process->type |= gpu_process_compute;
+    if (process->type == gpu_process_unknown)
+      process->type = gpu_process_idle;
+  } else if (!strcmp(line, "engines unknown\n")) {
+    process->type = gpu_process_unknown;
+  } else if (!strcmp(line, "engines video\n")) {
+    process->type = gpu_process_video;
+  }
   // Unrelated errno changes must not turn a later directory EOF into a failure.
   errno = EIO;
   return true;
@@ -405,6 +430,9 @@ int main(void) {
     }
   }
   CHECK(with_memory == 1 && without_memory == 1);
+  // Both do what the client does
+  for (unsigned i = 0; i < devices[INTEL].processes_count; ++i)
+    CHECK(devices[INTEL].processes[i].type == gpu_process_graphical);
   CHECK(write_fixture("proc/4194401/fdinfo/3", "drm-client-id:\t8\nIntel 16\n"));
   sweep();
   CHECK(devices[INTEL].processes_count == 2);
@@ -417,7 +445,7 @@ int main(void) {
   CHECK(valid_memory == 80);
 
   // Skipping device reads still lists every holder, including duplicate fds,
-  // without opening fdinfo or reporting old memory/usage for those holders.
+  // without opening fdinfo or reporting old memory/usage or a type for those holders.
   devices[INTEL].device_reads_skipped = true;
   fdinfo_opens = 0;
   sweep();
@@ -426,6 +454,7 @@ int main(void) {
   for (unsigned i = 0; i < devices[INTEL].processes_count; ++i) {
     CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_memory_usage));
     CHECK(!GPUINFO_PROCESS_FIELD_VALID(&devices[INTEL].processes[i], gpu_usage));
+    CHECK(devices[INTEL].processes[i].type == gpu_process_unknown);
   }
   devices[INTEL].device_reads_skipped = false;
   sweep();
@@ -483,6 +512,78 @@ int main(void) {
   CHECK(devices[INTEL].processes_count == 0);
   CHECK(remove_fixture("proc/4194400/fd/6") && remove_fixture("proc/4194400/fdinfo/6"));
   failed_path = NULL;
+
+  // The parser classifies a client before the sweep merges its descriptors.
+  CHECK(write_fixture("proc/4194400/fd/3", "128"));
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\nengines 0 0\n"));
+  sweep();
+  CHECK(devices[INTEL].processes_count == 1);
+  CHECK(devices[INTEL].processes[0].type == gpu_process_idle);
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\nengines 5 0\n"));
+  sweep();
+  CHECK(devices[INTEL].processes[0].type == gpu_process_graphical);
+  CHECK(write_fixture("proc/4194400/fdinfo/3", "Intel 64\n"));
+  sweep();
+  CHECK(devices[INTEL].processes[0].type == gpu_process_graphical);
+  CHECK(write_fixture("proc/4194400/fd/4", "128"));
+  const char *clients[] = {"Intel 64\nengines 0 0\n", "Intel 64\nengines 0 5\n", "Intel 64\nengines 5 0\n",
+                           "Intel 64\nengines unknown\n", "Intel 64\nengines video\n"};
+  const struct {
+    unsigned first, second;
+    enum gpu_process_type type;
+  } merges[] = {{0, 1, gpu_process_compute},
+                {1, 0, gpu_process_compute},
+                {1, 2, gpu_process_graphical_compute},
+                {2, 1, gpu_process_graphical_compute},
+                {0, 3, gpu_process_unknown},
+                {3, 0, gpu_process_unknown},
+                {1, 3, gpu_process_compute},
+                {3, 1, gpu_process_compute},
+                // Video work adds to the others, and wins over unknown or idle
+                {4, 2, (enum gpu_process_type)(gpu_process_graphical | gpu_process_video)},
+                {2, 4, (enum gpu_process_type)(gpu_process_graphical | gpu_process_video)},
+                {4, 0, gpu_process_video},
+                {0, 4, gpu_process_video},
+                {4, 3, gpu_process_video},
+                {3, 4, gpu_process_video}};
+  for (unsigned i = 0; i < sizeof(merges) / sizeof(*merges); ++i) {
+    CHECK(write_fixture("proc/4194400/fdinfo/3", clients[merges[i].first]));
+    CHECK(write_fixture("proc/4194400/fdinfo/4", clients[merges[i].second]));
+    sweep();
+    CHECK(devices[INTEL].processes_count == 1);
+    CHECK(devices[INTEL].processes[0].type == merges[i].type);
+  }
+  // Duplicate descriptors of the same idle client do not make it unknown.
+  for (unsigned fd = 3; fd <= 4; ++fd) {
+    char suffix[64];
+    snprintf(suffix, sizeof(suffix), "proc/4194400/fdinfo/%u", fd);
+    CHECK(write_fixture(suffix, "drm-client-id: 7\nIntel 64\nengines 0 0\n"));
+  }
+  sweep();
+  CHECK(devices[INTEL].processes[0].type == gpu_process_idle);
+  // An unread client prevents an idle conclusion in either descriptor order.
+  for (unsigned order = 0; order < 2; ++order) {
+    CHECK(write_fixture("proc/4194400/fdinfo/3", order ? clients[0] : "unsupported 64\n"));
+    CHECK(write_fixture("proc/4194400/fdinfo/4", order ? "unsupported 64\n" : clients[0]));
+    sweep();
+    CHECK(only_failed(INTEL));
+    CHECK(devices[INTEL].processes_count == 1);
+    CHECK(devices[INTEL].processes[0].type == gpu_process_unknown);
+  }
+  // Failed enumeration leaves unobserved descriptors, just as an unread fd does.
+  for (unsigned used = 0; used < 2; ++used) {
+    CHECK(write_fixture("proc/4194400/fdinfo/3", clients[used]));
+    CHECK(write_fixture("proc/4194400/fdinfo/4", clients[used]));
+    fail_fd_read = true;
+    fdinfo_opens = 0;
+    sweep();
+    CHECK(fdinfo_opens == 1);
+    CHECK(!devices[INTEL].processes_query_succeeded);
+    CHECK(devices[INTEL].processes[0].type == (used ? gpu_process_compute : gpu_process_unknown));
+    fail_fd_read = false;
+  }
+  CHECK(remove_fixture("proc/4194400/fd/4") && remove_fixture("proc/4194400/fdinfo/4"));
+  CHECK(remove_fixture("proc/4194400/fd/3") && remove_fixture("proc/4194400/fdinfo/3"));
 
   // A non-DRM accel node is dispatched like a DRM node: register its single
   // node, reach the callback for a process holding that fd, and default an

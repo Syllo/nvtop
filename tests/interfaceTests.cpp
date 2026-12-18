@@ -1718,6 +1718,7 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   ASSERT_NE(config, nullptr);
   // Graphics only, the opposite of the -t compute override below.
   fprintf(config, "[ProcessListOption]\nShowGraphicalProcesses = true\nShowComputeProcesses = false\n"
+                  "ShowVideoProcesses = false\nShowIdleProcesses = false\nShowUnknownProcesses = false\n"
                   "FilterUser = bob\nHideUsers = root\n");
   fclose(config);
 
@@ -1728,10 +1729,12 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   ASSERT_TRUE(options.show_graphical_processes);
   ASSERT_FALSE(options.show_compute_processes);
+  ASSERT_FALSE(options.show_video_processes || options.show_idle_processes || options.show_unknown_processes);
   interface_options_keep_configuration(0, &options);
-  // Override the filters as -t compute, --user alice and -U demo do.
+  // Override the filters as -t compute,video,idle,unknown, --user alice and -U demo do.
   options.show_graphical_processes = false;
   options.show_compute_processes = true;
+  options.show_video_processes = options.show_idle_processes = options.show_unknown_processes = true;
   ASSERT_TRUE(interface_set_filter_user(&options, "alice"));
   ASSERT_TRUE(interface_set_hidden_users(&options, "demo"));
   interface_options_keep_command_line(0, &options);
@@ -1739,12 +1742,14 @@ TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   // The overrides stay in effect for this run.
   EXPECT_FALSE(options.show_graphical_processes);
   EXPECT_TRUE(options.show_compute_processes);
+  EXPECT_TRUE(options.show_video_processes && options.show_idle_processes && options.show_unknown_processes);
   EXPECT_STREQ(options.filter_user_name, "alice");
   EXPECT_STREQ(options.hide_user_names, "demo");
 
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_TRUE(options.show_graphical_processes);
   EXPECT_FALSE(options.show_compute_processes);
+  EXPECT_FALSE(options.show_video_processes || options.show_idle_processes || options.show_unknown_processes);
   EXPECT_STREQ(options.filter_user_name, "bob");
   EXPECT_STREQ(options.hide_user_names, "root");
   options.config_file_location = nullptr;

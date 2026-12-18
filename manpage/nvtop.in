@@ -97,6 +97,11 @@ Choose visible columns in \fBF2\fR, \fBProcesses\fR.
 With SR-IOV, the list becomes a tree: a row for the device, then its
 processes and one row per VF with the processes inside it.
 .TP
+.B TYPE
+\fBG\fRraphics, \fBC\fRompute and \fBV\fRideo (encode, decode) work;
+a dot marks work not done, as in \fBG\(pc\(pc\fR.
+\fB\(pc\(pc\(pc\fR is idle, \fBN/A\fR not reported.
+.TP
 .B N/A
 The driver did not report a reading. This does not mean zero.
 Shared DRM clients are counted once; other processes sharing the client
@@ -109,10 +114,11 @@ Colors have different meanings in meters, process types and charts.
 .TP
 .B Green
 Meter fill below the enabled warning levels. Temperature below the warning range.
+Also marks the \fBV\fR (video) of process types.
 .TP
 .B Yellow
 Graphical meter warning level. Temperature within 5 degrees Celsius of
-its limit. Also marks \fBGraphics\fR processes.
+its limit. Also marks the \fBG\fR (graphics) of process types.
 .TP
 .B Red
 Graphical meter high level. Temperature at or above its limit.
@@ -122,7 +128,7 @@ Also marks some hardware error counts.
 Labels, selected rows, the sort column and effective load on graphical meters.
 .TP
 .B Magenta
-\fBCompute\fR processes and device or link details.
+The \fBC\fR (compute) of process types, and device or link details.
 .TP
 .B Chart colors
 Identify lines; they do not indicate warning levels. Match them to the legend.
@@ -206,7 +212,7 @@ temperature, power, fan speed, clocks, effective load and PCIe RX/TX load.
 A device sharing memory with the host also offers system RAM here.
 .TP
 .B Processes
-List visibility, columns, memory units, workload types, user filters and sorting.
+List visibility, columns, memory units, the process types to show, user filters and sorting.
 Tree view groups processes under their device and SR-IOV function:
 \fBAuto\fR uses it when virtual functions are present; \fBAlways\fR uses it for all devices.
 .TP
@@ -302,8 +308,9 @@ Use legacy line-drawing charts instead of finer Unicode lines.
 Use bracketed utilization meters.
 .SS Process filters
 .TP
-.BI \-t " type" ", \-\-type=" type
-Show \fBgraphics\fR, \fBcompute\fR or \fBall\fR processes (default: all).
+.BI \-t " types" ", \-\-type=" types
+Show only these process types, comma separated:
+\fBgraphics\fR, \fBcompute\fR, \fBvideo\fR, \fBidle\fR, \fBunknown\fR or \fBall\fR (default).
 If repeated, the last value applies.
 .TP
 .BI \-\-user= name

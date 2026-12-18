@@ -1288,6 +1288,9 @@ static const char drm_amdgpu_dec_old[] = "dec";
 static const char drm_amdgpu_dec[] = "drm-engine-dec";
 static const char drm_amdgpu_enc_old[] = "enc";
 static const char drm_amdgpu_enc[] = "drm-engine-enc";
+// The other video engines: JPEG decoder and video processing (scaling, color conversion)
+static const char drm_amdgpu_jpeg[] = "drm-engine-jpeg";
+static const char drm_amdgpu_vpe[] = "drm-engine-vpe";
 
 static bool parse_drm_fdinfo_amd(struct gpu_info *info, FILE *fdinfo_file, struct gpu_process *process_info) {
   struct gpu_info_amdgpu *gpu_info = container_of(info, struct gpu_info_amdgpu, base);
@@ -1296,10 +1299,11 @@ static bool parse_drm_fdinfo_amd(struct gpu_info *info, FILE *fdinfo_file, struc
   static size_t line_buf_size = 0;
   ssize_t count = 0;
 
-  bool client_id_set = false;
+  bool client_id_set = false, video_engine_used = false, other_engine_used = false, legacy_engine_reported = false;
   unsigned cid;
   nvtop_time current_time;
   nvtop_get_current_time(&current_time);
+  process_info->type = gpu_process_unknown;
 
   while ((count = getline(&line, &line_buf_size, fdinfo_file)) != -1) {
     char *key, *val;
@@ -1382,6 +1386,7 @@ static bool parse_drm_fdinfo_amd(struct gpu_info *info, FILE *fdinfo_file, struc
         usage_percent_int = (unsigned int)(usage_percent = round(strtod(val, &endptr)));
         if (endptr == val || strcmp(endptr, "%"))
           continue;
+        legacy_engine_reported = true;
 
         if (is_gfx_old) {
           process_info->type |= gpu_process_graphical;
@@ -1390,30 +1395,49 @@ static bool parse_drm_fdinfo_amd(struct gpu_info *info, FILE *fdinfo_file, struc
           process_info->type |= gpu_process_compute;
           SET_GPUINFO_PROCESS(process_info, gpu_usage, process_info->gpu_usage + usage_percent_int);
         } else if (is_dec_old) {
+          video_engine_used = true;
           SET_GPUINFO_PROCESS(process_info, decode_usage, process_info->decode_usage + usage_percent_int);
         } else if (is_enc_old) {
+          video_engine_used = true;
           SET_GPUINFO_PROCESS(process_info, encode_usage, process_info->encode_usage + usage_percent_int);
         }
-      } else if (is_gfx_new || is_compute_new || is_dec_new || is_enc_new) {
+      } else if (!strncmp(key, "drm-engine-", sizeof("drm-engine-") - 1)) {
         char *endptr;
         uint64_t time_spent = strtoull(val, &endptr, 10);
         if (endptr == val || strcmp(endptr, " ns"))
           continue;
 
         if (is_gfx_new) {
-          process_info->type |= gpu_process_graphical;
+          if (time_spent)
+            process_info->type |= gpu_process_graphical;
           SET_GPUINFO_PROCESS(process_info, gfx_engine_used, time_spent);
         } else if (is_compute_new) {
-          process_info->type |= gpu_process_compute;
+          if (time_spent)
+            process_info->type |= gpu_process_compute;
           SET_GPUINFO_PROCESS(process_info, compute_engine_used, time_spent);
         } else if (is_enc_new) {
           SET_GPUINFO_PROCESS(process_info, enc_engine_used, time_spent);
         } else if (is_dec_new) {
           SET_GPUINFO_PROCESS(process_info, dec_engine_used, time_spent);
         }
+        bool is_video = is_enc_new || is_dec_new || !strncmp(key, drm_amdgpu_jpeg, sizeof(drm_amdgpu_jpeg) - 1) ||
+                        !strncmp(key, drm_amdgpu_vpe, sizeof(drm_amdgpu_vpe) - 1);
+        if (is_video && time_spent)
+          video_engine_used = true;
+        else if (!is_gfx_new && !is_compute_new && time_spent)
+          other_engine_used = true; // The DMA engines copy for any kind of work
       }
     }
   }
+
+  if (video_engine_used)
+    process_info->type |= gpu_process_video;
+  // Modern amdgpu omits zero engine counters, so a client without any is idle.
+  // The work of the DMA engines is of no known kind. Legacy percentages cannot
+  // establish whether the client ever used an engine: their lines, even at
+  // 0%, give the work of the client, which is never idle.
+  if (process_info->type == gpu_process_unknown && !other_engine_used && !legacy_engine_reported && client_id_set)
+    process_info->type = gpu_process_idle;
 
   // The AMDGPU fdinfo interface in kernels >=5.19 is way nicer; it provides the
   // cumulative GPU engines (e.g., gfx, enc, dec) usage in nanoseconds.
@@ -1517,6 +1541,13 @@ static void swap_process_cache_for_next_update(struct gpu_info_amdgpu *gpu_info)
   gpu_info->current_update_process_cache = NULL;
 }
 
+// KFD work is absent from the DRM engine counters. A process known to KFD is
+// compute, and also does the graphics or video work of its DRM clients.
+static enum gpu_process_type kfd_process_type(enum gpu_process_type drm_type) {
+  unsigned drm_work = gpu_process_type_work(drm_type) & (gpu_process_graphical | gpu_process_video);
+  return (enum gpu_process_type)(gpu_process_compute | drm_work);
+}
+
 static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {
   // For AMDGPU, we register a fdinfo callback that will fill the gpu_process datastructure of the gpu_info structure
   // for us. This avoids going through /proc multiple times per update for multiple GPUs.
@@ -1548,11 +1579,6 @@ static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {
     unsigned int total_usage = drm_usage + usage;
     SET_GPUINFO_PROCESS(process, gpu_usage, total_usage > 100 ? 100 : total_usage);
 
-    // The generic fdinfo sweep defaults processes without any DRM engine usage
-    // to graphical. A process known to KFD is a compute process instead.
-    if (process->type == gpu_process_graphical)
-      process->type = had_drm_usage ? gpu_process_graphical_compute : gpu_process_compute;
-    else if (process->type == gpu_process_unknown)
-      process->type = gpu_process_compute;
+    process->type = kfd_process_type(process->type);
   }
 }

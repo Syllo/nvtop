@@ -73,7 +73,9 @@ static struct nvtop_interface test_interface(bool descending) {
   interface.options.process_sort_fields[0] = process_gpu_rate;
   interface.options.process_sort_count = 1;
   interface.options.sort_descending_order = descending;
-  interface.options.show_graphical_processes = interface.options.show_compute_processes = true;
+  interface.options.show_graphical_processes = interface.options.show_compute_processes =
+      interface.options.show_video_processes = interface.options.show_idle_processes =
+          interface.options.show_unknown_processes = true;
   interface.options.process_fields_displayed = process_default_displayed_field();
   return interface;
 }
@@ -310,19 +312,72 @@ static bool draw_rows(void) {
   print_processes_on_screen(all_procs, &interface.process, process_gpu_rate, interface.options.process_fields_displayed,
                             false, false);
   WINDOW *win = interface.process.process_win;
-  CHECK(row_text(win, 1, "      -      DEV  62%   4%   4096MiB  25%        Test PF - PF+2VF -"));
-  CHECK(row_text(win, 2, "     11  Compute  50% N/A             N/A    N/A |- pf-big"));
-  CHECK(row_text(win, 4, "      -      VF1  23%   4%   1024MiB  25%        |-VF1 xe"));
-  CHECK(row_text(win, 5, "     20  Compute  70% N/A             N/A    N/A | `- vf-job"));
-  CHECK(row_text(win, 6, "      -      VF2 N/A  N/A             N/A        `-VF2 no driver"));
-  CHECK(row_text(win, 7, "      -      DEV N/A  N/A             N/A        N/A"));
-  CHECK(row_text(win, 8, "     30  Compute  90% N/A             N/A    N/A `- other-gpu"));
+  CHECK(row_text(win, 1, "      -  DEV  62%   4%   4096MiB  25%        Test PF - PF+2VF -"));
+  CHECK(row_text(win, 2, "     11  -C-  50% N/A             N/A    N/A |- pf-big"));
+  CHECK(row_text(win, 4, "      -  VF1  23%   4%   1024MiB  25%        |-VF1 xe"));
+  CHECK(row_text(win, 5, "     20  -C-  70% N/A             N/A    N/A | `- vf-job"));
+  CHECK(row_text(win, 6, "      -  VF2 N/A  N/A             N/A        `-VF2 no driver"));
+  CHECK(row_text(win, 7, "      -  DEV N/A  N/A             N/A        N/A"));
+  CHECK(row_text(win, 8, "     30  -C-  90% N/A             N/A    N/A `- other-gpu"));
   free_all_processes(&all_procs);
   delwin(interface.process.process_win);
   endwin();
   delscreen(screen);
   fclose(out);
   fclose(in);
+  return true;
+}
+
+// The type shows like permissions, with middle dots where the terminal has
+// them: they take one column each, so the next columns stay in place
+static bool draw_types(void) {
+#ifdef NVTOP_HAVE_WIDE_CURSES
+  // Before the glyphs are looked up, once
+  if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
+    return true;
+  FILE *out = tmpfile(), *in = tmpfile();
+  SCREEN *screen = out && in ? newterm("xterm", out, in) : NULL;
+  if (!screen)
+    return true;
+  CHECK(nvtop_meter_available_glyphs().middle_dot);
+  setup_devices();
+  pf_processes[2].type = (enum gpu_process_type)(gpu_process_graphical | gpu_process_video); // pid 11
+  pf_processes[0].type = gpu_process_idle;                                                   // pid 10
+  pf_processes[1].type = gpu_process_unknown;                                                // pid 20
+  regular_processes[0].type = gpu_process_all_work;                                          // pid 30
+  struct nvtop_interface interface = test_interface(true);
+  interface.options.process_fields_displayed = 0;
+  enum process_field shown[] = {process_pid, process_type, process_gpu_rate, process_command};
+  for (unsigned i = 0; i < sizeof(shown) / sizeof(*shown); ++i)
+    interface.options.process_fields_displayed =
+        process_add_field_to_display(shown[i], interface.options.process_fields_displayed);
+  interface.process.process_win = newwin(10, 120, 0, 0);
+  CHECK(interface.process.process_win);
+  all_processes all_procs = build(&interface);
+  interface.process.selected_row = 0;
+  print_processes_on_screen(all_procs, &interface.process, process_gpu_rate, interface.options.process_fields_displayed,
+                            false, false);
+  WINDOW *win = interface.process.process_win;
+  const struct {
+    int row;
+    wchar_t type[3];
+    wchar_t usage; // First character of the next column
+  } rows[] = {{2, {L'G', 0x00B7, L'V'}, L'5'},
+              {3, {0x00B7, 0x00B7, 0x00B7}, L' '},
+              {5, {L'N', L'/', L'A'}, L'7'},
+              {8, {L'G', L'C', L'V'}, L'9'}};
+  for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); ++i) {
+    for (int column = 0; column < 3; ++column)
+      CHECK(cell_char(win, rows[i].row, 9 + column) == rows[i].type[column]);
+    CHECK(cell_char(win, rows[i].row, 12) == L' ' && cell_char(win, rows[i].row, 14) == rows[i].usage);
+  }
+  free_all_processes(&all_procs);
+  delwin(interface.process.process_win);
+  endwin();
+  delscreen(screen);
+  fclose(out);
+  fclose(in);
+#endif
   return true;
 }
 
@@ -534,6 +589,7 @@ int main(int argc, char **argv) {
                {"selection_over_vfs", selection_over_vfs},
                {"line_columns", line_columns},
                {"draw_rows", draw_rows},
+               {"draw_types", draw_types},
                {"device_row_like_header", device_row_like_header},
                {"header_rows", header_rows},
                {"header_room", header_room},

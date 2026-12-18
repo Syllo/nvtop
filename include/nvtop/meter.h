@@ -30,7 +30,7 @@
 // Glyphs the graphical meters may use, beyond ASCII.
 struct nvtop_meter_glyphs {
   bool eighth_blocks; // U+2589..U+258F, for a fill with 1/8 cell precision
-  bool middle_dot;    // U+00B7, for the track
+  bool middle_dot;    // U+00B7, for the track and the process types
   bool box_drawing;   // U+2500, U+2502, U+2514 and U+251C, for the SR-IOV tree of the process list
 };
 

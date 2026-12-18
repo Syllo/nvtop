@@ -190,6 +190,8 @@ static bool panthor_enable_profiling(struct gpu_info_mali *gpu_info) {
     fprintf(stderr, "Panthor: could not read %s: %s\n", path, strerror(saved_errno));
     return true;
   }
+  // Either counter, cycles or timestamps, tells whether a client used the GPU
+  gpu_info->profiling_enabled = value != '0';
   if (value == '3') {
     close(fd);
     return true;
@@ -213,6 +215,7 @@ static bool panthor_enable_profiling(struct gpu_info_mali *gpu_info) {
   }
   close(fd);
 
+  gpu_info->profiling_enabled = true;
   profile->original_profiling_state = value;
   profile->sysfs_filename = filename;
   return true;

@@ -243,13 +243,39 @@ struct gpuinfo_memory_display {
   bool system_memory; // True for the system RAM fallback
 };
 
+// The work of a process: graphical, compute and video are bits that combine,
+// any of them or several. Idle is not a bit: a process that did no work.
 enum gpu_process_type {
-  gpu_process_unknown = 0,
+  gpu_process_unknown = 0, // The driver does not tell what the process does
   gpu_process_graphical = 1,
   gpu_process_compute = 2,
-  gpu_process_graphical_compute = 3,
-  gpu_process_type_count,
+  gpu_process_graphical_compute = gpu_process_graphical | gpu_process_compute,
+  gpu_process_video = 4, // Encoding or decoding
+  gpu_process_all_work = gpu_process_graphical | gpu_process_compute | gpu_process_video,
+  gpu_process_idle = 8, // Has the device open but no recorded engine work
 };
+
+// The work bits of a process of this type, none for idle or unknown
+static inline unsigned gpu_process_type_work(enum gpu_process_type type) {
+  return type <= gpu_process_all_work ? (unsigned)type : 0u;
+}
+
+// Whether a process of this type does this work: graphical, compute or video
+static inline bool gpu_process_type_includes(enum gpu_process_type type, enum gpu_process_type work) {
+  return gpu_process_type_work(type) & (unsigned)work;
+}
+
+// The type of a process made of two clients (or samples) of these types: the
+// work of both, else unknown over idle, as an unreadable client may have
+// done work.
+static inline enum gpu_process_type gpu_process_type_merge(enum gpu_process_type left, enum gpu_process_type right) {
+  unsigned work = gpu_process_type_work(left) | gpu_process_type_work(right);
+  if (work)
+    return (enum gpu_process_type)work;
+  if (left == gpu_process_unknown || right == gpu_process_unknown)
+    return gpu_process_unknown;
+  return gpu_process_idle;
+}
 
 #define SET_GPUINFO_PROCESS(structPtr, field, value) SET_VALUE(structPtr, field, value, gpuinfo_process_)
 #define RESET_GPUINFO_PROCESS(structPtr, field) INVALIDATE_VALUE(structPtr, field, gpuinfo_process_)
