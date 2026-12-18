@@ -4155,7 +4155,7 @@ void interface_check_monitored_gpu_change(struct nvtop_interface **interface, un
       (*interface)->options.has_monitored_set_changed) {
     nvtop_interface_option options_copy = (*interface)->options;
     options_copy.has_monitored_set_changed = false;
-    rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, false);
+    rebuild_interface(interface, options_copy, allDevCount, num_monitored_gpus, monitoredGpus, nonMonitoredGpus, true);
   }
 }
 
