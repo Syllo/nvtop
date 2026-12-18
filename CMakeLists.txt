@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.18)
 #                              PROJECT                              #
 #///////////////////////////////////////////////////////////////////#
 
-project(nvtop VERSION 3.4.0
+project(nvtop VERSION 4.0.0
   LANGUAGES C CXX)
 
 option(NVTOP_BUILD_LAYOUT_PREVIEW "Build the interactive layout preview with simulated GPUs" OFF)
