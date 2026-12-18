@@ -35,6 +35,31 @@ not empty, else the host name.
 snapshots could not notice the change on its own: a key removed or renamed, or a
 value with another unit or meaning. New keys can appear without it changing.
 
+## Export a recording to CSV
+
+To plot GPU utilization during a workload, record one sample per second. Use
+`--no-processes` if you only need device readings, without the process list.
+Stop with Ctrl+C once the recording has at least one complete snapshot.
+
+```sh
+nvtop --loop --delay 10 --no-processes > gpu-run.jsonseq
+```
+
+With `jq`, write a header once and a row for each device in each snapshot:
+
+```sh
+jq --seq --null-input --raw-output '
+  (["unix_time_ms", "host", "device_name", "pci", "gpu_util_percent",
+    "mem_used_bytes", "power_draw_mw", "temp_mk", "gpu_clock_hz"] | @csv),
+  (inputs as $snapshot | $snapshot.devices[] |
+    [$snapshot.unix_time, $snapshot.host, .device_name, .pci,
+     .gpu_util, .mem_used, .power_draw, .temp, .gpu_clock] | @csv)
+' gpu-run.jsonseq > gpu-run.csv
+```
+
+`--seq` reads the record separators. The readings stay in their original
+units; an unavailable reading is an empty cell, not zero.
+
 ## Values
 
 Measurements are JSON numbers in the units below. They are integers, written
