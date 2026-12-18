@@ -33,6 +33,15 @@ apps:
       # TERMINFO_DIRS at it (ncurses still searches the base snap's locations
       # afterwards).
       TERMINFO_DIRS: $SNAP/usr/share/terminfo
+  nvtop-aggregate:
+    command: usr/bin/nvtop-aggregate
+    plugs:
+    - home
+    # The sources are commands such as 'ssh host nvtop -l': network for ssh,
+    # and ssh-keys to read ~/.ssh (keys, config and known_hosts). ssh-keys is
+    # not auto-connected.
+    - network
+    - ssh-keys
 # layout:
 #   /usr/share/libdrm:
 #     symlink: $SNAP/usr/share/libdrm
@@ -114,3 +123,6 @@ parts:
     - libsystemd0
     - ncurses-base
     - ncurses-term
+    # The base snap has the ssh configuration but not the ssh client, which
+    # nvtop-aggregate runs for its remote sources.
+    - openssh-client
