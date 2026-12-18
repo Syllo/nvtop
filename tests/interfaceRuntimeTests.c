@@ -315,6 +315,42 @@ cleanup:
   return failure == NULL;
 }
 
+static bool window_has_text(WINDOW *window, const char *text);
+
+// A device no longer monitored leaves no trace: the headers move, and the
+// rows between them must not keep what the old layout drew there
+static bool check_unmonitored_device_cleared(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpus[3] = {0};
+  LIST_HEAD(monitored);
+  LIST_HEAD(not_monitored);
+  for (unsigned i = 0; i < 3; ++i) {
+    initialize_gpu(&gpus[i], i, 0);
+    list_add_tail(&gpus[i].list, &monitored);
+  }
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 3, &monitored, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  for (unsigned i = 0; i < 3; ++i)
+    options.gpu_specific_opts[i].to_draw = plot_default_draw_info();
+  unsigned monitored_count = 3;
+  interface = initialize_curses(3, monitored_count, interface_largest_gpu_name(&monitored), options);
+  draw_gpu_info_ncurses(monitored_count, &monitored, interface);
+  CHECK(window_has_text(curscr, "Test GPU 1"));
+  interface->options.gpu_specific_opts[1].doNotMonitor = true;
+  interface->options.has_monitored_set_changed = true;
+  interface_check_monitored_gpu_change(&interface, 3, &monitored_count, &monitored, &not_monitored);
+  CHECK(monitored_count == 2);
+  draw_gpu_info_ncurses(monitored_count, &monitored, interface);
+  CHECK(window_has_text(curscr, "Test GPU 2"));
+  CHECK(!window_has_text(curscr, "Test GPU 1"));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
 // After devices are added, the memory chart of a device showing the system
 // memory keeps its history
 static bool check_add_keeps_memory_plot(void) {
@@ -1500,6 +1536,10 @@ int main(void) {
       }
   if (!check_add_monitored_devices()) {
     fprintf(stderr, "Added devices check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_unmonitored_device_cleared()) {
+    fprintf(stderr, "Unmonitored device check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   if (!check_add_keeps_memory_plot()) {
