@@ -207,11 +207,14 @@ static void probe_mouse_event_order(void) {
 
 // Ask the terminal for the clicks and the wheel, or leave the mouse to it.
 // Reported when pressed, without waiting to tell clicks apart: double-clicks
-// are told by interface_mouse_event.
+// are told by interface_mouse_event. The release is asked for too, and then
+// ignored: ncurses discards the events left out of the mask, and when a
+// release comes apart from its press, getch then waits for the next input
+// whatever the timeout, which freezes the interface.
 static void apply_mouse_support(const struct nvtop_interface *interface) {
   mmask_t mask = 0;
   if (interface->options.mouse_support) {
-    mask = BUTTON1_PRESSED | BUTTON4_PRESSED;
+    mask = BUTTON1_PRESSED | BUTTON1_RELEASED | BUTTON4_PRESSED;
 #ifdef BUTTON5_PRESSED
     mask |= BUTTON5_PRESSED;
 #endif
