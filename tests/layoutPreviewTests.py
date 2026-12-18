@@ -1199,6 +1199,22 @@ class MouseTests(unittest.TestCase):
         report = self.report_after(self.open_setup() + escape)
         self.assertFalse(report["setup"]["visible"])
 
+    def test_drawing_goes_on_after_a_click(self):
+        # The release comes apart from the press: with no key after it, the
+        # charts must still be drawn at each interval.
+        escape = self.bar_click(self.SETUP_BAR, "ESC: Exit")
+        session = PreviewSession(self.ARGUMENTS)
+        try:
+            session.wait_for(b"SIMULATED")
+            for name, clicked in (("F2: setup", self.open_setup()), ("ESC: Exit", escape)):
+                self.send_reports(session, clicked)
+                session.output = b""
+                session.pump(1)
+                self.assertTrue(session.output, f"Nothing drawn after a click on {name}")
+            self.assertFalse(session.dump_report()["setup"]["visible"])
+        finally:
+            self.assertEqual(session.close(), 0)
+
     def test_turning_the_mouse_off(self):
         mouse_option = self.setup_option(6)
         report = self.report_after(self.open_setup() + mouse_option * 2 + self.setup_category(2))
