@@ -544,9 +544,8 @@ Huawei Ascend devices are supported with the DCMI library from CANN, tested on
 910B3 hardware. Support is disabled by default on Linux: when building from
 source, enable it with `-DASCEND_SUPPORT=ON`. For a CANN installation outside
 the standard locations, also set `-DASCEND_ROOT=/path/to/Ascend`. Enabling
-Ascend turns the NVIDIA, AMD, Intel, Adreno, Mali and MetaX/Iluvatar backends
-off by default; re-enable any you need with their CMake options. Metrics depend
-on what the installed driver supports.
+Ascend turns the other backends off by default; re-enable any you need with
+their CMake options. Metrics depend on what the installed driver supports.
 
 Devices with HBM also show its temperature after the memory clock. The driver
 reports no limit for it, so it is not colored.

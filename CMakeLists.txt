@@ -99,32 +99,15 @@ else()
   set(CMAKE_INSTALL_RPATH "")
 endif()
 
+# The default of each backend: off unless the build enables it below. An unset
+# default makes option() OFF, so Apple and Ascend builds only build their own
+# backend, and a new backend enabled in the else() branch stays off for them.
 if(APPLE)
   set(APPLE_SUPPORT_DEFAULT ON)
-  set(NVIDIA_SUPPORT_DEFAULT OFF)
-  set(AMDGPU_SUPPORT_DEFAULT OFF)
-  set(RADEON_SUPPORT_DEFAULT OFF)
-  set(INTEL_SUPPORT_DEFAULT OFF)
-  set(MSM_SUPPORT_DEFAULT OFF)
-  set(PANFROST_SUPPORT_DEFAULT OFF)
-  set(PANTHOR_SUPPORT_DEFAULT OFF)
-  set(ASCEND_SUPPORT_DEFAULT OFF)
-  set(METAX_SUPPORT_DEFAULT OFF)
-  set(IXML_SUPPORT_DEFAULT OFF)
 elseif(ASCEND_SUPPORT)
-  set(APPLE_SUPPORT_DEFAULT OFF)
-  set(NVIDIA_SUPPORT_DEFAULT OFF)
-  set(AMDGPU_SUPPORT_DEFAULT OFF)
-  set(RADEON_SUPPORT_DEFAULT OFF)
-  set(INTEL_SUPPORT_DEFAULT OFF)
-  set(MSM_SUPPORT_DEFAULT OFF)
-  set(PANFROST_SUPPORT_DEFAULT OFF)
-  set(PANTHOR_SUPPORT_DEFAULT OFF)
+  # An Ascend build only monitors Ascend devices
   set(ASCEND_SUPPORT_DEFAULT ON)
-  set(METAX_SUPPORT_DEFAULT OFF)
-  set(IXML_SUPPORT_DEFAULT OFF)
 else()
-  set(APPLE_SUPPORT_DEFAULT OFF)
   set(NVIDIA_SUPPORT_DEFAULT ON)
   set(AMDGPU_SUPPORT_DEFAULT ON)
   set(RADEON_SUPPORT_DEFAULT ON)
@@ -133,72 +116,40 @@ else()
   set(MSM_SUPPORT_DEFAULT ON)
   set(PANFROST_SUPPORT_DEFAULT ON)
   set(PANTHOR_SUPPORT_DEFAULT ON)
-  set(ASCEND_SUPPORT_DEFAULT OFF)
   set(METAX_SUPPORT_DEFAULT ON)
   set(IXML_SUPPORT_DEFAULT ON)
-endif()
 
-# TPU, Enflame GCU, Gaudi and T-Head PPU support is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
-  # Check for libtpuinfo.so to set the default for TPU support
-  find_library(LIBTPUINFO
-    NAMES libtpuinfo.so
-    PATHS /usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64
-    HINTS ${CMAKE_INSTALL_PREFIX}/lib ${CMAKE_INSTALL_PREFIX}/lib64 lib lib64
-  )
-  if (NOT LIBTPUINFO)
-    set(TPU_SUPPORT_DEFAULT OFF)
-  else()
-    set(TPU_SUPPORT_DEFAULT ON)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # TPU, Enflame GCU, Gaudi and T-Head PPU support is only available on Linux
+    # Check for libtpuinfo.so to set the default for TPU support
+    find_library(LIBTPUINFO
+      NAMES libtpuinfo.so
+      PATHS /usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64
+      HINTS ${CMAKE_INSTALL_PREFIX}/lib ${CMAKE_INSTALL_PREFIX}/lib64 lib lib64
+    )
+    if(LIBTPUINFO)
+      set(TPU_SUPPORT_DEFAULT ON)
+    endif()
+    set(ENFLAME_SUPPORT_DEFAULT ON)
+    set(GAUDI_SUPPORT_DEFAULT ON)
+    set(PPU_SUPPORT_DEFAULT ON)
+
+    # Rockchip support is only available on Linux on arm
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "armv7" OR CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
+      set(ROCKCHIP_SUPPORT_DEFAULT ON)
+    endif()
+
+    # NVIDIA Tegra (Jetson) support through the nvgpu driver is only available
+    # on Linux. It only reads sysfs, so it is also built where no Tegra exists.
+    set(TEGRA_SUPPORT_DEFAULT ON)
+
+    # Intel NPU (intel_vpu), AMD NPU (amdxdna), Qualcomm Cloud AI (qaic) and
+    # Tenstorrent (tt-kmd) support is only available on Linux
+    set(INTEL_NPU_SUPPORT_DEFAULT ON)
+    set(AMD_NPU_SUPPORT_DEFAULT ON)
+    set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT ON)
+    set(TENSTORRENT_SUPPORT_DEFAULT ON)
   endif()
-  set(ENFLAME_SUPPORT_DEFAULT ON)
-  set(GAUDI_SUPPORT_DEFAULT ON)
-  set(PPU_SUPPORT_DEFAULT ON)
-else()
-  set(TPU_SUPPORT_DEFAULT OFF)
-  set(ENFLAME_SUPPORT_DEFAULT OFF)
-  set(GAUDI_SUPPORT_DEFAULT OFF)
-  set(PPU_SUPPORT_DEFAULT OFF)
-endif()
-
-# Rockchip support is only available on Linux on arm
-# Enable Rockchip support only on ARM Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT AND
-    (CMAKE_SYSTEM_PROCESSOR MATCHES "armv7" OR CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64"))
-  set(ROCKCHIP_SUPPORT_DEFAULT ON)
-else()
-  set(ROCKCHIP_SUPPORT_DEFAULT OFF)
-endif()
-
-# NVIDIA Tegra (Jetson) support through the nvgpu driver is only available on
-# Linux. It only reads sysfs, so it is also built where no Tegra exists.
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
-  set(TEGRA_SUPPORT_DEFAULT ON)
-else()
-  set(TEGRA_SUPPORT_DEFAULT OFF)
-endif()
-
-# Intel NPU support (intel_vpu accel driver) is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
-  set(INTEL_NPU_SUPPORT_DEFAULT ON)
-else()
-  set(INTEL_NPU_SUPPORT_DEFAULT OFF)
-endif()
-
-# AMD NPU support (amdxdna accel driver) is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
-  set(AMD_NPU_SUPPORT_DEFAULT ON)
-  set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT ON)
-else()
-  set(AMD_NPU_SUPPORT_DEFAULT OFF)
-  set(QUALCOMM_CLOUD_AI_SUPPORT_DEFAULT OFF)
-endif()
-
-# Tenstorrent support is only available on Linux
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASCEND_SUPPORT)
-  set(TENSTORRENT_SUPPORT_DEFAULT ON)
-else()
-  set(TENSTORRENT_SUPPORT_DEFAULT OFF)
 endif()
 
 option(NVIDIA_SUPPORT "Build support for NVIDIA GPUs through libnvml" ${NVIDIA_SUPPORT_DEFAULT})
