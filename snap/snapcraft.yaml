@@ -56,9 +56,12 @@ parts:
     # Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors.
     # The license text is installed by the terminfo-licenses part.
     plugin: nil
-    source: http://archive.ubuntu.com/ubuntu/pool/universe/g/ghostty/ghostty_1.3.0~us1-0ubuntu1.1_amd64.deb
+    # Use Launchpad's permanent file URL rather than the archive.ubuntu.com pool
+    # path: the pool drops superseded package versions, which would break the
+    # build with a 404 whenever Ubuntu publishes a ghostty update.
+    source: https://launchpad.net/ubuntu/+archive/primary/+files/ghostty_1.3.0~us1-0ubuntu1.2_amd64.deb
     source-type: deb
-    source-checksum: sha256/8614ef9bcdf22da2efe7c63eac67bc61b9fabade823b060bb9580560e94f4acd
+    source-checksum: sha256/ce6d0e6a2f6da1e125ab51922f72c68f517557cbc8cf1ccb7da38c2cc949b613
     override-build: |
       set -eux
       install -Dm644 "$CRAFT_PART_SRC/usr/share/terminfo/x/xterm-ghostty" \
