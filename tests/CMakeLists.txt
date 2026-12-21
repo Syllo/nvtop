@@ -49,9 +49,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_include_directories(intelTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
   target_compile_definitions(intelTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION}
     clock_gettime=intel_test_clock_gettime fopen=intel_test_fopen ioctl=intel_test_ioctl
-    readlink=intel_test_readlink)
-  # A fortified readlink is an inline wrapper that would call the real one
-  target_compile_options(intelTests PRIVATE -U_FORTIFY_SOURCE)
+    nvtop_readlink=intel_test_readlink)
   if (HAS_REALLOCARRAY)
     target_compile_definitions(intelTests PRIVATE HAS_REALLOCARRAY)
   endif()
