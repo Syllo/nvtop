@@ -40,6 +40,14 @@
 #include <unistd.h>
 #include <uthash.h>
 
+// Tests replace this indirection instead of the libc symbol: with fortify
+// enabled, mocking readlink itself does not intercept its inline wrapper.
+#ifdef nvtop_readlink
+ssize_t nvtop_readlink(const char *path, char *buf, size_t size);
+#else
+#define nvtop_readlink readlink
+#endif
+
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 
 // Copied from https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/src/intel/common/intel_gem.h
@@ -155,7 +163,7 @@ static bool xe_sriov_read_vram_quota(const char *pf_pdev, unsigned vf, unsigned 
 static bool xe_sriov_read_link(const char *pdev, const char *link, char *name, size_t size) {
   char path[256], target[256];
   snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/%s", pdev, link);
-  ssize_t n = readlink(path, target, sizeof(target) - 1);
+  ssize_t n = nvtop_readlink(path, target, sizeof(target) - 1);
   if (n < 0)
     return false;
   target[n] = '\0';
