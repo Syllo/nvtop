@@ -62,3 +62,32 @@ jobs:
       with:
         name: nvtop ${{ matrix.os }}
         path: ${{ env.BUILD_DIR }}/install
+
+  fortify:
+    runs-on: ubuntu-latest
+
+    env:
+      BUILD_DIR: build-fortify
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libncurses-dev libdrm-dev libsystemd-dev libgtest-dev
+
+    - name: Configure CMake
+      run: >
+        cmake -S . -B $BUILD_DIR -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_FLAGS='-O2 -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3'
+        -DCMAKE_CXX_FLAGS='-O2 -Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=3'
+
+    - name: Build
+      run: cmake --build $BUILD_DIR
+
+    - name: Test
+      run: ctest --test-dir $BUILD_DIR --output-on-failure
