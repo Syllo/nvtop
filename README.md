@@ -20,6 +20,7 @@ system.
   - [OpenSUSE](#opensuse)
   - [Arch Linux](#arch-linux)
   - [Gentoo](#gentoo)
+  - [Homebrew](#homebrew)
   - [AppImage](#appimage)
   - [Snap](#snap)
   - [Conda-forge](#conda-forge)
@@ -95,6 +96,14 @@ sudo pacman -S nvtop
 
 ```bash
 sudo emerge -av nvtop
+```
+
+### Homebrew
+
+On macOS and Linux:
+
+```bash
+brew install nvtop
 ```
 
 ### AppImage
