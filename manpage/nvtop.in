@@ -301,6 +301,10 @@ Also show static specifications and secondary clock domains.
 Hide idle encoder/decoder meters after this many seconds.
 Default: 30. A negative value keeps them visible.
 .TP
+.B \-\-amdgpu\-pcie\-bw
+Read PCIe throughput on older AMD GPUs.
+It can freeze the interface for a second per GPU, so it is off by default.
+.TP
 .B \-L, \-\-legacy\-plot
 Use legacy line-drawing charts instead of finer Unicode lines.
 .TP

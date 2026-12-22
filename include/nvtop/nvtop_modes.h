@@ -48,6 +48,7 @@ struct nvtop_cli_options {
   double encode_decode_hide_time;
   bool show_gpu_info_bar;
   bool show_all_info_bar;
+  bool enable_amdgpu_pcie_bw;
   bool dynamic_memory_units;
   bool show_snapshot;
   bool loop_snapshot;

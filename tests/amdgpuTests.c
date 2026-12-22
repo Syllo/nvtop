@@ -717,6 +717,15 @@ static bool fdinfo_types(void) {
   return true;
 }
 
+static bool pcie_bw_option(void) {
+  CHECK(!gpuinfo_amdgpu_pcie_bw_enabled());
+  gpuinfo_set_amdgpu_pcie_bw_enabled(true);
+  CHECK(gpuinfo_amdgpu_pcie_bw_enabled());
+  gpuinfo_set_amdgpu_pcie_bw_enabled(false);
+  CHECK(!gpuinfo_amdgpu_pcie_bw_enabled());
+  return true;
+}
+
 // A process known to KFD is compute, and does the graphics or video work of
 // its DRM clients too: the type does not depend on whether its usage is known
 // yet.
@@ -741,6 +750,7 @@ int main(int argc, char **argv) {
   } tests[] = {
       {"fdinfo_types", fdinfo_types},
       {"kfd_types", kfd_types},
+      {"pcie_bw_option", pcie_bw_option},
       {"metrics_navi31_passthrough", metrics_navi31_passthrough},
       {"metrics_speeds", metrics_speeds},
       {"metrics_v1_0_layout", metrics_v1_0_layout},

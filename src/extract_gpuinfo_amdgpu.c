@@ -24,6 +24,7 @@
 
 #include "nvtop/common.h"
 #include "nvtop/device_discovery.h"
+#include "nvtop/extract_gpuinfo.h"
 #include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
@@ -486,13 +487,16 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   }
 
   int sysfsFD = open(devicePath, O_RDONLY);
-  // Open the PCIe bandwidth file for dynamic info gathering
+  // Reading pcie_bw blocks for about a second in the amdgpu driver on older
+  // GCN, Polaris, Vega and CDNA GPUs, so only open it when requested.
   gpu_info->PCIeBW = NULL;
-  int pcieBWFD = openat(sysfsFD, "pcie_bw", O_RDONLY);
-  if (pcieBWFD >= 0) {
-    gpu_info->PCIeBW = fdopen(pcieBWFD, "r");
-    if (!gpu_info->PCIeBW)
-      close(pcieBWFD);
+  if (gpuinfo_amdgpu_pcie_bw_enabled()) {
+    int pcieBWFD = openat(sysfsFD, "pcie_bw", O_RDONLY);
+    if (pcieBWFD >= 0) {
+      gpu_info->PCIeBW = fdopen(pcieBWFD, "r");
+      if (!gpu_info->PCIeBW)
+        close(pcieBWFD);
+    }
   }
   gpu_info->gpuMetricsFD = openat(sysfsFD, "gpu_metrics", O_RDONLY);
   gpu_info->vcnBusyFILE = NULL;
