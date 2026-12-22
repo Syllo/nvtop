@@ -53,6 +53,12 @@ struct process_info_cache *updated_process_info = NULL;
 
 static LIST_HEAD(gpu_vendors);
 
+static bool amdgpu_pcie_bw_enabled;
+
+void gpuinfo_set_amdgpu_pcie_bw_enabled(bool enabled) { amdgpu_pcie_bw_enabled = enabled; }
+
+bool gpuinfo_amdgpu_pcie_bw_enabled(void) { return amdgpu_pcie_bw_enabled; }
+
 void register_gpu_vendor(struct gpu_vendor *vendor) { list_add(&vendor->list, &gpu_vendors); }
 
 bool gpuinfo_init_info_extraction(unsigned *monitored_dev_count, struct list_head *devices) {

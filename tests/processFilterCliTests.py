@@ -106,6 +106,15 @@ class ProcessFilterCliTests(unittest.TestCase):
                 self.assertIn("nvtop: the process types must be", result.stderr)
                 self.assertNotIn("discovery attempted", result.stderr)
 
+    def test_amdgpu_pcie_bw_flag_is_documented(self):
+        result = subprocess.run(
+            [NVTOP, "--amdgpu-pcie-bw", "--version"], capture_output=True, text=True, timeout=5
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run([NVTOP, "--help"], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--amdgpu-pcie-bw", result.stdout)
+
     def test_missing_filter_values_name_the_option(self):
         for argument, message in (("-t", "nvtop: --type requires"), ("--type", "nvtop: --type requires"),
                                   ("--user", "nvtop: --user requires"), ("-U", "nvtop: --hide-user requires")):

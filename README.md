@@ -403,6 +403,9 @@ Depending on the GPU and the kernel, NVTOP also shows:
 | Power of the graphics alone, rather than of the whole chip | Strix Point, Krackan, Strix Halo |
 | Memory traffic of the whole chip, as RX and TX | Strix Point, Krackan, Strix Halo and later APUs |
 
+On older AMD GPUs, PCIe throughput is disabled by default because reading it
+can freeze the display for a second. Enable it with `--amdgpu-pcie-bw`.
+
 The fan percentage follows the speed the fan spins at, when the GPU reports it,
 and the fan speed in RPM is shown when no percentage is available.
 

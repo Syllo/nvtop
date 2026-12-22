@@ -29,6 +29,11 @@
 
 bool gpuinfo_init_info_extraction(unsigned *total_dev_count, struct list_head *devices);
 
+// The amdgpu backend reads pcie_bw only when asked: on older GCN, Polaris, Vega
+// and CDNA GPUs, each read blocks for about one second in the driver.
+void gpuinfo_set_amdgpu_pcie_bw_enabled(bool enabled);
+bool gpuinfo_amdgpu_pcie_bw_enabled(void);
+
 bool gpuinfo_shutdown_info_extraction(struct list_head *devices);
 
 bool gpuinfo_populate_static_infos(struct list_head *devices);

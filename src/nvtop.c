@@ -19,6 +19,7 @@
  *
  */
 
+#include "nvtop/extract_gpuinfo.h"
 #include "nvtop/hostname.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_common.h"
@@ -76,6 +77,7 @@ static const char helpstring[] = "Usage: nvtop [options]\n"
                                  "                              (default 30; negative keeps them visible)\n"
                                  "  -L, --legacy-plot           Use legacy line-drawing charts\n"
                                  "  -B, --legacy-bars           Use bracketed utilization meters\n"
+                                 "      --amdgpu-pcie-bw        Read AMDGPU PCIe bandwidth (slow on older GPUs)\n"
                                  "\n"
                                  "Process filters:\n"
                                  "  -t, --type=TYPES            Show only these process types (comma separated):\n"
@@ -114,7 +116,7 @@ bool vendor_uses_npu_plots(const char *vendor_name) {
 }
 
 // Long-only options take a value past any short option character
-enum { OPT_USER = 256, OPT_NO_MOUSE };
+enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW };
 
 static const struct option long_opts[] = {
     {.name = "delay", .has_arg = required_argument, .flag = NULL, .val = 'd'},
@@ -141,6 +143,7 @@ static const struct option long_opts[] = {
     {.name = "type", .has_arg = required_argument, .flag = NULL, .val = 't'},
     {.name = "user", .has_arg = required_argument, .flag = NULL, .val = OPT_USER},
     {.name = "no-mouse", .has_arg = no_argument, .flag = NULL, .val = OPT_NO_MOUSE},
+    {.name = "amdgpu-pcie-bw", .has_arg = no_argument, .flag = NULL, .val = OPT_AMDGPU_PCIE_BW},
     {.name = "hide-user", .has_arg = required_argument, .flag = NULL, .val = 'U'},
     {0, 0, 0, 0},
 };
@@ -195,6 +198,9 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       break;
     case OPT_NO_MOUSE:
       cli->no_mouse = true;
+      break;
+    case OPT_AMDGPU_PCIE_BW:
+      cli->enable_amdgpu_pcie_bw = true;
       break;
     case 'f':
       cli->use_fahrenheit = true;
@@ -488,6 +494,7 @@ int main(int argc, char **argv) {
 
   struct nvtop_cli_options cli;
   parse_command_line(argc, argv, &cli);
+  gpuinfo_set_amdgpu_pcie_bw_enabled(cli.enable_amdgpu_pcie_bw);
 
   setenv("ESCDELAY", "10", 1);
   install_signal_handlers();

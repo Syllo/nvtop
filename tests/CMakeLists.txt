@@ -675,7 +675,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     metrics_video_v1_3 metrics_video_v1_5 metrics_video_v1_7_v1_8 metrics_video_v1_9 metrics_video_apu
                     metrics_pcie_bandwidth_fixed metrics_pcie_bandwidth_v1_9
                     metrics_clocks_dgpu metrics_clocks_mi300 metrics_clocks_apu metrics_gfx_power
-                    metrics_dram_throughput metrics_npu fdinfo_types kfd_types)
+                    metrics_dram_throughput metrics_npu fdinfo_types kfd_types pcie_bw_option)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()
