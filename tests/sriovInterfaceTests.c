@@ -300,8 +300,8 @@ static bool draw_rows(void) {
   SET_GPUINFO_DYNAMIC(&pf.dynamic_info, used_memory, 4ULL << 30);
   struct nvtop_interface interface = test_interface(true);
   interface.options.process_fields_displayed = 0;
-  enum process_field shown[] = {process_pid, process_type, process_gpu_rate, process_dec_rate, process_memory,
-                                process_cpu_usage, process_command};
+  enum process_field shown[] = {process_pid, process_type, process_gpu_rate, process_enc_rate, process_dec_rate,
+                                process_memory, process_cpu_usage, process_command};
   for (unsigned i = 0; i < sizeof(shown) / sizeof(*shown); ++i)
     interface.options.process_fields_displayed =
         process_add_field_to_display(shown[i], interface.options.process_fields_displayed);
@@ -312,13 +312,13 @@ static bool draw_rows(void) {
   print_processes_on_screen(all_procs, &interface.process, process_gpu_rate, interface.options.process_fields_displayed,
                             false, false);
   WINDOW *win = interface.process.process_win;
-  CHECK(row_text(win, 1, "      -  DEV  62%   4%   4096MiB  25%        Test PF - PF+2VF -"));
-  CHECK(row_text(win, 2, "     11  -C-  50% N/A             N/A    N/A |- pf-big"));
-  CHECK(row_text(win, 4, "      -  VF1  23%   4%   1024MiB  25%        |-VF1 xe"));
-  CHECK(row_text(win, 5, "     20  -C-  70% N/A             N/A    N/A | `- vf-job"));
-  CHECK(row_text(win, 6, "      -  VF2 N/A  N/A             N/A        `-VF2 no driver"));
-  CHECK(row_text(win, 7, "      -  DEV N/A  N/A             N/A        N/A"));
-  CHECK(row_text(win, 8, "     30  -C-  90% N/A             N/A    N/A `- other-gpu"));
+  CHECK(row_text(win, 1, "      -  DEV  62%  N/A   4%   4096MiB  25%        Test PF - PF+2VF -"));
+  CHECK(row_text(win, 2, "     11  -C-  50%  N/A  N/A            N/A    N/A |- pf-big"));
+  CHECK(row_text(win, 4, "      -  VF1  23%  N/A   4%   1024MiB  25%        |-VF1 xe"));
+  CHECK(row_text(win, 5, "     20  -C-  70%  N/A  N/A            N/A    N/A | `- vf-job"));
+  CHECK(row_text(win, 6, "      -  VF2  N/A  N/A  N/A            N/A        `-VF2 no driver"));
+  CHECK(row_text(win, 7, "      -  DEV  N/A  N/A  N/A            N/A        N/A"));
+  CHECK(row_text(win, 8, "     30  -C-  90%  N/A  N/A            N/A    N/A `- other-gpu"));
   free_all_processes(&all_procs);
   delwin(interface.process.process_win);
   endwin();

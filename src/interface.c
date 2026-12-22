@@ -2534,7 +2534,8 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         gpu_usage = processes[i].process->gpu_usage;
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%3u%% ", gpu_usage);
       } else {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "N/A  ");
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            (int)sizeof_process_field[process_gpu_rate], "N/A");
       }
     }
 
@@ -2544,7 +2545,8 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         encoder_rate = processes[i].process->encode_usage;
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%3u%% ", encoder_rate);
       } else {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "N/A  ");
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            (int)sizeof_process_field[process_enc_rate], "N/A");
       }
     }
 
@@ -2554,7 +2556,8 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
         decode_rate = processes[i].process->decode_usage;
         printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%3u%% ", decode_rate);
       } else {
-        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "N/A  ");
+        printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                            (int)sizeof_process_field[process_dec_rate], "N/A");
       }
     }
 
