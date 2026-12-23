@@ -367,6 +367,35 @@ static const char *gpuinfo_ixml_last_error_string(void) {
   }
 }
 
+// ixML reports the NVML v3 busId as "00000000:01:00.0" (16 characters). PDEV_LEN
+// is 16, so that string would be truncated. Prefer the legacy "0000:01:00.0"
+// form used by NVIDIA, and fall back to the numeric PCI fields when needed.
+static void gpuinfo_ixml_set_pdev(char pdev[PDEV_LEN], const nvmlPciInfo_t *pciInfo) {
+  char legacy[sizeof(pciInfo->busIdLegacy) + 1];
+  unsigned domain, bus, device, function;
+
+  memcpy(legacy, pciInfo->busIdLegacy, sizeof(pciInfo->busIdLegacy));
+  legacy[sizeof(pciInfo->busIdLegacy)] = '\0';
+  if (legacy[0] != '\0' && strlen(legacy) < PDEV_LEN) {
+    snprintf(pdev, PDEV_LEN, "%s", legacy);
+    return;
+  }
+
+  domain = pciInfo->domain;
+  bus = pciInfo->bus;
+  device = pciInfo->device;
+  function = 0;
+  {
+    char bus_id[sizeof(pciInfo->busId) + 1];
+
+    memcpy(bus_id, pciInfo->busId, sizeof(pciInfo->busId));
+    bus_id[sizeof(pciInfo->busId)] = '\0';
+    if (sscanf(bus_id, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4)
+      sscanf(legacy, "%x:%x:%x.%x", &domain, &bus, &device, &function);
+  }
+  snprintf(pdev, PDEV_LEN, "%04x:%02x:%02x.%x", domain, bus, device, function);
+}
+
 static bool gpuinfo_ixml_get_device_handles(struct list_head *devices, unsigned *count) {
   if (!libixml_handle)
     return false;
@@ -392,8 +421,7 @@ static bool gpuinfo_ixml_get_device_handles(struct list_head *devices, unsigned 
       nvmlPciInfo_t pciInfo;
       nvmlReturn_t pciInfoRet = nvmlDeviceGetPciInfo(gpu_infos[*count].gpuhandle, &pciInfo);
       if (pciInfoRet == NVML_SUCCESS) {
-        strncpy(gpu_infos[*count].base.pdev, pciInfo.busId, PDEV_LEN - 1);
-        gpu_infos[*count].base.pdev[PDEV_LEN - 1] = '\0';
+        gpuinfo_ixml_set_pdev(gpu_infos[*count].base.pdev, &pciInfo);
       }
       list_add_tail(&gpu_infos[*count].base.list, devices);
       *count += 1;
@@ -415,8 +443,7 @@ static void gpuinfo_ixml_populate_static_info(struct gpu_info *_gpu_info) {
   nvmlPciInfo_t pciInfo;
   last_nvml_return_status = nvmlDeviceGetPciInfo(gpu_info->gpuhandle, &pciInfo);
   if (last_nvml_return_status == NVML_SUCCESS) {
-    strncpy(_gpu_info->pdev, pciInfo.busId, PDEV_LEN - 1);
-    _gpu_info->pdev[PDEV_LEN - 1] = '\0';
+    gpuinfo_ixml_set_pdev(_gpu_info->pdev, &pciInfo);
   }
 
   unsigned int value;
