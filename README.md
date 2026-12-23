@@ -491,6 +491,23 @@ the Kepler generation onward are generally supported; see the
 [NVML documentation](http://docs.nvidia.com/deploy/nvml-api/nvml-api-reference.html#nvml-api-reference)
 for compatibility details.
 
+NVTOP also supports NVIDIA GPUs that use the `nouveau` driver, without NVML.
+It shows the temperature, fan speed and PCIe link, and the power draw on cards
+that report it.
+
+- Memory usage needs Linux 6.8 or newer.
+- Memory size and usage need access to the GPU's device file
+  (`/dev/dri/renderD*`). From Linux 7.3, the memory size is shown without it.
+- Clocks are shown only when NVTOP runs as root, and only on some cards.
+- GPU utilization and per-process GPU usage show `N/A`: nouveau does not report
+  them. Processes using the GPU are still listed.
+
+On laptops with hybrid graphics, NVTOP lets an idle NVIDIA GPU sleep. While the
+GPU is awake, memory usage and clocks update every few seconds.
+
+Jetson TK1, TX1 and TX2 boards running nouveau show their GPU as integrated,
+using system memory.
+
 The integrated GPU of Jetson modules driven by `nvgpu` (Xavier, Orin) is
 monitored without NVML; see [NVIDIA Tegra](#nvidia-tegra).
 
@@ -743,7 +760,8 @@ marked *runtime* are loaded when NVTOP starts, so they are not needed to build:
 | Vendor | Library | CMake option |
 | --- | --- | --- |
 | NVIDIA | NVML (runtime), optional NvAPI | `NVIDIA_SUPPORT` |
-| AMD, Intel | libdrm | `AMDGPU_SUPPORT`, `INTEL_SUPPORT` |
+| NVIDIA (nouveau) | libsystemd or libudev | `NOUVEAU_SUPPORT` |
+| AMD, Intel | libdrm; libsystemd or libudev | `AMDGPU_SUPPORT`, `INTEL_SUPPORT` |
 | Ascend | DCMI from CANN | `ASCEND_SUPPORT` (off by default) |
 | MetaX | MXSML | `METAX_SUPPORT` |
 | Enflame | EFML | `ENFLAME_SUPPORT` |

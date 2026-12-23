@@ -411,7 +411,8 @@ A newer driver or kernel may provide more readings.
 .B Device not detected
 Check that nvtop was built with support for your device and that its required
 driver libraries are installed. Older AMD GPUs using the radeon driver have
-limited readings. NVIDIA GPUs using NVML need the NVIDIA driver; nouveau is unsupported.
+limited readings. NVIDIA GPUs using NVML need the NVIDIA driver. GPUs using
+the nouveau driver are supported with fewer readings; their clocks need root.
 
 .SH SEE ALSO
 .BR htop (1),
