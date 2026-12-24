@@ -74,12 +74,14 @@ if(HAS_REALLOCARRAY)
   endif()
 endif()
 
-find_package(UDev)
-find_package(Systemd)
 option(USE_LIBUDEV_OVER_LIBSYSTEMD "Use libudev, even if libsystemd is present" OFF)
 
 if(NVIDIA_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_nvidia.c)
+endif()
+
+if(NOUVEAU_SUPPORT)
+  target_sources(nvtop PRIVATE extract_gpuinfo_nouveau.c)
 endif()
 
 if(ASCEND_SUPPORT)
@@ -107,7 +109,9 @@ if(ASCEND_SUPPORT)
   target_link_libraries(nvtop PRIVATE "${DCMI_LIBRARY}" Threads::Threads)
 endif()
 
-if(AMDGPU_SUPPORT OR RADEON_SUPPORT OR INTEL_SUPPORT OR V3D_SUPPORT OR QUALCOMM_CLOUD_AI_SUPPORT)
+if(AMDGPU_SUPPORT OR RADEON_SUPPORT OR INTEL_SUPPORT OR V3D_SUPPORT OR QUALCOMM_CLOUD_AI_SUPPORT OR NOUVEAU_SUPPORT)
+  find_package(UDev)
+  find_package(Systemd)
   if((SYSTEMD_FOUND AND UDEV_FOUND AND USE_LIBUDEV_OVER_LIBSYSTEMD) OR(NOT SYSTEMD_FOUND AND UDEV_FOUND))
     set(NVTOP_DEVICE_DISCOVERY_DEFINITION USING_LIBUDEV)
     set(NVTOP_DEVICE_DISCOVERY_LIBRARY udev)
@@ -115,7 +119,7 @@ if(AMDGPU_SUPPORT OR RADEON_SUPPORT OR INTEL_SUPPORT OR V3D_SUPPORT OR QUALCOMM_
     set(NVTOP_DEVICE_DISCOVERY_DEFINITION USING_LIBSYSTEMD)
     set(NVTOP_DEVICE_DISCOVERY_LIBRARY systemd)
   else()
-    message(FATAL_ERROR "Neither libsystemd nor libudev were found; These are required for AMDGPU, INTEL, V3D and Qualcomm Cloud AI support")
+    message(FATAL_ERROR "Neither libsystemd nor libudev were found; These are required for AMDGPU, INTEL, V3D, nouveau and Qualcomm Cloud AI support")
   endif()
 
   target_compile_definitions(nvtop PRIVATE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})

@@ -635,6 +635,35 @@ if(BUILD_TESTING AND TEGRA_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endforeach()
 endif()
 
+# The nouveau tests parse pstate and fixture files and need no nouveau GPU.
+if(BUILD_TESTING AND NOUVEAU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(nouveauTests
+    nouveauTests.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(nouveauTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(nouveauTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION})
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(nouveauTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET nouveauTests PROPERTY C_STANDARD 11)
+  target_link_libraries(nouveauTests PRIVATE m ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(nouveauTests)
+  foreach (test_case pstate_clocks pstate_dc_and_flags pstate_extra_clocks pstate_current_only pstate_malformed
+                    pstate_zero_clock vram_used_einval
+                    model_names sysfs_integer fdinfo_client hwmon_sensors temperature_thresholds
+                    runtime_suspended runtime_pm_pause unmonitor_restarts_pause dmem_capacity render_node_from_sysfs
+                    pstate_guard
+                    integrated_gpu ioctl_wakes pstate_unknown_runtime_pm node_open_only_when_needed integrated_pause
+                    runtime_pm_disabled)
+    add_test(NAME Nouveau.${test_case} COMMAND nouveauTests ${test_case})
+  endforeach()
+endif()
+
 # The PCIe link lookup, checked on the PCI devices of the machine running the tests.
 if(BUILD_TESTING AND NVTOP_DEVICE_DISCOVERY_LIBRARY)
   add_executable(pcieLinkTests pcieLinkTests.c ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c)
