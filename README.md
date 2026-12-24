@@ -240,13 +240,20 @@ To show the name of the machine at the end of the shortcut bar, enable
 **Show the hostname** in **F2 → General**, or set `NVTOP_HOSTNAME` to the name
 to show for the run.
 
-To hide panels, enable **Hide device headers** or **Hide plots** in
-**F2 → General**, or **Don't display the process list** in **F2 → Processes**.
-The layout updates when you leave setup; the settings are saved on a clean exit.
-Hiding plots preserves your selected metrics so they return when you show plots
-again, with their history starting over.
-The command-line equivalents are `--no-headers`, `-p` / `--no-plot`, and
-`-P` / `--no-processes`.
+To hide panels, enable **Hide device headers**, **Hide plots**, or **Hide main
+function bar** in **F2 → General**, or **Don't display the process list** in
+**F2 → Processes**. The layout updates when you leave setup; the settings are
+saved on a clean exit. Hiding plots preserves your selected metrics so they
+return when you show plots again, with their history starting over. Hiding the
+main function bar gives its row to the rest of the interface, but you also lose
+what the bar tells you: `F4` no longer turns into **FILTER** to remind you that
+a process filter is active, so the first `Esc` may clear a filter you forgot
+about instead of quitting, and the machine name or the replayed recording at
+the end of the bar is no longer shown. The bar is drawn over that bottom row
+while setup is open or while you edit a process filter (`F4` or `/`), sort
+(`F6`) or send a signal (`F9`), to show the keys you can press.
+The command-line equivalents are `--no-headers`, `-p` / `--no-plot`,
+`-P` / `--no-processes`, and `--no-function-bar`.
 
 In setup, the **Devices** section chooses which GPU temperature is shown and
 plotted: the hotspot (the hottest point of the die, the default) or the edge
@@ -847,6 +854,7 @@ Match the settings to the NVTOP layout you want to report:
 | `--no-headers` | Hide the device headers |
 | `-p`, `--no-plot` | Hide all plots while preserving the selected metrics |
 | `-P`, `--no-processes` | Hide the simulated process list |
+| `--no-function-bar` | Hide the main function bar |
 | `--no-mouse` | Leave the mouse to the terminal |
 
 You can combine the visibility options, just as in NVTOP. For example, show

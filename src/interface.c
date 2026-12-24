@@ -230,6 +230,11 @@ void interface_toggle_mouse_support(struct nvtop_interface *interface) {
   apply_mouse_support(interface);
 }
 
+bool interface_shortcut_bar_visible(const struct nvtop_interface *interface) {
+  return !interface->bar_row_given || interface->setup_win.visible ||
+         interface->process.option_window.state != nvtop_option_state_hidden;
+}
+
 void interface_clear_shortcut_regions(struct nvtop_interface *interface) { interface->shortcut_regions.count = 0; }
 
 void interface_add_shortcut_region(struct nvtop_interface *interface, int start, int end, int key) {
@@ -849,7 +854,12 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
       dwin->options.hide_processes_list ? 0 : dwin->options.process_fields_displayed;
   struct interface_layout layout = {
       .device_positions = device_positions, .map_device_to_plot = map_device_to_plot, .plot_positions = plot_positions};
-  compute_interface_layout(dwin, device_rows, rows - 1, cols, layout_gpu_opts, process_fields, &layout);
+  // A hidden function bar gives its row to the windows above
+  dwin->bar_row_given = dwin->options.hide_function_bar;
+  dwin->process_row_lent = false;
+  dwin->bar_drawn = false;
+  unsigned int content_rows = dwin->bar_row_given ? rows : rows - 1;
+  compute_interface_layout(dwin, device_rows, content_rows, cols, layout_gpu_opts, process_fields, &layout);
 
   // The SR-IOV functions take rows below each header: show the most the
   // terminal has room for, up to the chosen option
@@ -868,7 +878,7 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
       struct interface_layout with_sriov = {.device_positions = sriov_device_positions,
                                             .map_device_to_plot = sriov_map_device_to_plot,
                                             .plot_positions = sriov_plot_positions};
-      compute_interface_layout(dwin, device_rows + sriov_rows, rows - 1, cols, layout_gpu_opts, process_fields,
+      compute_interface_layout(dwin, device_rows + sriov_rows, content_rows, cols, layout_gpu_opts, process_fields,
                                &with_sriov);
       // The layout may stretch the headers wider than their natural width,
       // which fits more cells in a row. Take fewer rows as long as the layout
@@ -880,14 +890,14 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
                                             .map_device_to_plot = fewer_map_device_to_plot,
                                             .plot_positions = fewer_plot_positions};
       for (unsigned fewer_rows; (fewer_rows = sriov_layout_rows(dwin, mode, &with_sriov)) < sriov_rows;) {
-        compute_interface_layout(dwin, device_rows + fewer_rows, rows - 1, cols, layout_gpu_opts, process_fields,
+        compute_interface_layout(dwin, device_rows + fewer_rows, content_rows, cols, layout_gpu_opts, process_fields,
                                  &with_fewer);
         if (sriov_layout_rows(dwin, mode, &with_fewer) > fewer_rows)
           break;
         copy_interface_layout(&with_sriov, &with_fewer, devices_count);
         sriov_rows = fewer_rows;
       }
-      if (!sriov_layout_keeps_room(&layout, &with_sriov, devices_count, rows - 1))
+      if (!sriov_layout_keeps_room(&layout, &with_sriov, devices_count, content_rows))
         continue;
       copy_interface_layout(&layout, &with_sriov, devices_count);
       dwin->sriov_details_shown = mode;
@@ -913,6 +923,9 @@ static void initialize_all_windows(struct nvtop_interface *dwin) {
 
   dwin->shortcut_window = newwin(1, cols, rows - 1, 0);
 
+  // Setup always shows the bar: a hidden one is drawn over the row it gave
+  if (dwin->bar_row_given && setup_position.sizeY > 1 && setup_position.posY + setup_position.sizeY == (unsigned)rows)
+    setup_position.sizeY -= 1;
   alloc_setup_window(&setup_position, &dwin->setup_win);
   nvtop_pid = getpid();
 }
@@ -3002,18 +3015,40 @@ static void draw_bounded_shortcut(struct nvtop_interface *interface, const char 
   interface_add_shortcut_region(interface, start, getcurx(window), key_code);
 }
 
+static bool process_list_shown(const nvtop_interface_option *options);
+
+// The height of the process list as laid out, the row lent to the bar
+// included; 0 when it is not on screen
+static int process_list_rows(const struct nvtop_interface *interface) {
+  WINDOW *list = interface->process.process_win;
+  if (!process_list_shown(&interface->options) || !list)
+    return 0;
+  return getmaxy(list) + (interface->process_row_lent ? 1 : 0);
+}
+
 // Filter, Sort and Kill are meaningless without a process list on screen
+bool interface_process_list_on_screen(const struct nvtop_interface *interface) {
+  // Its header and a process, also once a hidden bar is drawn over its last row
+  return process_list_rows(interface) >= (interface->bar_row_given ? 3 : 2);
+}
+
 static bool process_list_shown(const nvtop_interface_option *options) {
   return !options->hide_processes_list && process_field_displayed_count(options->process_fields_displayed) > 0;
 }
 
 static void draw_process_shortcuts(struct nvtop_interface *interface) {
   struct option_window *option_window = &interface->process.option_window;
-  bool list_shown = process_list_shown(&interface->options);
+  if (!interface_shortcut_bar_visible(interface)) {
+    interface_clear_shortcut_regions(interface);
+    option_window->previous_state = option_window->state;
+    return;
+  }
+  bool list_shown = interface_process_list_on_screen(interface);
   bool filter_shown = list_shown && interface->process.filter[0];
-  if (option_window->state == option_window->previous_state && option_window->state != nvtop_option_state_filter &&
-      list_shown == option_window->previous_list_shown && filter_shown == option_window->previous_filter_shown &&
-      !nvtop_hostname_changed)
+  // Not drawn last frame, a hidden bar was erased: it is drawn again in full
+  if (interface->bar_drawn && option_window->state == option_window->previous_state &&
+      option_window->state != nvtop_option_state_filter && list_shown == option_window->previous_list_shown &&
+      filter_shown == option_window->previous_filter_shown && !nvtop_hostname_changed)
     return;
   nvtop_hostname_changed = false;
   WINDOW *win = interface->shortcut_window;
@@ -3090,6 +3125,43 @@ static void draw_shortcuts(struct nvtop_interface *interface) {
   } else {
     draw_process_shortcuts(interface);
   }
+  interface->bar_drawn = interface_shortcut_bar_visible(interface);
+  // A hidden bar shown over the windows: they were drawn over it this frame
+  if (interface->bar_row_given && interface->bar_drawn) {
+    touchwin(interface->shortcut_window);
+    wnoutrefresh(interface->shortcut_window);
+  }
+}
+
+// A bar hidden again is erased before the windows under it are drawn, which
+// then take its row back
+static void erase_hidden_bar(struct nvtop_interface *interface) {
+  if (!interface->bar_drawn || interface_shortcut_bar_visible(interface))
+    return;
+  werase(interface->shortcut_window);
+  wnoutrefresh(interface->shortcut_window);
+  interface->bar_drawn = false;
+}
+
+// A hidden bar drawn over the process list takes its last row: the list and
+// the sort and kill menus are a row shorter meanwhile, so that what is
+// selected never goes under the bar. They take the row back once it hides.
+static void lend_process_row(struct nvtop_interface *interface) {
+  struct process_window *process = &interface->process;
+  bool lend = interface->bar_row_given && process->option_window.state != nvtop_option_state_hidden;
+  if (lend == interface->process_row_lent || !process->process_win)
+    return;
+  int rows = getmaxy(process->process_win);
+  // Leave the list a row besides its header
+  if (lend && rows < 3)
+    return;
+  int change = lend ? -1 : 1;
+  WINDOW *windows[] = {process->process_win, process->process_with_option_win, process->option_window.option_win};
+  for (size_t i = 0; i < ARRAY_SIZE(windows); ++i) {
+    wresize(windows[i], getmaxy(windows[i]) + change, getmaxx(windows[i]));
+    touchwin(windows[i]);
+  }
+  interface->process_row_lent = lend;
 }
 
 // The help page, laid out like htop's: one entry per screen line. "{c:text}"
@@ -3594,6 +3666,8 @@ void draw_gpu_info_ncurses(unsigned devices_count, struct list_head *devices, st
     return;
   }
   update_extra_info_rows(devices, interface);
+  lend_process_row(interface);
+  erase_hidden_bar(interface);
   draw_devices(devices, interface);
   if (!interface->setup_win.visible) {
     draw_plots(devices, interface);
@@ -3629,7 +3703,10 @@ bool is_escape_for_quit(struct nvtop_interface *interface) {
 
 bool interface_escape_clears_filter(const struct nvtop_interface *interface) {
   return interface->process.option_window.state == nvtop_option_state_hidden && !interface->setup_win.visible &&
-         !interface->help_visible && interface->process.filter[0] && process_list_shown(&interface->options);
+         !interface->help_visible && interface->process.filter[0] &&
+         // As set, whatever room the list has on screen: clearing the filter
+         // opens nothing over it
+         process_list_shown(&interface->options);
 }
 
 static void option_do_kill(struct nvtop_interface *interface) {
@@ -3721,7 +3798,8 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
   switch (keyId) {
   case KEY_F(4):
   case '/':
-    if (process_list_shown(&interface->options) && interface->process.option_window.state == nvtop_option_state_hidden) {
+    if (interface_process_list_on_screen(interface) &&
+        interface->process.option_window.state == nvtop_option_state_hidden) {
       interface->process.option_window.state = nvtop_option_state_filter;
       interface->process.filter_position.cursor = strlen(interface->process.filter);
     }
@@ -3732,9 +3810,9 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     }
     break;
   case KEY_F(9):
-    // Nothing to kill on the row of an SR-IOV VF, nor among imported processes
-    if (!interface->options.imported_processes &&
-        process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
+    // Nothing to kill on the row of an SR-IOV VF, nor among imported processes.
+    // Like F4 and F6, and their shortcuts, it needs the process list shown.
+    if (!interface->options.imported_processes && interface_process_list_on_screen(interface) &&
         interface->process.option_window.state == nvtop_option_state_hidden && interface->process.selected_pid > 0) {
       interface->process.option_window.state = nvtop_option_state_kill;
       interface->process.option_window.selected_row = 0;
@@ -3743,7 +3821,7 @@ void interface_key(int keyId, struct nvtop_interface *interface) {
     }
     break;
   case KEY_F(6):
-    if (process_field_displayed_count(interface->options.process_fields_displayed) > 0 &&
+    if (interface_process_list_on_screen(interface) &&
         interface->process.option_window.state == nvtop_option_state_hidden) {
       interface->process.option_window.state = nvtop_option_state_sort_by;
       interface->process.option_window.selected_row = 0;
@@ -4012,7 +4090,21 @@ int interface_mouse_event(struct nvtop_interface *interface) {
   nvtop_get_current_time(&now);
   // A shortcut stands for its key
   WINDOW *bar = interface->shortcut_window;
-  if (wenclose(bar, event.y, event.x)) {
+  // A hidden bar leaves its row to the windows below it
+  bool bar_shown = interface_shortcut_bar_visible(interface) || interface->help_visible;
+  // A shortcut that closed a menu, setup or help also hid the bar: the second
+  // click of a double-click on it lands on the row the bar gave back, and is
+  // ignored there as on the bar. Only that click: the next one acts again.
+  if (!bar_shown && interface->last_bar_click.active) {
+    const struct bar_click *last = &interface->last_bar_click;
+    int col = event.x - getbegx(bar);
+    bool repeated = wenclose(bar, event.y, event.x) && col >= last->start && col < last->end &&
+                    nvtop_difftime(last->when, now) <= MOUSE_DOUBLE_CLICK_SECONDS;
+    interface->last_bar_click.active = false;
+    if (repeated)
+      return ERR;
+  }
+  if (bar_shown && wenclose(bar, event.y, event.x)) {
     interface->last_click.target.kind = mouse_target_none;
     int col = event.x - getbegx(bar);
     const struct shortcut_region *clicked = NULL;

@@ -82,6 +82,7 @@ typedef struct nvtop_interface_option_struct {
   bool group_headers_with_plots;                    // Place each device header above its chart
   bool hide_device_headers;                         // Hide the device information panels
   bool hide_plots;                                  // Hide charts while keeping the selected metrics
+  bool hide_function_bar;                           // Hide the main function (shortcut) bar
   // Show the name of this machine at the end of the shortcut bar. A replay
   // always shows what it replays.
   bool show_hostname;

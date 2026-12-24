@@ -324,6 +324,11 @@ class InteractiveTests(unittest.TestCase):
         self.assertNotIn(MOUSE_ON, output)
         self.assert_unsaved()
 
+    def test_no_function_bar_is_not_saved(self):
+        stopped, _ = self.run_interface(["--no-function-bar"], [b"q"])
+        self.assertTrue(stopped)
+        self.assert_unsaved()
+
     def test_quit_keys_save_setup_preferences(self):
         for quit_key in (b"q", b"\x1b", b"\x1b[21~", signal.SIGINT, signal.SIGQUIT):
             with self.subTest(quit_key=quit_key):

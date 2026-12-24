@@ -40,6 +40,7 @@ struct nvtop_cli_options {
   bool hide_plot;
   bool hide_headers;
   bool hide_processes;
+  bool hide_function_bar;
   bool show_system_memory;
   bool reverse_plot_direction;
   bool legacy_plot;

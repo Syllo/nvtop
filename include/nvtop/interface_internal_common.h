@@ -208,6 +208,9 @@ struct setup_window {
   WINDOW *single;
   WINDOW *split[2];
   unsigned options_selected[2];
+  // The first of the options, then of the values, shown below the titles of
+  // their window, when they do not all fit
+  unsigned options_scroll[2];
   // Text option (Hide users, Show only user) being edited in the process list section
   bool editing_text;
   bool text_invalid;
@@ -290,6 +293,14 @@ struct nvtop_interface {
   struct device_window *devices_win;
   struct process_window process;
   WINDOW *shortcut_window;
+  // The main function bar is hidden: the layout gave its row to the windows
+  // above, and the bar is drawn over that row only while setup, the filter
+  // prompt or a process menu is open
+  bool bar_row_given;
+  // The process windows are a row shorter while the bar is drawn over them
+  bool process_row_lent;
+  // The bar was drawn in the last frame
+  bool bar_drawn;
   bool help_visible;
   unsigned help_offset;
   unsigned help_max_offset;
@@ -346,6 +357,12 @@ void interface_toggle_show_hostname(struct nvtop_interface *interface);
 // From the setup window: turns the mouse on or off, and saves the choice
 void interface_toggle_mouse_support(struct nvtop_interface *interface);
 
+// The process list is shown with room for a process, also under a hidden bar
+// drawn over its last row: the filter, sort and kill menus act on it
+bool interface_process_list_on_screen(const struct nvtop_interface *interface);
+// Whether the function bar is drawn. When hidden in the main view, it is still
+// drawn while setup, the filter prompt or a process menu is open.
+bool interface_shortcut_bar_visible(const struct nvtop_interface *interface);
 // The shortcut bar is drawn again: forget where its entries were
 void interface_clear_shortcut_regions(struct nvtop_interface *interface);
 // A click from column start (included) to end (excluded) of the shortcut bar

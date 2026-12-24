@@ -53,6 +53,7 @@ enum setup_general_options {
   setup_general_hide_plots,
   setup_general_show_hostname,
   setup_general_mouse_support,
+  setup_general_hide_function_bar,
   setup_general_options_count
 };
 
@@ -63,7 +64,8 @@ static const char *setup_general_option_description[setup_general_options_count]
     "Hide device headers",
     "Hide plots",
     "Show the hostname",
-    "Mouse support (Shift and drag to select text)"};
+    "Mouse support (Shift and drag to select text)",
+    "Hide main function bar"};
 
 // Header Options
 
@@ -367,9 +369,10 @@ static void setup_record_value(struct nvtop_interface *interface, WINDOW *window
   };
 }
 
-// Moves to where an option is drawn, and records it there
+// Moves to where an option is drawn, and records it there. Not on the title
+// row above the options, which one scrolled out of view would get.
 static bool setup_move_to_option(struct nvtop_interface *interface, WINDOW *window, int row, int col, unsigned option) {
-  if (wmove(window, row, col) == ERR)
+  if (row < 1 || wmove(window, row, col) == ERR)
     return false;
   setup_record_option(interface, window, (unsigned)getcury(window), option, 0, 0);
   return true;
@@ -381,6 +384,19 @@ __attribute__((format(printf, 5, 6))) static void setup_print_option(struct nvto
                                                                      int row, unsigned option, const char *format,
                                                                      ...) {
   if (!setup_move_to_option(interface, window, row, 0, option))
+    return;
+  char text[256];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(text, sizeof(text), format, args);
+  va_end(args);
+  waddnstr(window, text, getmaxx(window));
+}
+
+// Prints a value on its row, cut at the edge of the window like the options:
+// wrapped, it would show on a row the value is not clicked on
+__attribute__((format(printf, 3, 4))) static void setup_print_value(WINDOW *window, int row, const char *format, ...) {
+  if (wmove(window, row, 0) == ERR)
     return;
   char text[256];
   va_list args;
@@ -402,6 +418,8 @@ void show_setup_window(struct nvtop_interface *interface) {
   interface->setup_win.indentation_level = 0;
   interface->setup_win.options_selected[0] = 0;
   interface->setup_win.options_selected[1] = 0;
+  interface->setup_win.options_scroll[0] = 0;
+  interface->setup_win.options_scroll[1] = 0;
 }
 
 void hide_setup_window(struct nvtop_interface *interface) {
@@ -432,12 +450,92 @@ static void draw_setup_window_setup(struct nvtop_interface *interface) {
   wnoutrefresh(interface->setup_win.setup);
 }
 
+// The options of a section (level 0), and the values of the option selected
+// (level 1), scroll in a window too short for them all: the one selected, as
+// options_selected, stays shown. Their window can have grown since: the list
+// then scrolls back as far as the rows below its last entry allow.
+static void setup_scroll_list(struct setup_window *setup, unsigned level, WINDOW *window, unsigned title_rows,
+                              unsigned count) {
+  unsigned *scroll = &setup->options_scroll[level];
+  int shown = window ? getmaxy(window) - (int)title_rows : 0;
+  if (shown <= 0 || count <= (unsigned)shown) {
+    *scroll = 0;
+    return;
+  }
+  unsigned selected = setup->options_selected[level] < count ? setup->options_selected[level] : count - 1;
+  if (*scroll > count - (unsigned)shown)
+    *scroll = count - (unsigned)shown;
+  if (selected < *scroll)
+    *scroll = selected;
+  else if (selected >= *scroll + (unsigned)shown)
+    *scroll = selected - (unsigned)shown + 1;
+}
+
+// The row of an entry of a list, below the titles of its window; above them
+// when scrolled out of view, past the window when below it
+static int setup_list_row(const struct setup_window *setup, unsigned level, unsigned title_rows, unsigned index) {
+  return (int)title_rows + (int)index - (int)setup->options_scroll[level];
+}
+
+// The row of an option, below the title of its section
+static int setup_option_row(const struct nvtop_interface *interface, unsigned option) {
+  return setup_list_row(&interface->setup_win, 0, 1, option);
+}
+
+// Whether a row is shown in a window, below its titles
+static bool setup_row_shown(WINDOW *window, unsigned title_rows, int row) {
+  return row >= (int)title_rows && row < getmaxy(window);
+}
+
+// The row of a value of the option selected, below the titles of its window
+static int setup_value_row(const struct nvtop_interface *interface, unsigned title_rows, unsigned value) {
+  return setup_list_row(&interface->setup_win, 1, title_rows, value);
+}
+
+// Writes the arrow of an option, "─>", in the attributes set, then its text,
+// from the cursor. Both are cut at the edge of the window, measured before
+// any is written: once at the last column, the cursor would wrap to the row
+// below. Returns the columns left after them.
+static int setup_draw_arrow(WINDOW *window, const char *text) {
+  int available = getmaxx(window) - getcurx(window);
+  if (available > 0)
+    waddch(window, ACS_HLINE);
+  if (available > 1)
+    waddch(window, '>');
+  wstandend(window);
+  available -= 2;
+  if (available <= 0)
+    return 0;
+  int length = (int)strlen(text);
+  waddnstr(window, text, available);
+  return length < available ? available - length : 0;
+}
+
+// An option opening a list of values on the right: "─> Sort by"
+static void draw_setup_values_option(WINDOW *window, struct nvtop_interface *interface, unsigned option,
+                                     const char *label) {
+  if (!setup_move_to_option(interface, window, setup_option_row(interface, option), 1, option))
+    return;
+  if (interface->setup_win.options_selected[0] == option) {
+    if (interface->setup_win.indentation_level == 1)
+      wattr_set(window, A_STANDOUT, cyan_color, NULL);
+    if (interface->setup_win.indentation_level == 2)
+      wattr_set(window, A_BOLD, cyan_color, NULL);
+  }
+  char text[256];
+  snprintf(text, sizeof(text), " %s", label);
+  setup_draw_arrow(window, text);
+}
+
 static void draw_setup_general_checkbox(struct nvtop_interface *interface, enum setup_general_options option,
                                         bool checked) {
-  setup_print_option(interface, interface->setup_win.single, option + 1, option, "[%c] %s",
+  int row = setup_option_row(interface, option);
+  if (!setup_row_shown(interface->setup_win.single, 1, row))
+    return;
+  setup_print_option(interface, interface->setup_win.single, row, option, "[%c] %s",
                      option_state_char(checked ? option_on : option_off), setup_general_option_description[option]);
   if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
-    mvwchgat(interface->setup_win.single, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(interface->setup_win.single, row, 0, 3, A_STANDOUT, cyan_color, NULL);
 }
 
 static void draw_setup_window_general(struct nvtop_interface *interface) {
@@ -446,6 +544,9 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] >= setup_general_options_count)
     interface->setup_win.options_selected[0] = setup_general_options_count - 1;
+  setup_scroll_list(&interface->setup_win, 0, interface->setup_win.single, 1, setup_general_options_count);
+  // Scrolled, the options are not on the rows they were last drawn on
+  werase(interface->setup_win.single);
 
   wattr_set(interface->setup_win.single, A_STANDOUT, green_color, NULL);
   mvwprintw(interface->setup_win.single, 0, 0, "General Options");
@@ -459,31 +560,33 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
 
   draw_setup_general_checkbox(interface, setup_general_color, !interface->options.use_color);
 
-  int update_deciseconds = (interface->options.update_interval / 100) % 10;
-  int update_seconds = interface->options.update_interval / 1000;
-  setup_print_option(interface, interface->setup_win.single, setup_general_update_interval + 1,
-                     setup_general_update_interval, "[%2u.%u] %s", update_seconds, update_deciseconds,
-                     setup_general_option_description[setup_general_update_interval]);
-  // A replay refreshes no more often than its stream: told when that is the
-  // interval used. Cleared first, for when it no longer is.
-  wclrtoeol(interface->setup_win.single);
-  int stream_interval = interface->options.stream_update_interval;
-  if (stream_interval > interface->options.update_interval) {
-    // In seconds, with the decimals it needs, at least one: the stream's
-    // interval is in milliseconds, not in the tenths of the setup window
-    unsigned milliseconds = (unsigned)stream_interval % 1000, decimals = 3, fraction = milliseconds;
-    while (decimals > 1 && fraction % 10 == 0) {
-      fraction /= 10;
-      decimals--;
+  int interval_row = setup_option_row(interface, setup_general_update_interval);
+  if (setup_row_shown(interface->setup_win.single, 1, interval_row)) {
+    int update_deciseconds = (interface->options.update_interval / 100) % 10;
+    int update_seconds = interface->options.update_interval / 1000;
+    setup_print_option(interface, interface->setup_win.single, interval_row, setup_general_update_interval,
+                       "[%2u.%u] %s", update_seconds, update_deciseconds,
+                       setup_general_option_description[setup_general_update_interval]);
+    // A replay refreshes no more often than its stream: told when that is the
+    // interval used
+    int stream_interval = interface->options.stream_update_interval;
+    if (stream_interval > interface->options.update_interval) {
+      // In seconds, with the decimals it needs, at least one: the stream's
+      // interval is in milliseconds, not in the tenths of the setup window
+      unsigned milliseconds = (unsigned)stream_interval % 1000, decimals = 3, fraction = milliseconds;
+      while (decimals > 1 && fraction % 10 == 0) {
+        fraction /= 10;
+        decimals--;
+      }
+      wattr_set(interface->setup_win.single, A_NORMAL, yellow_color, NULL);
+      wprintw(interface->setup_win.single, " (using %u.%0*u, the stream's)", (unsigned)stream_interval / 1000,
+              (int)decimals, fraction);
+      wstandend(interface->setup_win.single);
     }
-    wattr_set(interface->setup_win.single, A_NORMAL, yellow_color, NULL);
-    wprintw(interface->setup_win.single, " (using %u.%0*u, the stream's)", (unsigned)stream_interval / 1000,
-            (int)decimals, fraction);
-    wstandend(interface->setup_win.single);
-  }
-  if (interface->setup_win.indentation_level == 1 &&
-      interface->setup_win.options_selected[0] == setup_general_update_interval) {
-    mvwchgat(interface->setup_win.single, setup_general_update_interval + 1, 0, 6, A_STANDOUT, cyan_color, NULL);
+    if (interface->setup_win.indentation_level == 1 &&
+        interface->setup_win.options_selected[0] == setup_general_update_interval) {
+      mvwchgat(interface->setup_win.single, interval_row, 0, 6, A_STANDOUT, cyan_color, NULL);
+    }
   }
   draw_setup_general_checkbox(interface, setup_general_group_headers_with_plots,
                               interface->options.group_headers_with_plots);
@@ -491,6 +594,7 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   draw_setup_general_checkbox(interface, setup_general_hide_plots, interface->options.hide_plots);
   draw_setup_general_checkbox(interface, setup_general_show_hostname, interface->options.show_hostname);
   draw_setup_general_checkbox(interface, setup_general_mouse_support, interface->options.mouse_support);
+  draw_setup_general_checkbox(interface, setup_general_hide_function_bar, interface->options.hide_function_bar);
 
   wnoutrefresh(interface->setup_win.single);
 }
@@ -532,6 +636,9 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     interface->setup_win.options_selected[0] = last_option;
 
   WINDOW *options_win = interface->setup_win.single;
+  setup_scroll_list(&interface->setup_win, 0, options_win, 1, last_option + 1);
+  // Scrolled, the options are not on the rows they were last drawn on
+  werase(options_win);
 
   wattr_set(options_win, A_STANDOUT, green_color, NULL);
   mvwprintw(options_win, 0, 0, "Devices Display Options");
@@ -547,53 +654,58 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
 
   // Fahrenheit Option
   option_state = interface->options.temperature_in_fahrenheit;
-  setup_print_option(interface, options_win, setup_header_toggle_fahrenheit + 1, setup_header_toggle_fahrenheit,
-                     "[%c] %s", option_state_char(option_state),
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_toggle_fahrenheit),
+                     setup_header_toggle_fahrenheit, "[%c] %s", option_state_char(option_state),
                      setup_header_option_descriptions[setup_header_toggle_fahrenheit]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_toggle_fahrenheit) {
-    mvwchgat(options_win, setup_header_toggle_fahrenheit + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_toggle_fahrenheit), 0, 3, A_STANDOUT, cyan_color,
+             NULL);
   }
 
   // Hotspot or edge GPU temperature
   option_state = interface->options.show_hotspot_temperature;
-  setup_print_option(interface, options_win, setup_header_toggle_hotspot + 1, setup_header_toggle_hotspot, "[%c] %s",
-                     option_state_char(option_state), setup_header_option_descriptions[setup_header_toggle_hotspot]);
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_toggle_hotspot),
+                     setup_header_toggle_hotspot, "[%c] %s", option_state_char(option_state),
+                     setup_header_option_descriptions[setup_header_toggle_hotspot]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_toggle_hotspot) {
-    mvwchgat(options_win, setup_header_toggle_hotspot + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_toggle_hotspot), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Encode/Decode hiding timer
   if (interface->options.encode_decode_hiding_timer > 0) {
-    setup_print_option(interface, options_win, setup_header_enc_dec_timer + 1, setup_header_enc_dec_timer,
-                       "[%3.0fsec] %s", interface->options.encode_decode_hiding_timer,
+    setup_print_option(interface, options_win, setup_option_row(interface, setup_header_enc_dec_timer),
+                       setup_header_enc_dec_timer, "[%3.0fsec] %s", interface->options.encode_decode_hiding_timer,
                        setup_header_option_descriptions[setup_header_enc_dec_timer]);
   } else {
-    setup_print_option(interface, options_win, setup_header_enc_dec_timer + 1, setup_header_enc_dec_timer,
-                       "[always] %s", setup_header_option_descriptions[setup_header_enc_dec_timer]);
+    setup_print_option(interface, options_win, setup_option_row(interface, setup_header_enc_dec_timer),
+                       setup_header_enc_dec_timer, "[always] %s",
+                       setup_header_option_descriptions[setup_header_enc_dec_timer]);
   }
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_enc_dec_timer) {
-    mvwchgat(options_win, setup_header_enc_dec_timer + 1, 0, 8, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_enc_dec_timer), 0, 8, A_STANDOUT, cyan_color, NULL);
   }
 
   // Extra GPU info bar (dynamic parameters)
   option_state = interface->options.has_gpu_info_bar;
-  setup_print_option(interface, options_win, setup_header_gpu_info_bar + 1, setup_header_gpu_info_bar, "[%c] %s",
-                     option_state_char(option_state), setup_header_option_descriptions[setup_header_gpu_info_bar]);
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_gpu_info_bar),
+                     setup_header_gpu_info_bar, "[%c] %s", option_state_char(option_state),
+                     setup_header_option_descriptions[setup_header_gpu_info_bar]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_gpu_info_bar) {
-    mvwchgat(options_win, setup_header_gpu_info_bar + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_gpu_info_bar), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Static specs and secondary clock domains
   option_state = interface->options.has_all_info_bar;
-  setup_print_option(interface, options_win, setup_header_all_info_bar + 1, setup_header_all_info_bar, "[%c] %s",
-                     option_state_char(option_state), setup_header_option_descriptions[setup_header_all_info_bar]);
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_all_info_bar),
+                     setup_header_all_info_bar, "[%c] %s", option_state_char(option_state),
+                     setup_header_option_descriptions[setup_header_all_info_bar]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_all_info_bar) {
-    mvwchgat(options_win, setup_header_all_info_bar + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_all_info_bar), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Graphical utilization bars
@@ -601,21 +713,23 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     option_state = interface_supports_graphical_meters(interface) ? option_on : option_partially_active;
   else
     option_state = option_off;
-  setup_print_option(interface, options_win, setup_header_meter_style + 1, setup_header_meter_style, "[%c] %s",
-                     option_state_char(option_state), setup_header_option_descriptions[setup_header_meter_style]);
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_meter_style),
+                     setup_header_meter_style, "[%c] %s", option_state_char(option_state),
+                     setup_header_option_descriptions[setup_header_meter_style]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_meter_style) {
-    mvwchgat(options_win, setup_header_meter_style + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_meter_style), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Effective load overlay
   option_state = interface->options.meter_effective_load;
-  setup_print_option(interface, options_win, setup_header_meter_effective_load + 1, setup_header_meter_effective_load,
-                     "[%c] %s", option_state_char(option_state),
+  setup_print_option(interface, options_win, setup_option_row(interface, setup_header_meter_effective_load),
+                     setup_header_meter_effective_load, "[%c] %s", option_state_char(option_state),
                      setup_header_option_descriptions[setup_header_meter_effective_load]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_header_meter_effective_load) {
-    mvwchgat(options_win, setup_header_meter_effective_load + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(options_win, setup_option_row(interface, setup_header_meter_effective_load), 0, 3, A_STANDOUT, cyan_color,
+             NULL);
   }
 
   // Meter levels, used by the graphical bars only
@@ -627,7 +741,8 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
                                                         : interface->options.meter_levels.red_from;
     option_state = enabled ? (graphical_meters ? option_on : option_partially_active) : option_off;
     // The percentage is a field of its own
-    if (wmove(options_win, option + 1, 0) == OK) {
+    if (setup_row_shown(options_win, 1, setup_option_row(interface, option)) &&
+        wmove(options_win, setup_option_row(interface, option), 0) == OK) {
       setup_record_option(interface, options_win, (unsigned)getcury(options_win), option, setup_meter_level_field_start,
                           setup_meter_level_field_start + setup_meter_level_field_width);
       wprintw(options_win, "[%c][%3u%%] %s", option_state_char(option_state), from,
@@ -635,10 +750,10 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
     }
     if (interface->setup_win.options_selected[0] == option) {
       if (interface->setup_win.indentation_level == 1)
-        mvwchgat(options_win, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+        mvwchgat(options_win, setup_option_row(interface, option), 0, 3, A_STANDOUT, cyan_color, NULL);
       if (interface->setup_win.indentation_level == 2)
-        mvwchgat(options_win, option + 1, setup_meter_level_field_start, setup_meter_level_field_width, A_STANDOUT,
-                 cyan_color, NULL);
+        mvwchgat(options_win, setup_option_row(interface, option), setup_meter_level_field_start,
+                 setup_meter_level_field_width, A_STANDOUT, cyan_color, NULL);
     }
   }
 
@@ -646,10 +761,10 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
   if (setup_header_offers_sriov(interface)) {
     static const char *sriov_details_names[nvtop_sriov_details_count] = {"full", "compact", "off"};
     unsigned option = setup_header_sriov_option();
-    setup_print_option(interface, options_win, option + 1, option, "[%-7s] %s",
+    setup_print_option(interface, options_win, setup_option_row(interface, option), option, "[%-7s] %s",
                        sriov_details_names[interface->options.sriov_details], setup_header_sriov_details_description);
     if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
-      mvwchgat(options_win, option + 1, 0, 9, A_STANDOUT, cyan_color, NULL);
+      mvwchgat(options_win, setup_option_row(interface, option), 0, 9, A_STANDOUT, cyan_color, NULL);
   }
 
   // System RAM instead of the device memory, for every device sharing it. The
@@ -657,11 +772,11 @@ static void draw_setup_window_header(struct nvtop_interface *interface) {
   // its memory with the host.
   if (has_shared_memory) {
     unsigned option = setup_header_system_memory_option(interface);
-    setup_print_option(interface, options_win, option + 1, option, "[%c] %s",
+    setup_print_option(interface, options_win, setup_option_row(interface, option), option, "[%c] %s",
                        option_state_char(shared_memory_all_state(interface)),
                        setup_header_system_memory_all_description);
     if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == option)
-      mvwchgat(options_win, option + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+      mvwchgat(options_win, setup_option_row(interface, option), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
   wnoutrefresh(options_win);
 }
@@ -689,6 +804,7 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
       interface->setup_win.options_selected[1] = last_value;
     option_list_win = interface->setup_win.split[0];
   }
+  setup_scroll_list(&interface->setup_win, 0, option_list_win, 1, setup_chart_start_gpu_list + devices_count);
 
   werase(interface->setup_win.single);
   wnoutrefresh(interface->setup_win.single);
@@ -711,11 +827,11 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
 
   // Reverse plot
   option_state = interface->options.plot_left_to_right;
-  setup_print_option(interface, option_list_win, setup_chart_reverse + 1, setup_chart_reverse, "[%c] %s",
-                     option_state_char(option_state), setup_chart_reverse_description);
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_chart_reverse), setup_chart_reverse,
+                     "[%c] %s", option_state_char(option_state), setup_chart_reverse_description);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_reverse) {
-    mvwchgat(option_list_win, setup_chart_reverse + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_chart_reverse), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Finer plot lines (braille plot style)
@@ -723,20 +839,23 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
     option_state = nvtop_plot_supports_braille() ? option_on : option_partially_active;
   else
     option_state = option_off;
-  setup_print_option(interface, option_list_win, setup_chart_graph_style + 1, setup_chart_graph_style, "[%c] %s",
-                     option_state_char(option_state), setup_chart_graph_style_description);
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_chart_graph_style),
+                     setup_chart_graph_style, "[%c] %s", option_state_char(option_state),
+                     setup_chart_graph_style_description);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_graph_style) {
-    mvwchgat(option_list_win, setup_chart_graph_style + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_chart_graph_style), 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   // Latest value in the legend
   option_state = interface->options.plot_legend_values;
-  setup_print_option(interface, option_list_win, setup_chart_legend_values + 1, setup_chart_legend_values, "[%c] %s",
-                     option_state_char(option_state), setup_chart_legend_values_description);
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_chart_legend_values),
+                     setup_chart_legend_values, "[%c] %s", option_state_char(option_state),
+                     setup_chart_legend_values_description);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_chart_legend_values) {
-    mvwchgat(option_list_win, setup_chart_legend_values + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_chart_legend_values), 0, 3, A_STANDOUT, cyan_color,
+             NULL);
   }
 
   // Colors apply to line positions within each plot. Different GPUs and
@@ -747,43 +866,25 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
     snprintf(color_row_buf, sizeof(color_row_buf), "[%s] Plot line %u",
              chart_color_names[interface->options.gpu_plot_color_idx[s]],
              s + 1);
-    setup_print_option(interface, option_list_win, row + 1, row, "%.*s", maxcols, color_row_buf);
+    setup_print_option(interface, option_list_win, setup_option_row(interface, row), row, "%.*s", maxcols,
+                       color_row_buf);
 
     if (interface->setup_win.indentation_level == 1 &&
         interface->setup_win.options_selected[0] == row) {
-      mvwchgat(option_list_win, row + 1, 0,
-               (int)strlen(chart_color_names[interface->options.gpu_plot_color_idx[s]]) + 2,
-               A_STANDOUT, cyan_color, NULL);
+      mvwchgat(option_list_win, setup_option_row(interface, row), 0,
+               (int)strlen(chart_color_names[interface->options.gpu_plot_color_idx[s]]) + 2, A_STANDOUT, cyan_color,
+               NULL);
     }
   }
 
   // Set for all GPUs at once
-  if (interface->setup_win.options_selected[0] == setup_chart_all_gpu) {
-    if (interface->setup_win.indentation_level == 1)
-      wattr_set(option_list_win, A_STANDOUT, cyan_color, NULL);
-    if (interface->setup_win.indentation_level == 2)
-      wattr_set(option_list_win, A_BOLD, cyan_color, NULL);
-  }
-  if (setup_move_to_option(interface, option_list_win, setup_chart_all_gpu + 1, 1, setup_chart_all_gpu))
-    waddch(option_list_win, ACS_HLINE);
-  waddch(option_list_win, '>');
-  wstandend(option_list_win);
-  wprintw(option_list_win, " %s", setup_chart_all_gpu_description);
+  draw_setup_values_option(option_list_win, interface, setup_chart_all_gpu, setup_chart_all_gpu_description);
 
   // GPUs as a list
   for (unsigned i = 0; i < devices_count; ++i) {
-    if (interface->setup_win.options_selected[0] == setup_chart_start_gpu_list + i) {
-      if (interface->setup_win.indentation_level == 1)
-        wattr_set(option_list_win, A_STANDOUT, cyan_color, NULL);
-      if (interface->setup_win.indentation_level == 2)
-        wattr_set(option_list_win, A_BOLD, cyan_color, NULL);
-    }
-    if (setup_move_to_option(interface, option_list_win, setup_chart_start_gpu_list + 1 + i, 1,
-                             setup_chart_start_gpu_list + i))
-      waddch(option_list_win, ACS_HLINE);
-    waddch(option_list_win, '>');
-    wstandend(option_list_win);
-    wprintw(option_list_win, " %s %u", setup_chart_gpu_description, i);
+    char label[64];
+    snprintf(label, sizeof(label), "%s %u", setup_chart_gpu_description, i);
+    draw_setup_values_option(option_list_win, interface, setup_chart_start_gpu_list + i, label);
   }
   wnoutrefresh(option_list_win);
 
@@ -796,10 +897,16 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
       break;
     }
     WINDOW *value_list_win = interface->setup_win.split[1];
+    unsigned selected_gpu = interface->setup_win.options_selected[0] - setup_chart_start_gpu_list;
+    bool system_memory = interface->setup_win.options_selected[0] != setup_chart_all_gpu &&
+                         chart_gpu_offers_system_memory(interface, selected_gpu);
+    // Below the title and the maximum of metrics
+    const unsigned title_rows = 2;
+    setup_scroll_list(&interface->setup_win, 1, value_list_win, title_rows,
+                      plot_information_count + (system_memory ? 1 : 0));
     wattr_set(value_list_win, A_STANDOUT, green_color, NULL);
     mvwprintw(value_list_win, 0, 0, "Metric Displayed in Graph");
     getmaxyx(value_list_win, tmp, maxcols);
-    unsigned selected_gpu = interface->setup_win.options_selected[0] - setup_chart_start_gpu_list;
     if (interface->setup_win.options_selected[0] == setup_chart_all_gpu) {
       wprintw(value_list_win, " (All GPUs)");
     } else {
@@ -825,6 +932,9 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
     wstandend(value_list_win);
 
     for (enum plot_information i = plot_gpu_rate; i < plot_information_count; ++i) {
+      int row = setup_value_row(interface, title_rows, i);
+      if (!setup_row_shown(value_list_win, title_rows, row))
+        continue;
       if (interface->setup_win.options_selected[0] == setup_chart_all_gpu) {
         plot_info_to_draw draw_union = 0, draw_intersection = 0xffff;
         for (unsigned j = 0; j < devices_count; ++j) {
@@ -844,18 +954,17 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
       }
       char description[64];
       format_metric_description(description, sizeof(description), i, unit);
-      mvwprintw(value_list_win, i + 2, 0, "[%c] %s", option_state_char(option_state), description);
-      setup_record_value(interface, value_list_win, i + 2, i);
+      setup_print_value(value_list_win, row, "[%c] %s", option_state_char(option_state), description);
+      setup_record_value(interface, value_list_win, row, i);
       if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == i) {
-        mvwchgat(value_list_win, i + 2, 0, 3, A_STANDOUT, cyan_color, NULL);
+        mvwchgat(value_list_win, row, 0, 3, A_STANDOUT, cyan_color, NULL);
       }
     }
-    if (interface->setup_win.options_selected[0] != setup_chart_all_gpu &&
-        chart_gpu_offers_system_memory(interface, selected_gpu)) {
-      unsigned row = plot_information_count + 2;
-      mvwprintw(value_list_win, row, 0, "[%c] %s",
-                option_state_char(interface->options.gpu_specific_opts[selected_gpu].show_system_memory),
-                setup_chart_system_memory_description);
+    int row = setup_value_row(interface, title_rows, plot_information_count);
+    if (system_memory && setup_row_shown(value_list_win, title_rows, row)) {
+      setup_print_value(value_list_win, row, "[%c] %s",
+                        option_state_char(interface->options.gpu_specific_opts[selected_gpu].show_system_memory),
+                        setup_chart_system_memory_description);
       setup_record_value(interface, value_list_win, row, plot_information_count);
       if (interface->setup_win.indentation_level == 2 &&
           interface->setup_win.options_selected[1] == plot_information_count)
@@ -886,16 +995,17 @@ static void draw_text_option(WINDOW *window, struct nvtop_interface *interface, 
   struct setup_window *setup = &interface->setup_win;
   bool selected = setup->indentation_level == 1 && setup->options_selected[0] == option;
   bool editing = setup->editing_text && setup->text_option == option;
-  unsigned row = option + 1;
+  int row = setup_option_row(interface, option);
+  if (!setup_row_shown(window, 1, row))
+    return;
   if (selected)
     wattr_set(window, A_STANDOUT, cyan_color, NULL);
-  if (setup_move_to_option(interface, window, row, 1, option))
-    waddch(window, ACS_HLINE);
-  waddch(window, '>');
-  wstandend(window);
-  wprintw(window, " %s: ", setup_proc_list_option_description[option]);
+  setup_move_to_option(interface, window, row, 1, option);
+  char label[256];
+  snprintf(label, sizeof(label), " %s: ", setup_proc_list_option_description[option]);
+  // The value leaves the last column free
+  int available = setup_draw_arrow(window, label) - 1;
   int first_col = getcurx(window);
-  int available = getmaxx(window) - first_col - 1;
   const char *value = editing ? setup->text_edit : proc_list_text_option_value(interface, option);
   size_t length = strlen(value);
   if (available > 0) {
@@ -917,20 +1027,9 @@ static void draw_text_option(WINDOW *window, struct nvtop_interface *interface, 
   }
 }
 
-// An option opening a list of values on the right: "─> Sort by"
 static void draw_proc_list_values_option(WINDOW *option_list_win, struct nvtop_interface *interface,
                                          enum setup_proc_list_options option) {
-  if (interface->setup_win.options_selected[0] == option) {
-    if (interface->setup_win.indentation_level == 1)
-      wattr_set(option_list_win, A_STANDOUT, cyan_color, NULL);
-    if (interface->setup_win.indentation_level == 2)
-      wattr_set(option_list_win, A_BOLD, cyan_color, NULL);
-  }
-  if (setup_move_to_option(interface, option_list_win, option + 1, 1, option))
-    waddch(option_list_win, ACS_HLINE);
-  waddch(option_list_win, '>');
-  wstandend(option_list_win);
-  wprintw(option_list_win, " %s", setup_proc_list_option_description[option]);
+  draw_setup_values_option(option_list_win, interface, option, setup_proc_list_option_description[option]);
 }
 
 static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
@@ -963,6 +1062,8 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
     }
   }
 
+  setup_scroll_list(&interface->setup_win, 0, option_list_win, 1, setup_proc_list_options_count);
+
   werase(interface->setup_win.single);
   wnoutrefresh(interface->setup_win.single);
   touchwin(interface->setup_win.split[0]);
@@ -982,47 +1083,52 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
 
   // Sort Ascending
   enum option_state option_state = interface->options.hide_processes_list;
-  setup_print_option(interface, option_list_win, setup_proc_list_hide_process_list + 1,
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_proc_list_hide_process_list),
                      setup_proc_list_hide_process_list, "[%c] %s", option_state_char(option_state),
                      setup_proc_list_option_description[setup_proc_list_hide_process_list]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_proc_list_hide_process_list) {
-    mvwchgat(option_list_win, setup_proc_list_hide_process_list + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_proc_list_hide_process_list), 0, 3, A_STANDOUT,
+             cyan_color, NULL);
   }
   option_state = interface->options.filter_nvtop_pid;
-  setup_print_option(interface, option_list_win, setup_proc_list_hide_nvtop_process + 1,
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_proc_list_hide_nvtop_process),
                      setup_proc_list_hide_nvtop_process, "[%c] %s", option_state_char(option_state),
                      setup_proc_list_option_description[setup_proc_list_hide_nvtop_process]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_proc_list_hide_nvtop_process) {
-    mvwchgat(option_list_win, setup_proc_list_hide_nvtop_process + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_proc_list_hide_nvtop_process), 0, 3, A_STANDOUT,
+             cyan_color, NULL);
   }
   option_state = interface->options.dynamic_memory_units;
-  setup_print_option(interface, option_list_win, setup_proc_list_dynamic_memory_units + 1,
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_proc_list_dynamic_memory_units),
                      setup_proc_list_dynamic_memory_units, "[%c] %s", option_state_char(option_state),
                      setup_proc_list_option_description[setup_proc_list_dynamic_memory_units]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_proc_list_dynamic_memory_units) {
-    mvwchgat(option_list_win, setup_proc_list_dynamic_memory_units + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_proc_list_dynamic_memory_units), 0, 3, A_STANDOUT,
+             cyan_color, NULL);
   }
   static const char *process_tree_names[nvtop_process_tree_count] = {"Auto", "Always"};
-  setup_print_option(interface, option_list_win, setup_proc_list_process_tree + 1, setup_proc_list_process_tree,
-                     "[%-6s] %s", process_tree_names[interface->options.process_tree],
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_proc_list_process_tree),
+                     setup_proc_list_process_tree, "[%-6s] %s", process_tree_names[interface->options.process_tree],
                      setup_proc_list_option_description[setup_proc_list_process_tree]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_proc_list_process_tree) {
-    mvwchgat(option_list_win, setup_proc_list_process_tree + 1, 0, 8, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_proc_list_process_tree), 0, 8, A_STANDOUT, cyan_color,
+             NULL);
   }
   draw_proc_list_values_option(option_list_win, interface, setup_proc_list_process_types);
   draw_text_option(option_list_win, interface, setup_proc_list_hide_users);
   draw_text_option(option_list_win, interface, setup_proc_list_filter_user);
   option_state = !interface->options.sort_descending_order;
-  setup_print_option(interface, option_list_win, setup_proc_list_sort_ascending + 1, setup_proc_list_sort_ascending,
-                     "[%c] %s", option_state_char(option_state),
+  setup_print_option(interface, option_list_win, setup_option_row(interface, setup_proc_list_sort_ascending),
+                     setup_proc_list_sort_ascending, "[%c] %s", option_state_char(option_state),
                      setup_proc_list_option_description[setup_proc_list_sort_ascending]);
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] == setup_proc_list_sort_ascending) {
-    mvwchgat(option_list_win, setup_proc_list_sort_ascending + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+    mvwchgat(option_list_win, setup_option_row(interface, setup_proc_list_sort_ascending), 0, 3, A_STANDOUT, cyan_color,
+             NULL);
   }
 
   draw_proc_list_values_option(option_list_win, interface, setup_proc_list_sort_by);
@@ -1031,7 +1137,14 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
 
   if (proc_list_option_has_values(interface->setup_win.options_selected[0])) {
     WINDOW *value_list_win = interface->setup_win.split[1];
-    // The lists have different lengths: none may show through another
+    unsigned values_count = ARRAY_SIZE(setup_proc_list_type_descriptions);
+    if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by)
+      values_count = process_field_displayed_count(interface->options.process_fields_displayed);
+    if (interface->setup_win.options_selected[0] == setup_proc_list_display)
+      values_count = process_field_count;
+    setup_scroll_list(&interface->setup_win, 1, value_list_win, 1, values_count);
+    // The lists have different lengths: none may show through another, nor
+    // a list through itself scrolled
     werase(value_list_win);
     // Process types shown
     if (interface->setup_win.options_selected[0] == setup_proc_list_process_types) {
@@ -1043,16 +1156,16 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       getyx(value_list_win, tmp, cur_col);
       mvwchgat(value_list_win, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
       for (unsigned type = 0; type < ARRAY_SIZE(setup_proc_list_type_descriptions); ++type) {
+        int row = setup_value_row(interface, 1, type);
+        if (!setup_row_shown(value_list_win, 1, row))
+          continue;
         option_state = *setup_proc_list_type_toggle(&interface->options, type);
-        mvwprintw(value_list_win, type + 1, 0, "[%c] %s", option_state_char(option_state),
-                  setup_proc_list_type_descriptions[type]);
-        wclrtoeol(value_list_win);
-        setup_record_value(interface, value_list_win, type + 1, type);
+        setup_print_value(value_list_win, row, "[%c] %s", option_state_char(option_state),
+                          setup_proc_list_type_descriptions[type]);
+        setup_record_value(interface, value_list_win, row, type);
         if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == type)
-          mvwchgat(value_list_win, type + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+          mvwchgat(value_list_win, row, 0, 3, A_STANDOUT, cyan_color, NULL);
       }
-      // Below the list, for the rest of the window to be cleared
-      wmove(value_list_win, ARRAY_SIZE(setup_proc_list_type_descriptions) + 1, 0);
     }
     // Sort by
     if (interface->setup_win.options_selected[0] == setup_proc_list_sort_by) {
@@ -1066,20 +1179,22 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       unsigned index = 0;
       for (enum process_field field = process_pid; field < process_field_count; ++field) {
         if (process_is_field_displayed(field, interface->options.process_fields_displayed)) {
+          int row = setup_value_row(interface, 1, index);
+          if (!setup_row_shown(value_list_win, 1, row)) {
+            index++;
+            continue;
+          }
           unsigned priority = interface_process_sort_priority(&interface->options, field);
           int marker_width = interface->options.process_sort_count > 9 ? 4 : 3;
           if (priority && interface->options.process_sort_count > 1)
-            mvwprintw(value_list_win, index + 1, 0, "[%*u] %s", marker_width - 2, priority,
-                      setup_proc_list_value_descriptions[field]);
+            setup_print_value(value_list_win, row, "[%*u] %s", marker_width - 2, priority,
+                              setup_proc_list_value_descriptions[field]);
           else
-            mvwprintw(value_list_win, index + 1, 0, "[%*c] %s", marker_width - 2, priority ? '*' : ' ',
-                      setup_proc_list_value_descriptions[field]);
-          wclrtoeol(value_list_win);
-          if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == index) {
-            mvwchgat(value_list_win, index + 1, 0, marker_width, A_STANDOUT, cyan_color, NULL);
-            wmove(value_list_win, field + 2, 0);
-          }
-          setup_record_value(interface, value_list_win, index + 1, index);
+            setup_print_value(value_list_win, row, "[%*c] %s", marker_width - 2, priority ? '*' : ' ',
+                              setup_proc_list_value_descriptions[field]);
+          if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == index)
+            mvwchgat(value_list_win, row, 0, marker_width, A_STANDOUT, cyan_color, NULL);
+          setup_record_value(interface, value_list_win, row, index);
           index++;
         }
       }
@@ -1102,18 +1217,17 @@ static void draw_setup_window_proc_list(struct nvtop_interface *interface) {
       getyx(value_list_win, tmp, cur_col);
       mvwchgat(value_list_win, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
       for (enum process_field field = process_pid; field < process_field_count; ++field) {
+        int row = setup_value_row(interface, 1, field);
+        if (!setup_row_shown(value_list_win, 1, row))
+          continue;
         option_state = process_is_field_displayed(field, interface->options.process_fields_displayed);
-        mvwprintw(value_list_win, field + 1, 0, "[%c] %s", option_state_char(option_state),
-                  setup_proc_list_value_descriptions[field]);
-        wclrtoeol(value_list_win);
-        setup_record_value(interface, value_list_win, field + 1, field);
-        if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == field) {
-          mvwchgat(value_list_win, field + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
-          wmove(value_list_win, field + 2, 0);
-        }
+        setup_print_value(value_list_win, row, "[%c] %s", option_state_char(option_state),
+                          setup_proc_list_value_descriptions[field]);
+        setup_record_value(interface, value_list_win, row, field);
+        if (interface->setup_win.indentation_level == 2 && interface->setup_win.options_selected[1] == field)
+          mvwchgat(value_list_win, row, 0, 3, A_STANDOUT, cyan_color, NULL);
       }
     }
-    wclrtobot(value_list_win);
     wnoutrefresh(value_list_win);
   }
 }
@@ -1124,6 +1238,9 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
   if (interface->setup_win.indentation_level == 1 &&
       interface->setup_win.options_selected[0] >= interface->total_dev_count)
     interface->setup_win.options_selected[0] = interface->total_dev_count - 1;
+  setup_scroll_list(&interface->setup_win, 0, interface->setup_win.single, 1, interface->total_dev_count);
+  // Scrolled, the devices are not on the rows they were last drawn on
+  werase(interface->setup_win.single);
 
   wattr_set(interface->setup_win.single, A_STANDOUT, green_color, NULL);
   mvwprintw(interface->setup_win.single, 0, 0, "Select Monitored GPUs");
@@ -1135,6 +1252,9 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
   mvwchgat(interface->setup_win.single, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
 
   for (unsigned devId = 0; devId < interface->total_dev_count; ++devId) {
+    int row_index = setup_option_row(interface, devId);
+    if (!setup_row_shown(interface->setup_win.single, 1, row_index))
+      continue;
     const struct gpu_info *gpu = interface->options.gpu_specific_opts[devId].linkedGpu;
     // Keep each row within the window (minus the last column, where ncurses
     // would wrap the cursor) so a long row does not spill onto the next one
@@ -1144,7 +1264,7 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
     char row[256];
     snprintf(row, sizeof(row), "[%c] %s", option_state_char(!interface->options.gpu_specific_opts[devId].doNotMonitor),
              gpu->static_info.device_name);
-    setup_move_to_option(interface, interface->setup_win.single, devId + 1, 0, devId);
+    setup_move_to_option(interface, interface->setup_win.single, row_index, 0, devId);
     waddnstr(interface->setup_win.single, row, row_width);
     // The SR-IOV details with the PCI address, which tells identical cards apart
     int used = (int)strlen(row);
@@ -1156,7 +1276,7 @@ static void draw_setup_window_gpu_select(struct nvtop_interface *interface) {
       wstandend(interface->setup_win.single);
     }
     if (interface->setup_win.indentation_level == 1 && interface->setup_win.options_selected[0] == devId)
-      mvwchgat(interface->setup_win.single, devId + 1, 0, 3, A_STANDOUT, cyan_color, NULL);
+      mvwchgat(interface->setup_win.single, row_index, 0, 3, A_STANDOUT, cyan_color, NULL);
   }
 
   wnoutrefresh(interface->setup_win.single);
@@ -1190,7 +1310,6 @@ static bool selected_sort_by_field(const struct nvtop_interface *interface, enum
 
 void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
   WINDOW *window = interface->shortcut_window;
-
   interface_clear_shortcut_regions(interface);
   wmove(window, 0, 0);
   if (interface->setup_win.editing_text) {
@@ -1295,6 +1414,8 @@ static void setup_select_section(struct nvtop_interface *interface, enum setup_w
   interface->setup_win.selected_section = section;
   interface->setup_win.options_selected[0] = 0;
   interface->setup_win.options_selected[1] = 0;
+  interface->setup_win.options_scroll[0] = 0;
+  interface->setup_win.options_scroll[1] = 0;
   werase(interface->setup_win.single);
   werase(interface->setup_win.split[0]);
   werase(interface->setup_win.split[1]);
@@ -1439,6 +1560,8 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
           interface_toggle_show_hostname(interface);
         if (interface->setup_win.options_selected[0] == setup_general_mouse_support)
           interface_toggle_mouse_support(interface);
+        if (interface->setup_win.options_selected[0] == setup_general_hide_function_bar)
+          interface->options.hide_function_bar = !interface->options.hide_function_bar;
         if (interface->setup_win.options_selected[0] == setup_general_hide_plots) {
           interface->options.hide_plots = !interface->options.hide_plots;
           // No samples are kept while the charts are hidden, so drop the old
