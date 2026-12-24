@@ -194,9 +194,11 @@ and \fB+\fR/\fB\-\fR to change numeric values.
 Layout changes take effect when you leave setup.
 .TP
 .B General
-Refresh interval, colors, layout, header/chart visibility, hostname and mouse.
-Disabling colors requires a restart. Hiding charts keeps the selected metrics.
-Small terminals use a compact layout when device groups cannot fit.
+Refresh interval, colors, layout, header/chart/function bar visibility,
+hostname and mouse. Disabling colors requires a restart. Hiding charts keeps
+the selected metrics. Hiding the main function bar gives its row to the rest
+of the interface. Small terminals use a compact layout when device groups
+cannot fit.
 .TP
 .B Devices
 Temperature scale and sensor, idle encoder/decoder timer, extra information,
@@ -269,6 +271,13 @@ Hide device headers.
 .TP
 .B \-P, \-\-no\-processes
 Hide the process list.
+.TP
+.B \-\-no\-function\-bar
+Hide the main function bar at the bottom of the interface. Without it, nothing
+reminds you that a process filter is active, so the first \fBEsc\fR may clear
+the filter instead of quitting, and the hostname or the replayed recording is
+not shown. The bar is drawn over the bottom row while setup is open or while
+you edit a process filter, sort or send a signal.
 .TP
 .B \-\-no\-mouse
 Leave mouse input to the terminal.

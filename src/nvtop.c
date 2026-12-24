@@ -65,6 +65,7 @@ static const char helpstring[] = "Usage: nvtop [options]\n"
                                  "  -p, --no-plot               Hide history charts\n"
                                  "      --no-headers            Hide device headers\n"
                                  "  -P, --no-processes          Hide the process list\n"
+                                 "      --no-function-bar       Hide the main function bar\n"
                                  "      --no-mouse              Leave mouse input to the terminal\n"
                                  "  -C, --no-color              Use monochrome output\n"
                                  "  -u, --dynamic-memory-units  Scale process memory units automatically\n"
@@ -116,7 +117,7 @@ bool vendor_uses_npu_plots(const char *vendor_name) {
 }
 
 // Long-only options take a value past any short option character
-enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW };
+enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW, OPT_NO_FUNCTION_BAR };
 
 static const struct option long_opts[] = {
     {.name = "delay", .has_arg = required_argument, .flag = NULL, .val = 'd'},
@@ -132,6 +133,7 @@ static const struct option long_opts[] = {
     {.name = "no-plot", .has_arg = no_argument, .flag = NULL, .val = 'p'},
     {.name = "no-headers", .has_arg = no_argument, .flag = NULL, .val = 'H'},
     {.name = "no-processes", .has_arg = no_argument, .flag = NULL, .val = 'P'},
+    {.name = "no-function-bar", .has_arg = no_argument, .flag = NULL, .val = OPT_NO_FUNCTION_BAR},
     {.name = "dynamic-memory-units", .has_arg = no_argument, .flag = NULL, .val = 'u'},
     {.name = "system-memory", .has_arg = no_argument, .flag = NULL, .val = 'M'},
     {.name = "reverse-abs", .has_arg = no_argument, .flag = NULL, .val = 'r'},
@@ -228,6 +230,9 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
       break;
     case 'P':
       cli->hide_processes = true;
+      break;
+    case OPT_NO_FUNCTION_BAR:
+      cli->hide_function_bar = true;
       break;
     case 'M':
       cli->show_system_memory = true;
@@ -406,6 +411,8 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
     allDevicesOptions->hide_device_headers = true;
   if (cli->hide_processes)
     allDevicesOptions->hide_processes_list = true;
+  if (cli->hide_function_bar)
+    allDevicesOptions->hide_function_bar = true;
   if (cli->filter_type_set) {
     allDevicesOptions->show_graphical_processes = cli->process_filter.show_graphical_processes;
     allDevicesOptions->show_compute_processes = cli->process_filter.show_compute_processes;

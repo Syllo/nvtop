@@ -56,6 +56,7 @@ static const char help[] = "Usage: nvtop-layout-preview [options]\n"
                            "  --no-headers        Hide device headers\n"
                            "  -p, --no-plot       Hide plots, keeping the selected metrics\n"
                            "  -P, --no-processes  Hide the simulated process list\n"
+                           "  --no-function-bar   Hide the main function bar, and with it the key hints\n"
                            "  --no-mouse          Leave the mouse to the terminal\n"
                            "  --help              Show this help\n"
                            "\n"
@@ -303,12 +304,11 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
 static void draw_preview_shortcuts(struct nvtop_interface *interface, unsigned count) {
   // Keep nvtop's filter prompt and applied-query indicator visible, and the
   // shortcuts of its sort window.
-  if (interface->help_visible || interface->setup_win.visible ||
+  if (!interface_shortcut_bar_visible(interface) || interface->help_visible || interface->setup_win.visible ||
       interface->process.option_window.state != nvtop_option_state_hidden || interface->process.filter[0])
     return;
   char text[160];
-  bool can_filter = !interface->options.hide_processes_list &&
-                    process_field_displayed_count(interface->options.process_fields_displayed) > 0;
+  bool can_filter = interface_process_list_on_screen(interface);
   snprintf(text, sizeof(text),
            "SIMULATED | %u GPUs | layout: %s | %sd: dump & quit | t: switch layout | F2: setup | q: quit", count,
            interface->options.group_headers_with_plots ? "grouped" : "original", can_filter ? "F4: filter | " : "");
@@ -445,6 +445,7 @@ static void write_pending_settings(FILE *stream, const struct nvtop_interface *i
   PENDING_BOOL("processes_hidden", hide_processes_list)
   PENDING_BOOL("headers_hidden", hide_device_headers)
   PENDING_BOOL("plots_hidden", hide_plots)
+  PENDING_BOOL("function_bar_hidden", hide_function_bar)
   PENDING_BOOL("legend_values", plot_legend_values)
 #undef PENDING_BOOL
   if (applied->plot_style != edited->plot_style) {
@@ -483,7 +484,7 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
       "\"layout\":\"%s\",\"total_gpus\":%u,\"monitored_gpus\":%u,\"simulation_extra_rows\":%u,"
       "\"extra_header_rows\":%u,\"sriov_header_rows\":%u,\"dynamic_info\":%s,\"static_info\":%s,\"plot_style\":\"%s\","
       "\"meter_style\":\"%s\",\"plot_left_to_right\":%s,\"processes_hidden\":%s,\"process_fields_mask\":%d,"
-      "\"headers_hidden\":%s,\"plots_hidden\":%s,\"legend_values\":%s,"
+      "\"headers_hidden\":%s,\"plots_hidden\":%s,\"function_bar_hidden\":%s,\"legend_values\":%s,"
       "\"devices\":[",
       getmaxy(stdscr), getmaxx(stdscr), options->group_headers_with_plots ? "grouped" : "original",
       interface->total_dev_count, interface->monitored_dev_count, simulation_extra_rows, interface->extra_info_rows,
@@ -493,7 +494,8 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
       interface->options.meter_style == nvtop_meter_style_graphical ? "graphical" : "legacy",
       options->plot_left_to_right ? "true" : "false", options->hide_processes_list ? "true" : "false",
       options->process_fields_displayed, options->hide_device_headers ? "true" : "false",
-      options->hide_plots ? "true" : "false", options->plot_legend_values ? "true" : "false");
+      options->hide_plots ? "true" : "false", options->hide_function_bar ? "true" : "false",
+      options->plot_legend_values ? "true" : "false");
   for (unsigned i = 0; i < interface->total_dev_count; ++i) {
     const nvtop_interface_gpu_opts *gpu = &options->gpu_specific_opts[i];
     bool monitored = i < interface->monitored_dev_count;
@@ -542,7 +544,7 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
           interface->setup_win.options_selected[1]);
   write_preview_window(stream, interface->setup_win.clean_space);
   fputs("},\"shortcuts\":", stream);
-  write_preview_window(stream, interface->shortcut_window);
+  write_preview_window(stream, interface_shortcut_bar_visible(interface) ? interface->shortcut_window : NULL);
   fputc('}', stream);
   bool failed = ferror(stream);
   if (fclose(stream) || failed) {
@@ -555,7 +557,8 @@ static char *capture_preview_report(const struct nvtop_interface *interface, uns
 int main(int argc, char **argv) {
   unsigned gpu_count = 4, metric_counts[MAX_CHARTS] = {2}, metric_count = 1, extra_rows = 0;
   unsigned sriov_vfs[MAX_CHARTS] = {0}, sriov_vfs_count = 0;
-  bool original_layout = false, hide_processes = false, hide_headers = false, hide_plots = false, no_mouse = false;
+  bool original_layout = false, hide_processes = false, hide_headers = false, hide_plots = false;
+  bool hide_function_bar = false, no_mouse = false;
   static const struct option options[] = {{"gpus", required_argument, NULL, 'g'},
                                           {"metrics", required_argument, NULL, 'm'},
                                           {"extra-rows", required_argument, NULL, 'e'},
@@ -564,6 +567,7 @@ int main(int argc, char **argv) {
                                           {"no-headers", no_argument, NULL, 'H'},
                                           {"no-plot", no_argument, NULL, 'p'},
                                           {"no-processes", no_argument, NULL, 'P'},
+                                          {"no-function-bar", no_argument, NULL, 'F'},
                                           {"no-mouse", no_argument, NULL, 'M'},
                                           {"help", no_argument, NULL, 'h'},
                                           {NULL, 0, NULL, 0}};
@@ -594,6 +598,9 @@ int main(int argc, char **argv) {
       break;
     case 'P':
       hide_processes = true;
+      break;
+    case 'F': // --no-function-bar
+      hide_function_bar = true;
       break;
     case 'H': // --no-headers
       hide_headers = true;
@@ -647,6 +654,7 @@ int main(int argc, char **argv) {
   interface_options.hide_processes_list = hide_processes;
   interface_options.hide_device_headers = hide_headers;
   interface_options.hide_plots = hide_plots;
+  interface_options.hide_function_bar = hide_function_bar;
   interface_options.mouse_support = !no_mouse;
   interface_options.process_fields_displayed = process_default_displayed_field();
   interface_options.has_gpu_info_bar = extra_rows > 0;

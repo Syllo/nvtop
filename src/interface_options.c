@@ -138,6 +138,7 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->group_headers_with_plots = true;
   options->hide_device_headers = false;
   options->hide_plots = false;
+  options->hide_function_bar = false;
   options->show_hostname = false;
   options->mouse_support = true;
   options->filter_nvtop_pid = true;
@@ -405,6 +406,7 @@ static const char general_value_update_interval[] = "UpdateInterval";
 static const char general_group_headers_with_plots[] = "GroupHeadersWithPlots";
 static const char general_hide_device_headers[] = "HideDeviceHeaders";
 static const char general_hide_plots[] = "HidePlots";
+static const char general_hide_function_bar[] = "HideFunctionBar";
 static const char general_show_hostname[] = "ShowHostname";
 static const char general_mouse_support[] = "MouseSupport";
 
@@ -542,6 +544,9 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, general_hide_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->hide_plots);
+    }
+    if (strcmp(name, general_hide_function_bar) == 0) {
+      parse_boolean_value(value, &ini_data->options->hide_function_bar);
     }
     if (strcmp(name, general_show_hostname) == 0) {
       parse_boolean_value(value, &ini_data->options->show_hostname);
@@ -823,6 +828,7 @@ static void write_interface_options(FILE *config_file, unsigned dev_count, const
           boolean_string(options->group_headers_with_plots));
   fprintf(config_file, "%s = %s\n", general_hide_device_headers, boolean_string(options->hide_device_headers));
   fprintf(config_file, "%s = %s\n", general_hide_plots, boolean_string(options->hide_plots));
+  fprintf(config_file, "%s = %s\n", general_hide_function_bar, boolean_string(options->hide_function_bar));
   fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->show_hostname));
   fprintf(config_file, "%s = %s\n", general_mouse_support, boolean_string(options->mouse_support));
 
@@ -932,6 +938,7 @@ void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_o
   SCALAR(mouse_support)                                                                                                \
   SCALAR(hide_plots)                                                                                                   \
   SCALAR(hide_device_headers)                                                                                          \
+  SCALAR(hide_function_bar)                                                                                            \
   SCALAR(hide_processes_list)                                                                                          \
   SCALAR(show_graphical_processes)                                                                                     \
   SCALAR(show_compute_processes)                                                                                       \

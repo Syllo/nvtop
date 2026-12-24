@@ -1243,6 +1243,35 @@ TEST(InterfaceGroupedLayout, HiddenHeadersDoNotReserveRowsOrOverlapPanels) {
   }
 }
 
+TEST(InterfaceOptions, FunctionBarConfig) {
+  char config_path[] = "interface-function-bar-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+
+  struct gpu_info gpu = {};
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  EXPECT_FALSE(options.hide_function_bar);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.hide_function_bar = true;
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  options.hide_function_bar = false;
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_TRUE(options.hide_function_bar);
+
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fprintf(config, "[GeneralOption]\nHideFunctionBar = invalid\n");
+  fclose(config);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_TRUE(options.hide_function_bar);
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   char config_path[] = "interface-options-XXXXXX";
   int fd = mkstemp(config_path);

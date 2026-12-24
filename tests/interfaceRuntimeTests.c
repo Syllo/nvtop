@@ -1593,6 +1593,616 @@ cleanup:
   return failure == NULL;
 }
 
+// The bottom row of the screen, as the terminal shows it
+static void screen_bottom_row(char *line, size_t size) {
+  memset(line, 0, size);
+  mvwinnstr(curscr, getmaxy(stdscr) - 1, 0, line, (int)size - 1);
+}
+
+static bool reaches_bottom(WINDOW *window, int rows) { return getbegy(window) + getmaxy(window) == rows; }
+
+// The main function bar can be hidden in F2, General: its row goes to the
+// windows above. Setup, the filter prompt and the process menus draw it over
+// that row while they are open, every frame, and the windows below are a row
+// shorter meanwhile.
+static bool check_hide_function_bar(void) {
+  enum { rows = 40, process_count = 50 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(rows, 160));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  struct gpu_process processes[process_count] = {0};
+  for (unsigned i = 0; i < process_count; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  gpu.processes = processes;
+  gpu.processes_count = process_count;
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(!options.hide_function_bar);
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_shortcut_bar_visible(interface));
+  CHECK(reaches_bottom(interface->process.process_win, rows - 1));
+  char line[256];
+
+  // F2, General, Hide main function bar
+  interface_key(KEY_F(2), interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 7; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  memset(line, 0, sizeof(line));
+  mvwinnstr(interface->setup_win.single, 8, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Hide main function bar") && line[1] != ' ');
+  CHECK(interface->options.hide_function_bar);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface_shortcut_bar_visible(interface));
+  CHECK(reaches_bottom(interface->process.process_win, rows));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(!strstr(line, "Help") && strstr(line, "900000"));
+
+  // Setup draws the bar over the row, above its own windows
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_shortcut_bar_visible(interface));
+  CHECK(reaches_bottom(interface->setup_win.clean_space, rows - 1));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "ESC"));
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface_shortcut_bar_visible(interface));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(!strstr(line, "ESC"));
+
+  // The filter prompt, the sort and the kill menus: the bar stays over the list as it is
+  // drawn again, and the list gets the row back once they close
+  static const int menu_keys[] = {KEY_F(4), KEY_F(6), KEY_F(9)};
+  static const char *menu_text[] = {"Filter: ", "Enter: Sort", "Enter: Send"};
+  for (unsigned i = 0; i < ARRAY_SIZE(menu_keys); ++i) {
+    interface_key(menu_keys[i], interface);
+    for (unsigned frame = 0; frame < 2; ++frame) {
+      draw_gpu_info_ncurses(1, &devices, interface);
+      CHECK(interface_shortcut_bar_visible(interface));
+      CHECK(reaches_bottom(interface->process.process_win, rows - 1));
+      CHECK(reaches_bottom(interface->process.option_window.option_win, rows - 1));
+      screen_bottom_row(line, sizeof(line));
+      CHECK(strstr(line, menu_text[i]));
+    }
+    interface_key(27, interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(!interface_shortcut_bar_visible(interface));
+    CHECK(reaches_bottom(interface->process.process_win, rows));
+    CHECK(reaches_bottom(interface->process.option_window.option_win, rows));
+    screen_bottom_row(line, sizeof(line));
+    CHECK(!strstr(line, menu_text[i]) && strstr(line, "900000"));
+  }
+
+  // The hostname shows on the bar drawn over the row
+  interface->options.show_hostname = interface->applied_options.show_hostname = true;
+  interface_key(KEY_F(6), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "@runtime-host"));
+  interface_key(27, interface);
+
+  // Help has its own bar, and leaves the row to the list once closed
+  interface_key(KEY_F(1), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "Close"));
+  interface_key('x', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface_shortcut_bar_visible(interface));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(!strstr(line, "Close") && strstr(line, "900000"));
+
+  // A resize keeps the row given, the filter prompt open over it
+  interface_key('/', interface);
+  CHECK(resize_terminal(rows - 4, 160));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_is_typing_filter(interface));
+  CHECK(reaches_bottom(interface->process.process_win, rows - 5));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "Filter: "));
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(reaches_bottom(interface->process.process_win, rows - 4));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// What is selected stays above the bar drawn over the list, and a click on
+// the row of a hidden bar goes to the list
+static bool check_hidden_bar_keeps_selection_visible(void) {
+  enum { rows = 8, process_count = 12 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(rows, 80));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  struct gpu_process processes[process_count] = {0};
+  for (unsigned i = 0; i < process_count; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  gpu.processes = processes;
+  gpu.processes_count = process_count;
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.hide_device_headers = true;
+  options.hide_plots = true;
+  options.hide_function_bar = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  struct process_window *process = &interface->process;
+  CHECK(reaches_bottom(process->process_win, rows));
+
+  // A click on the bottom row selects the process shown there
+  flushinp();
+  MEVENT click = {.y = rows - 1, .x = 0, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  CHECK(interface_mouse_event(interface) != KEY_F(1));
+  // Below the header of the list
+  const unsigned bottom_process = rows - 1 - getbegy(process->process_win) - 1;
+  CHECK(process->selected_row == bottom_process);
+
+  // The filter prompt takes that row: the selection scrolls above the bar
+  interface_key('/', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(process->selected_row == bottom_process);
+  CHECK(process->selected_row - process->offset < (unsigned)getmaxy(process->process_win) - 1);
+  CHECK(getbegy(process->process_win) + 1 + (int)(process->selected_row - process->offset) < rows - 1);
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+
+  // The last signal of the kill menu is shown above the bar
+  interface_key(KEY_F(9), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  for (unsigned i = 0; i < 64; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  struct option_window *menu = &process->option_window;
+  CHECK(menu->selected_row > 0);
+  CHECK(menu->selected_row - menu->offset < (unsigned)getmaxy(menu->option_win) - 1);
+  CHECK(reaches_bottom(menu->option_win, rows - 1));
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(reaches_bottom(process->process_win, rows));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// Without the process list, F6 and F9 do nothing, as F4 and as the bar that
+// leaves them out, whether the bar is hidden or not
+static bool check_menus_need_the_process_list(void) {
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(40, 160));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  struct gpu_process processes[2] = {0};
+  for (unsigned i = 0; i < 2; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  gpu.processes = processes;
+  gpu.processes_count = 2;
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, 0, options);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.selected_pid > 0);
+  interface->options.hide_processes_list = interface->applied_options.hide_processes_list = true;
+  static const int menu_keys[] = {KEY_F(4), KEY_F(6), KEY_F(9)};
+  for (unsigned bar_hidden = 0; bar_hidden < 2; ++bar_hidden) {
+    interface->options.hide_function_bar = bar_hidden;
+    update_window_size_to_terminal_size(interface);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    for (unsigned i = 0; i < ARRAY_SIZE(menu_keys); ++i) {
+      interface_key(menu_keys[i], interface);
+      CHECK(interface->process.option_window.state == nvtop_option_state_hidden);
+      draw_gpu_info_ncurses(1, &devices, interface);
+      CHECK(interface_shortcut_bar_visible(interface) == !bar_hidden);
+    }
+    // Nor does the bar offer them
+    if (!bar_hidden) {
+      char line[256];
+      screen_bottom_row(line, sizeof(line));
+      CHECK(strstr(line, "Setup") && !strstr(line, "Filter") && !strstr(line, "Sort") && !strstr(line, "Kill"));
+    }
+  }
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+static struct nvtop_interface *init_process_only_interface(struct gpu_info *gpu, struct gpu_process *processes,
+                                                           unsigned count, struct list_head *devices) {
+  initialize_gpu(gpu, 0, 0);
+  for (unsigned i = 0; i < count; ++i) {
+    processes[i].pid = 900000000 + i;
+    processes[i].type = gpu_process_compute;
+  }
+  gpu->processes = processes;
+  gpu->processes_count = count;
+  list_add_tail(&gpu->list, devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, devices, &options);
+  options.hide_device_headers = true;
+  options.hide_plots = true;
+  options.hide_function_bar = true;
+  options.process_fields_displayed = process_default_displayed_field();
+  return initialize_curses(1, 1, 0, options);
+}
+
+// A double-click on a shortcut that hides the bar: the second click lands on
+// the row the bar gave back and is ignored, as on the bar. The next one, as
+// quick, selects the process there again.
+static bool check_hidden_bar_double_click(void) {
+  enum { rows = 8, process_count = 12 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(rows, 80));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[process_count] = {0};
+  LIST_HEAD(devices);
+  interface = init_process_only_interface(&gpu, processes, process_count, &devices);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(6), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface_shortcut_bar_visible(interface));
+  int col = -1;
+  for (unsigned i = 0; i < interface->shortcut_regions.count; ++i)
+    if (interface->shortcut_regions.regions[i].key == 27) {
+      col = interface->shortcut_regions.regions[i].start;
+      break;
+    }
+  CHECK(col >= 0);
+  flushinp();
+  MEVENT click = {.y = rows - 1, .x = col, .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  int key = interface_mouse_event(interface);
+  CHECK(key == 27);
+  interface_key(key, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface_shortcut_bar_visible(interface));
+  CHECK(interface->process.selected_row == 0);
+  CHECK(ungetmouse(&click) == OK);
+  CHECK(interface_mouse_event(interface) == ERR);
+  CHECK(interface->process.selected_row == 0);
+  CHECK(ungetmouse(&click) == OK);
+  interface_mouse_event(interface);
+  CHECK(interface->process.selected_row > 0);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// Tiny terminals. Without room for a process of the list, the bar drawn over
+// its last row included, the filter prompt and the process menus do not open:
+// they would have nothing to act on. The bar does not offer them. Esc still
+// clears a filter first, the list being shown as set. A bar hidden again is
+// erased, also when no window takes its row back.
+static bool check_hidden_bar_tiny_terminals(void) {
+  enum { process_count = 4 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(8, 80));
+  struct gpu_info gpu = {0};
+  struct gpu_process processes[process_count] = {0};
+  LIST_HEAD(devices);
+  interface = init_process_only_interface(&gpu, processes, process_count, &devices);
+  interface->options.hide_device_headers = interface->applied_options.hide_device_headers = false;
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  char line[256];
+
+  // Opened with room for the list, then the terminal shrinks under it
+  interface_key('/', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.process_win != NULL);
+  // At 4 rows the header leaves the bottom row to no window
+  CHECK(resize_terminal(4, 80));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.process_win == NULL);
+  CHECK(interface_is_typing_filter(interface));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "Filter: "));
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(!interface_shortcut_bar_visible(interface));
+  screen_bottom_row(line, sizeof(line));
+  CHECK(!strstr(line, "Filter") && !strstr(line, "ESC") && !strstr(line, "Clear"));
+
+  static const int menu_keys[] = {KEY_F(4), '/', KEY_F(6), KEY_F(9)};
+  for (unsigned i = 0; i < ARRAY_SIZE(menu_keys); ++i) {
+    interface_key(menu_keys[i], interface);
+    CHECK(interface->process.option_window.state == nvtop_option_state_hidden);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(!interface_shortcut_bar_visible(interface));
+  }
+
+  // With the bar shown, the bar leaves the menus out, and Esc clears a filter
+  // applied before the list lost its room
+  strcpy(interface->process.filter, "x");
+  interface->options.hide_function_bar = false;
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.process_win == NULL);
+  screen_bottom_row(line, sizeof(line));
+  CHECK(strstr(line, "Setup") && !strstr(line, "Filter") && !strstr(line, "FILTER") && !strstr(line, "Sort") &&
+        !strstr(line, "Kill"));
+  CHECK(interface_escape_clears_filter(interface));
+  CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+  CHECK(!interface->process.filter[0]);
+  // Without a filter, Esc quits
+  CHECK(interface_dispatch_key(27, interface, 0) == interface_input_quit);
+
+  // The list is its header and one process: a hidden bar would cover that
+  // process, so the menus do not open
+  interface->options.hide_device_headers = interface->applied_options.hide_device_headers = true;
+  interface->options.hide_function_bar = true;
+  CHECK(resize_terminal(2, 80));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.process_win != NULL && getmaxy(interface->process.process_win) == 2);
+  interface_key(KEY_F(6), interface);
+  CHECK(interface->process.option_window.state == nvtop_option_state_hidden);
+  // Esc clears a filter applied there too
+  strcpy(interface->process.filter, "x");
+  CHECK(interface_escape_clears_filter(interface));
+  CHECK(interface_dispatch_key(27, interface, 0) == interface_input_handled);
+  CHECK(!interface->process.filter[0]);
+  // The same list above a bar shown: they open
+  interface->options.hide_function_bar = false;
+  CHECK(resize_terminal(3, 80));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(getmaxy(interface->process.process_win) == 2);
+  interface_key(KEY_F(6), interface);
+  CHECK(interface->process.option_window.state == nvtop_option_state_sort_by);
+  interface_key(27, interface);
+  interface->options.hide_function_bar = true;
+  // At 3 rows the hidden bar leaves the list a process
+  CHECK(resize_terminal(3, 80));
+  update_window_size_to_terminal_size(interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  interface_key(KEY_F(6), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->process.option_window.state == nvtop_option_state_sort_by);
+  CHECK(getmaxy(interface->process.process_win) == 2);
+  interface_key(27, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(getmaxy(interface->process.process_win) == 3);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// The General options scroll in a setup window too short for them all: the
+// one selected stays shown
+static bool check_setup_general_scrolls(void) {
+  enum { rows = 12 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(rows, 160));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, 0, options);
+  interface_key(KEY_F(2), interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  WINDOW *general = interface->setup_win.single;
+  const int last_row = getmaxy(general) - 1;
+  // Too short for the title and the 8 options
+  CHECK(last_row < 8);
+  char line[256];
+  mvwinnstr(general, last_row, 0, line, sizeof(line) - 1);
+  CHECK(!strstr(line, "Hide main function bar"));
+
+  // Selected, the last option scrolls into view, and Enter toggles what shows
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 7; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->setup_win.options_scroll[0] > 0);
+  memset(line, 0, sizeof(line));
+  mvwinnstr(general, last_row, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "[ ] Hide main function bar"));
+  memset(line, 0, sizeof(line));
+  mvwinnstr(general, 0, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "General Options"));
+  interface_key('\n', interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->options.hide_function_bar);
+  memset(line, 0, sizeof(line));
+  mvwinnstr(general, last_row, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Hide main function bar") && line[1] != ' ');
+
+  // A click on a scrolled row selects the option drawn there
+  flushinp();
+  MEVENT click = {.y = getbegy(general) + 1, .x = getbegx(general), .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  interface_mouse_event(interface);
+  CHECK(interface->setup_win.options_selected[0] == interface->setup_win.options_scroll[0]);
+
+  // Back up to the first option, under the title
+  for (unsigned i = 0; i < 7; ++i)
+    interface_key(KEY_UP, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(interface->setup_win.options_scroll[0] == 0);
+  memset(line, 0, sizeof(line));
+  mvwinnstr(general, 1, 0, line, sizeof(line) - 1);
+  CHECK(strstr(line, "Disable color"));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
+// The row of a window, as drawn
+static void window_row(WINDOW *window, int row, char *line, size_t size) {
+  memset(line, 0, size);
+  mvwinnstr(window, row, 0, line, (int)size - 1);
+}
+
+// The other sections scroll their options, and the values of the option
+// selected, the same way, their titles kept
+static bool check_setup_sections_scroll(void) {
+  enum { rows = 12 };
+  struct nvtop_interface *interface = NULL;
+  CHECK(resize_terminal(rows, 160));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(NULL, 1, &devices, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  interface = initialize_curses(1, 1, 0, options);
+  struct setup_window *setup = &interface->setup_win;
+  char line[256];
+  interface_key(KEY_F(2), interface);
+
+  // Devices: its last option
+  interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[0] > 0);
+  window_row(setup->single, 0, line, sizeof(line));
+  CHECK(strstr(line, "Devices Display Options"));
+  window_row(setup->single, getmaxy(setup->single) - 1, line, sizeof(line));
+  CHECK(strstr(line, "red from"));
+
+  // Chart: its last GPU, then the last metric of the list on the right
+  interface_key(KEY_LEFT, interface);
+  interface_key(KEY_DOWN, interface);
+  CHECK(setup->options_scroll[0] == 0);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[0] > 0);
+  window_row(setup->split[0], 0, line, sizeof(line));
+  CHECK(strstr(line, "Chart Options"));
+  window_row(setup->split[0], getmaxy(setup->split[0]) - 1, line, sizeof(line));
+  CHECK(strstr(line, "Displayed GPU 0"));
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[1] > 0);
+  window_row(setup->split[1], 0, line, sizeof(line));
+  CHECK(strstr(line, "Metric Displayed in Graph"));
+  window_row(setup->split[1], 1, line, sizeof(line));
+  CHECK(strstr(line, "Maximum of 4 metrics"));
+  window_row(setup->split[1], getmaxy(setup->split[1]) - 1, line, sizeof(line));
+  CHECK(strstr(line, "HMX utilization rate"));
+
+  // Processes: its last option, then its last field
+  interface_key(KEY_LEFT, interface);
+  interface_key(KEY_LEFT, interface);
+  interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[0] > 0);
+  window_row(setup->split[0], 0, line, sizeof(line));
+  CHECK(strstr(line, "Process List Options"));
+  window_row(setup->split[0], getmaxy(setup->split[0]) - 1, line, sizeof(line));
+  CHECK(strstr(line, "Field Displayed"));
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[1] > 0);
+  window_row(setup->split[1], 0, line, sizeof(line));
+  CHECK(strstr(line, "Process Field Displayed"));
+  int last_row = getmaxy(setup->split[1]) - 1;
+  window_row(setup->split[1], last_row, line, sizeof(line));
+  CHECK(strstr(line, "Command"));
+
+  // A click on a scrolled value selects the one drawn there
+  flushinp();
+  MEVENT click = {.y = getbegy(setup->split[1]) + 1, .x = getbegx(setup->split[1]), .bstate = BUTTON1_PRESSED};
+  CHECK(ungetmouse(&click) == OK);
+  interface_mouse_event(interface);
+  CHECK(setup->options_selected[1] == setup->options_scroll[1]);
+
+  // Back up the list, scrolled to its first value
+  for (unsigned i = 0; i < 30; ++i)
+    interface_key(KEY_UP, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(setup->options_scroll[1] == 0);
+  window_row(setup->split[1], 1, line, sizeof(line));
+  CHECK(strstr(line, "Process Id"));
+
+  // In a narrow pane, a value is cut at its edge rather than wrapped onto
+  // the row below the list, where a click would select none
+  CHECK(resize_terminal(40, 62));
+  update_window_size_to_terminal_size(interface);
+  interface_key(KEY_F(2), interface);
+  for (unsigned i = 0; i < 3; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  for (unsigned i = 0; i < 4; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  window_row(setup->split[1], 0, line, sizeof(line));
+  CHECK(strstr(line, "Process types shown"));
+  window_row(setup->split[1], 5, line, sizeof(line));
+  CHECK(strncmp(line, "[", 1) == 0 && strlen(line) == (size_t)getmaxx(setup->split[1]));
+  window_row(setup->split[1], 6, line, sizeof(line));
+  CHECK(strspn(line, " ") == strlen(line));
+
+  // Nor does an arrow option wrap in a pane of a few columns, its arrow
+  // included: the Chart options, the first selected
+  CHECK(resize_terminal(40, 15));
+  update_window_size_to_terminal_size(interface);
+  interface_key(KEY_F(2), interface);
+  for (unsigned i = 0; i < 2; ++i)
+    interface_key(KEY_DOWN, interface);
+  interface_key(KEY_RIGHT, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(getmaxx(setup->single) > 0 && getmaxx(setup->single) < 4);
+  // Below the title, the options, the line colors, All GPUs and GPU 0
+  window_row(setup->single, 3 + MAX_LINES_PER_PLOT + 3, line, sizeof(line));
+  CHECK(strspn(line, " ") == strlen(line));
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  return failure == NULL;
+}
+
 int main(void) {
   setlocale(LC_CTYPE, "");
   // The name the shortcut bar shows when asked
@@ -1640,6 +2250,14 @@ int main(void) {
     fprintf(stderr, "Stream update interval check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
+  if (!check_setup_general_scrolls()) {
+    fprintf(stderr, "Setup General scrolling check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_setup_sections_scroll()) {
+    fprintf(stderr, "Setup sections scrolling check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   if (!check_text_editor()) {
     fprintf(stderr, "Hidden users editor check failed: %s\n", failure);
     return EXIT_FAILURE;
@@ -1674,6 +2292,26 @@ int main(void) {
 #endif
   if (!check_mouse_support_saved()) {
     fprintf(stderr, "Mouse support check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_hide_function_bar()) {
+    fprintf(stderr, "Hide function bar check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_hidden_bar_keeps_selection_visible()) {
+    fprintf(stderr, "Hidden bar selection check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_menus_need_the_process_list()) {
+    fprintf(stderr, "Menus without process list check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_hidden_bar_double_click()) {
+    fprintf(stderr, "Hidden bar double-click check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
+  if (!check_hidden_bar_tiny_terminals()) {
+    fprintf(stderr, "Hidden bar tiny terminal check failed: %s\n", failure);
     return EXIT_FAILURE;
   }
   for (unsigned color = 0; color < 2; ++color)

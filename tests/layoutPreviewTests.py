@@ -483,8 +483,13 @@ class LayoutPreviewTests(unittest.TestCase):
         if report["processes_hidden"]:
             self.assertIsNone(report["processes"])
         self.assert_rectangle_inside(report["setup"]["bounds"], terminal)
-        self.assertEqual(report["shortcuts"], {"x": 0, "y": rows - 1, "width": cols, "height": 1})
-        occupied.append(report["shortcuts"])
+        if report["function_bar_hidden"]:
+            # The panels take the bottom row the bar gave back
+            self.assertIsNone(report["shortcuts"])
+            self.assertEqual(max(r["y"] + r["height"] for r in occupied), rows)
+        else:
+            self.assertEqual(report["shortcuts"], {"x": 0, "y": rows - 1, "width": cols, "height": 1})
+            occupied.append(report["shortcuts"])
         # Header fields and plot interiors intentionally share their parent's
         # area. Only independent panels must never overlap.
         for i, first in enumerate(occupied):
@@ -505,6 +510,7 @@ class LayoutPreviewTests(unittest.TestCase):
             ([4, 4, 4, 4], 3, 60, 240, [], True),
             ([0, 0, 0, 0], 2, 44, 180, ["--no-processes"], False),
             ([1, 1, 1, 1], 0, 24, 100, [], False),  # Compact fallback with merged plots.
+            ([1], 0, 24, 100, ["--no-function-bar"], True),
             ([1, 2, 3, 4], 2, 44, 180, ["--legacy-layout"], False),
             ([4] * 64, 3, 512, 240, [], True),  # Long reports must not truncate or block on a full PTY.
         ):
@@ -514,7 +520,8 @@ class LayoutPreviewTests(unittest.TestCase):
                      "--extra-rows", str(extra_rows), *extra_arguments], rows, cols
                 )
                 try:
-                    session.wait_for(b"SIMULATED")
+                    # A hidden function bar takes the preview's hint with it
+                    session.wait_for(b"Command" if "--no-function-bar" in extra_arguments else b"SIMULATED")
                     report = session.dump_report()
                     self.assert_report_geometry(report, rows, cols, grouped)
                     self.assertEqual([d["metric_count"] for d in report["devices"]], counts)
