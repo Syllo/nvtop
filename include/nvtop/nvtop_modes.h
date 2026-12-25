@@ -67,9 +67,6 @@ extern volatile sig_atomic_t signal_exit;
 extern volatile sig_atomic_t signal_resize_win;
 extern volatile sig_atomic_t signal_cont_received;
 
-// Whether the devices of this vendor get the NPU default plots
-bool vendor_uses_npu_plots(const char *vendor_name);
-
 // Load the saved preferences of the devices, then apply the command line on
 // top of them
 void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDevCount, struct list_head *monitoredGpus,

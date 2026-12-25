@@ -247,6 +247,8 @@ int main(int argc, char **argv) {
   CHECK(strstr(json, "\"mem_util\": 1,"));
   // What the interface takes from the vendor, and the static info it lays out with
   CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));
+  // A backend without default charts leaves those of nvtop
+  CHECK(!strstr(json, "default_charts"));
   CHECK(strstr(json, "\"memory_shared_with_host\": false,\n") && strstr(json, "\"mem_temp_sensor\": false,\n"));
   CHECK(strstr(json, "\"ecc_supported\": false") && !strstr(json, "\"nvlink_") && !strstr(json, "secondary_clocks"));
   CHECK(strstr(json, video() ? "\"auxiliary_utilization\": \"encode_decode\",\n"

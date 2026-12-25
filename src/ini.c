@@ -11,6 +11,16 @@ https://github.com/benhoyt/inih
 
 */
 
+/* nvtop: this is inih r63, formatted with clang-format and changed for nvtop.
+   Every change is marked with an "nvtop" comment, here and in ini.h, to port
+   them to a newer inih:
+   - an overlong line is never passed cut short to the handler, and the
+     parsing goes on with the next line; an overlong comment is skipped;
+   - ini_parse_file_notify_sections() tells the handler where each section
+     starts and which of its lines are rejected, and gives the keys after a
+     section header without ']' to an unnamed section;
+   - INI_ALLOW_MULTILINE is off and INI_MAX_LINE is 512 in ini.h. */
+
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -86,7 +96,7 @@ static char *ini_strncpy0(char *dest, const char *src, size_t size) {
   return dest;
 }
 
-/* Read a chunk of a line to discard. The reader keeps NUL bytes, which hide
+/* nvtop: read a chunk of a line to discard. The reader keeps NUL bytes, which hide
    the end of the chunk from strlen(): fill the buffer with spaces first, so a
    newline anywhere in it was read. Return false at the end of the stream. */
 static int ini_read_chunk(ini_reader reader, char *chunk, size_t size, void *stream) {
@@ -94,8 +104,10 @@ static int ini_read_chunk(ini_reader reader, char *chunk, size_t size, void *str
   return reader(chunk, (int)size, stream) != NULL;
 }
 
-/* See documentation in header file. */
-int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void *user) {
+/* nvtop: ini_parse_stream() with notify_sections for
+   ini_parse_file_notify_sections() */
+static int ini_parse_stream_impl(ini_reader reader, void *stream, ini_handler handler, void *user,
+                                 int notify_sections) {
   /* Uses a fair bit of stack (use heap instead if you need to) */
 #if INI_USE_STACK
   char line[INI_MAX_LINE];
@@ -161,16 +173,36 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
 
     lineno++;
 
-    /* If line exceeded INI_MAX_LINE bytes, discard till end of line. Never pass
+    start = line;
+#if INI_ALLOW_BOM
+    if (lineno == 1 && (unsigned char)start[0] == 0xEF && (unsigned char)start[1] == 0xBB &&
+        (unsigned char)start[2] == 0xBF) {
+      start += 3;
+    }
+#endif
+
+    /* nvtop: moved after the BOM is skipped, and rewritten.
+       If line exceeded INI_MAX_LINE bytes, discard till end of line. Never pass
        the truncated line to the handler, so no value is set cut short, and keep
        parsing the next lines. A full buffer without a newline is complete when
-       the stream ends or only the line ending follows. */
+       the stream ends or only the line ending follows. A start-of-line comment
+       is whole from its start, so an overlong one is not an error. Blanks filling
+       the buffer could hide a key, which is rejected. */
     if (offset == max_line - 1 && line[offset - 1] != '\n' && ini_read_chunk(reader, abyss, sizeof(abyss), stream) &&
         strcmp(abyss, "\n") != 0 && strcmp(abyss, "\r\n") != 0) {
+      char *first = ini_lskip(start);
+      /* strchr() also matches the NUL of a buffer of only blanks */
+      if (*first && strchr(INI_START_COMMENT_PREFIXES, *first)) {
+        while (!memchr(abyss, '\n', sizeof(abyss)) && ini_read_chunk(reader, abyss, sizeof(abyss), stream))
+          ;
+        continue;
+      }
       if (!error)
         error = lineno;
       while (!memchr(abyss, '\n', sizeof(abyss)) && ini_read_chunk(reader, abyss, sizeof(abyss), stream))
         ;
+      if (notify_sections) /* nvtop */
+        HANDLER(user, section, NULL, "");
 #if INI_ALLOW_MULTILINE
       prev_name[0] = '\0';
 #endif
@@ -180,13 +212,6 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
       continue;
     }
 
-    start = line;
-#if INI_ALLOW_BOM
-    if (lineno == 1 && (unsigned char)start[0] == 0xEF && (unsigned char)start[1] == 0xBB &&
-        (unsigned char)start[2] == 0xBF) {
-      start += 3;
-    }
-#endif
     start = ini_rstrip(ini_lskip(start), line + offset);
 
     if (strchr(INI_START_COMMENT_PREFIXES, *start)) {
@@ -214,13 +239,23 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
 #if INI_ALLOW_MULTILINE
         *prev_name = '\0';
 #endif
-#if INI_CALL_HANDLER_ON_NEW_SECTION
-        if (!HANDLER(user, section, NULL, NULL) && !error)
+        /* nvtop: also notify_sections, upstream: #if INI_CALL_HANDLER_ON_NEW_SECTION */
+        if ((INI_CALL_HANDLER_ON_NEW_SECTION || notify_sections) && !HANDLER(user, section, NULL, NULL) && !error)
           error = lineno;
-#endif
-      } else if (!error) {
+      } else {
         /* No ']' found on section line */
-        error = lineno;
+        if (!error)
+          error = lineno;
+        /* nvtop: rather than give the keys that follow to the previous section,
+           start an unnamed one, which the broken header is rejected in */
+        if (notify_sections) {
+          section[0] = '\0';
+#if INI_ALLOW_MULTILINE
+          *prev_name = '\0';
+#endif
+          HANDLER(user, section, NULL, NULL);
+          HANDLER(user, section, NULL, "");
+        }
       }
     } else if (*start) {
       /* Not a comment, must be a name[=:]value pair */
@@ -255,6 +290,8 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
 #else
         if (!error)
           error = lineno;
+        if (notify_sections) /* nvtop */
+          HANDLER(user, section, NULL, "");
 #endif
       }
     }
@@ -272,9 +309,20 @@ int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void 
   return error;
 }
 
+/* See documentation in header file. nvtop: wraps ini_parse_stream_impl(). */
+int ini_parse_stream(ini_reader reader, void *stream, ini_handler handler, void *user) {
+  return ini_parse_stream_impl(reader, stream, handler, user, 0);
+}
+
 /* See documentation in header file. */
 int ini_parse_file(FILE *file, ini_handler handler, void *user) {
   int error = ini_parse_stream((ini_reader)fgets, file, handler, user);
+  return ferror(file) ? -3 : error;
+}
+
+/* nvtop: see documentation in header file. */
+int ini_parse_file_notify_sections(FILE *file, ini_handler handler, void *user) {
+  int error = ini_parse_stream_impl((ini_reader)fgets, file, handler, user, 1);
   return ferror(file) ? -3 : error;
 }
 

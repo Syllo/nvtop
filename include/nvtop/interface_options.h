@@ -147,14 +147,10 @@ inline plot_info_to_draw plot_remove_draw_info(enum plot_information reset_info,
 
 inline plot_info_to_draw plot_default_draw_info(void) { return (1 << plot_gpu_rate) | (1 << plot_gpu_mem_rate); }
 
-// Default plots for NPU backends that expose HVX/HMX. Built through
-// plot_add_draw_info() so the MAX_LINES_PER_PLOT limit is always respected.
-static inline plot_info_to_draw plot_npu_default_draw_info(void) {
-  plot_info_to_draw to_draw = plot_default_draw_info();
-  to_draw = plot_add_draw_info(plot_hvx_util_rate, to_draw);
-  to_draw = plot_add_draw_info(plot_hmx_util_rate, to_draw);
-  return to_draw;
-}
+// The plots of a device by default: those its backend gives, else those of
+// nvtop, as for a NULL device. Built through plot_add_draw_info(), which keeps
+// the limit of plots.
+plot_info_to_draw plot_device_default_draw_info(const struct gpu_info *gpu_info);
 
 void alloc_interface_options_internals(char *config_file_location, unsigned num_devices, struct list_head *devices,
                                        nvtop_interface_option *options);
@@ -166,12 +162,29 @@ unsigned interface_check_and_fix_monitored_gpus(unsigned num_devices, struct lis
 // allocated
 void free_interface_options_internals(nvtop_interface_option *options);
 
-// The [Device] sections of devices that are not among those of options, or
-// all of them with foreign_devices, are kept to be saved back. They are read
-// as those of the devices of options: only the keys and values recognized
-// are kept, sections of the same device are merged, and a section without
-// any valid key is dropped.
+// The options of a device without a [Device] section of its own, as one that
+// joins a replay, once the configuration was read: as a device of options
+// gets them
+nvtop_interface_gpu_opts interface_options_device_defaults(const nvtop_interface_option *options, struct gpu_info *gpu);
+
+// The devices of options are first reset to the defaults of nvtop, with the
+// plots of their backend. Then each of their options comes from their
+// [Device] section, else from the [Device] section without Pdev, else stays
+// at the default of nvtop. With foreign_devices, the devices of options have
+// no [Device] section of their own, and Monitor of the section without Pdev
+// does not apply to them. The section without Pdev, and the [Device]
+// sections of devices that are not among those of options, or all of them
+// with foreign_devices, are kept to be saved back. All are read alike: only
+// the keys and values recognized are kept, sections of the same device are
+// merged, and a section without any valid key is dropped.
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
+
+// Show or hide a plot on all the devices of options, keeping their other
+// plots, as the setup window does for all GPUs. Unless foreign_devices, the
+// plots of the [Device] section without Pdev get the same change, so that the
+// devices whose plots are then those of the defaults follow them when saved.
+void interface_options_change_plot_of_all_devices(nvtop_interface_option *options, unsigned num_devices,
+                                                  enum plot_information plot, bool shown);
 
 // Remember the options as the configuration gave them, before the command
 // line changes some for the run

@@ -101,21 +101,6 @@ static const char helpstring[] = "Usage: nvtop [options]\n"
 
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
-// Backends that provide HVX/HMX metrics get the NPU-specific default plots.
-// Static info is not populated yet here, so match the gpu_vendor .name of
-// extract_npuinfo_qualcomm.c and extract_npuinfo_qaic.c.
-static const char *const npu_plot_vendor_names[] = {"QCOM-NPU", "Qualcomm Cloud AI"};
-
-bool vendor_uses_npu_plots(const char *vendor_name) {
-  if (!vendor_name)
-    return false;
-  for (size_t i = 0; i < sizeof(npu_plot_vendor_names) / sizeof(npu_plot_vendor_names[0]); ++i) {
-    if (strcmp(vendor_name, npu_plot_vendor_names[i]) == 0)
-      return true;
-  }
-  return false;
-}
-
 // Long-only options take a value past any short option character
 enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW, OPT_NO_FUNCTION_BAR };
 
@@ -377,19 +362,6 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
   // The [Device] sections of the configuration are those of this machine
   allDevicesOptions->foreign_devices = cli->replay_path != NULL;
   load_interface_options_from_config_file(allDevCount, allDevicesOptions);
-  struct gpu_info *dev;
-  unsigned dev_idx = 0;
-  list_for_each_entry(dev, monitoredGpus, list) {
-    // Nothing specified in the file
-    if (!plot_isset_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw)) {
-      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
-          vendor_uses_npu_plots(gpuinfo_vendor_name(dev)) ? plot_npu_default_draw_info() : plot_default_draw_info();
-    } else {
-      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
-          plot_remove_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw);
-    }
-    dev_idx++;
-  }
   if (!process_is_field_displayed(process_field_count, allDevicesOptions->process_fields_displayed)) {
     allDevicesOptions->process_fields_displayed = process_default_displayed_field();
   } else {

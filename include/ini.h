@@ -11,6 +11,9 @@ https://github.com/benhoyt/inih
 
 */
 
+/* nvtop: changed from inih r63, see the "nvtop" comments and the list at the
+   top of src/ini.c. */
+
 #ifndef INI_H
 #define INI_H
 
@@ -82,6 +85,13 @@ INI_API int ini_parse(const char *filename, ini_handler handler, void *user);
    close the file when it's finished -- the caller must do that. */
 INI_API int ini_parse_file(FILE *file, ini_handler handler, void *user);
 
+/* nvtop: like ini_parse_file(), and also calls handler with NULL name and value at
+   the start of each section, and with NULL name and an empty value for each
+   line rejected as invalid in the current section. A section header without
+   ']' starts an unnamed section, with the empty name, rather than give the
+   keys that follow to the previous section. */
+INI_API int ini_parse_file_notify_sections(FILE *file, ini_handler handler, void *user);
+
 /* Same as ini_parse(), but takes an ini_reader function pointer instead of
    filename. Used for implementing custom or string-based I/O (see also
    ini_parse_string). */
@@ -99,9 +109,12 @@ INI_API int ini_parse_string_length(const char *string, size_t length, ini_handl
 
 /* Nonzero to allow multi-line value parsing, in the style of Python's
    configparser. If allowed, ini_parse() will call the handler with the same
-   name for each subsequent line parsed. */
+   name for each subsequent line parsed.
+   nvtop: off, upstream 1. None of its values spans lines, and an indented key
+   of a configuration edited by hand is then read as a key rather than as the
+   value of the previous one. */
 #ifndef INI_ALLOW_MULTILINE
-#define INI_ALLOW_MULTILINE 1
+#define INI_ALLOW_MULTILINE 0
 #endif
 
 /* Nonzero to allow a UTF-8 BOM sequence (0xEF 0xBB 0xBF) at the start of
@@ -134,7 +147,7 @@ INI_API int ini_parse_string_length(const char *string, size_t length, ini_handl
 /* Maximum line length for any line in INI file (stack or heap). Note that
    this must be 3 more than the longest line (due to '\r', '\n', and '\0'). */
 #ifndef INI_MAX_LINE
-/* Room for nvtop's 255-character hidden-user list plus its option name. */
+/* nvtop: upstream 200, room for nvtop's 255-character hidden-user list plus its option name. */
 #define INI_MAX_LINE 512
 #endif
 

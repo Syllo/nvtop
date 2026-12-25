@@ -92,6 +92,7 @@ Each entry of `devices` is an object with the following keys.
 | `device_architecture` | string |
 | `vendor` | string, the backend that reports the device (`"NVIDIA"`, `"AMD"`, ...) |
 | `processing_unit` | `"GPU"`, `"NPU"`, `"PPU"` or `"HPU"` |
+| `default_charts` | list of the metrics the device charts show by default, named as `ShownInfo` in the configuration file (`"gpuRate"`, `"hvxUtilRate"`, ...); only when the backend chooses them, otherwise nvtop's defaults apply |
 | `memory_type` | string, such as `"GDDR6"` |
 | `pci` | string, the PCI address (`"0000:01:00.0"`); not for devices that are not on a PCI bus |
 | `integrated_graphics` | boolean: the device is part of the processor or the SoC. Without `fan_speed` or `fan_rpm`, it relies on system cooling |
