@@ -1086,6 +1086,32 @@ static char *interface_options_text(unsigned dev_count, const nvtop_interface_op
   return text;
 }
 
+static plot_info_to_draw changed_plot(plot_info_to_draw to_draw, enum plot_information plot, bool shown) {
+  return shown ? plot_add_draw_info(plot, to_draw) : plot_remove_draw_info(plot, to_draw);
+}
+
+void interface_options_change_plot_of_all_devices(nvtop_interface_option *options, unsigned num_devices,
+                                                  enum plot_information plot, bool shown) {
+  for (unsigned i = 0; i < num_devices; ++i)
+    options->gpu_specific_opts[i].to_draw = changed_plot(options->gpu_specific_opts[i].to_draw, plot, shown);
+  struct nvtop_config_state *state = options->config_state;
+  if (options->foreign_devices || !state)
+    return;
+  // The defaults get the same change, starting from those of nvtop when the
+  // configuration has none
+  struct nvtop_config_kept_section *defaults = &state->default_device;
+  plot_info_to_draw default_plots = defaults->keys.plots ? defaults->options.to_draw : plot_default_draw_info();
+  default_plots = changed_plot(default_plots, plot, shown);
+  // Back to the plots of nvtop, the configuration has no default plots again,
+  // so that each device has those of its backend, as an NPU. Hiding a plot
+  // that only the backends of some devices show by default, as HVX with only
+  // NPUs monitored, is taken alike: the devices present get it as their own
+  // change, and a device seen later still shows it. Not worth a default per
+  // kind of device for now.
+  defaults->keys.plots = default_plots != plot_default_draw_info();
+  defaults->options.to_draw = defaults->keys.plots ? default_plots : 0;
+}
+
 void interface_options_keep_configuration(unsigned num_devices, nvtop_interface_option *options) {
   struct nvtop_config_state *state = config_state(options);
   free(state->configuration.gpu_specific_opts);

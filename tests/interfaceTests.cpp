@@ -1931,11 +1931,11 @@ static std::string saved_device_sections(const char *config_path) {
   return first == std::string::npos ? std::string() : saved.substr(first);
 }
 
-// A run of nvtop on the devices of these addresses: the configuration is
-// loaded and kept as nvtop does, change is applied as in the setup window,
-// then the configuration is saved
+// A run of nvtop on the devices of these addresses, those of a replay when
+// foreign: the configuration is loaded and kept as nvtop does, change is
+// applied as in the setup window, then the configuration is saved
 template <typename Change>
-static void run_with_devices(char *config_path, std::vector<const char *> pdevs, Change change) {
+static void run_with_devices(char *config_path, std::vector<const char *> pdevs, Change change, bool foreign = false) {
   std::vector<struct gpu_info> gpus(pdevs.size());
   LIST_HEAD(devices);
   for (size_t i = 0; i < pdevs.size(); ++i) {
@@ -1945,6 +1945,7 @@ static void run_with_devices(char *config_path, std::vector<const char *> pdevs,
   unsigned count = pdevs.size();
   nvtop_interface_option options = {};
   alloc_interface_options_internals(config_path, count, &devices, &options);
+  options.foreign_devices = foreign;
   load_interface_options_from_config_file(count, &options);
   options.process_fields_displayed = process_default_displayed_field();
   interface_options_keep_configuration(count, &options);
@@ -2075,6 +2076,88 @@ TEST(InterfaceOptions, SetupChangesAreSavedAsDifferences) {
     options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
   });
   EXPECT_EQ(saved_device_sections(config_path), "");
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// Showing or hiding a plot for all devices in the setup window makes the same
+// change to the defaults: the devices whose plots are then the defaults lose
+// their own, and the others keep theirs. A replay leaves the defaults alone.
+TEST(InterfaceOptions, PlotOfAllDevicesChangesTheDefaults) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nPdev = 0000:02:00.0\nShownInfo = gpuRate\nShownInfo = fanSpeed\n", config);
+  fclose(config);
+  std::vector<const char *> pdevs = {"0000:01:00.0", "0000:02:00.0"};
+  auto change_all = [](unsigned count, enum plot_information plot, bool shown) {
+    return [count, plot, shown](nvtop_interface_option &options) {
+      interface_options_change_plot_of_all_devices(&options, count, plot, shown);
+    };
+  };
+
+  // From the defaults of nvtop
+  run_with_devices(config_path, pdevs, change_all(2, plot_gpu_temperature, true));
+  EXPECT_EQ(saved_device_sections(config_path),
+            "\n[Device]\nShownInfo = gpuRate\nShownInfo = gpuMemRate\nShownInfo = temperature\n\n"
+            "[Device]\nPdev = 0000:02:00.0\nShownInfo = gpuRate\nShownInfo = temperature\nShownInfo = fanSpeed\n");
+  run_with_devices(config_path, pdevs, change_all(2, plot_gpu_mem_rate, false));
+  EXPECT_EQ(saved_device_sections(config_path),
+            "\n[Device]\nShownInfo = gpuRate\nShownInfo = temperature\n\n"
+            "[Device]\nPdev = 0000:02:00.0\nShownInfo = gpuRate\nShownInfo = temperature\nShownInfo = fanSpeed\n");
+  // The second device now has the plots of the defaults
+  run_with_devices(config_path, pdevs, change_all(2, plot_fan_speed, false));
+  const std::string defaults_only = "\n[Device]\nShownInfo = gpuRate\nShownInfo = temperature\n";
+  EXPECT_EQ(saved_device_sections(config_path), defaults_only);
+
+  run_with_devices(config_path, {"0000:05:00.0"}, change_all(1, plot_fan_speed, true), true);
+  EXPECT_EQ(saved_device_sections(config_path), defaults_only);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+static const enum plot_information *npu_default_plots(const struct gpu_info *, unsigned *count) {
+  static const enum plot_information plots[] = {plot_gpu_rate, plot_gpu_mem_rate, plot_hvx_util_rate,
+                                                plot_hmx_util_rate};
+  *count = sizeof(plots) / sizeof(*plots);
+  return plots;
+}
+
+// Undoing a change of a plot for all devices leaves the configuration without
+// default plots, so that each device, as an NPU, inherits its own again.
+
+TEST(InterfaceOptions, UndoingPlotOfAllDevicesKeepsImplicitDefaults) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  // A GPU, then an NPU
+  struct gpu_vendor npu_vendor = {};
+  npu_vendor.default_plots = npu_default_plots;
+  gpus[1].vendor = &npu_vendor;
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  load_interface_options_from_config_file(2, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_options_keep_configuration(2, &options);
+  interface_options_keep_command_line(2, &options);
+  interface_options_change_plot_of_all_devices(&options, 2, plot_gpu_temperature, true);
+  interface_options_change_plot_of_all_devices(&options, 2, plot_gpu_temperature, false);
+  EXPECT_EQ(options.gpu_specific_opts[0].to_draw, plot_default_draw_info());
+  EXPECT_EQ(options.gpu_specific_opts[1].to_draw, npu_default_draw_info());
+  ASSERT_TRUE(save_interface_options_to_config_file(2, &options));
+  free_interface_options_internals(&options);
+  // Nothing changed: the file is not written
+  struct stat config_stat;
+  ASSERT_EQ(stat(config_path, &config_stat), 0);
+  EXPECT_EQ(config_stat.st_size, 0);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 

@@ -414,6 +414,8 @@ options it sets for its device only.
 A replay applies the defaults, except \fBMonitor\fR, to the devices it shows.
 Saving writes for a device only the options that differ from the defaults.
 Comments and unknown options are not kept when the file is saved.
+Turning a chart on or off for all GPUs in the setup window also changes the
+default charts, except in a replay.
 
 .SH ENVIRONMENT
 .TP

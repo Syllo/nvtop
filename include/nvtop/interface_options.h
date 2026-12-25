@@ -179,6 +179,13 @@ nvtop_interface_gpu_opts interface_options_device_defaults(const nvtop_interface
 // merged, and a section without any valid key is dropped.
 bool load_interface_options_from_config_file(unsigned num_devices, nvtop_interface_option *options);
 
+// Show or hide a plot on all the devices of options, keeping their other
+// plots, as the setup window does for all GPUs. Unless foreign_devices, the
+// plots of the [Device] section without Pdev get the same change, so that the
+// devices whose plots are then those of the defaults follow them when saved.
+void interface_options_change_plot_of_all_devices(nvtop_interface_option *options, unsigned num_devices,
+                                                  enum plot_information plot, bool shown);
+
 // Remember the options as the configuration gave them, before the command
 // line changes some for the run
 void interface_options_keep_configuration(unsigned num_devices, nvtop_interface_option *options);

@@ -2202,7 +2202,7 @@ static bool check_setup_sections_scroll(void) {
   window_row(setup->split[1], 0, line, sizeof(line));
   CHECK(strstr(line, "Metric Displayed in Graph"));
   window_row(setup->split[1], 1, line, sizeof(line));
-  CHECK(strstr(line, "Maximum of 4 metrics"));
+  CHECK(strstr(line, "Max 4 metrics per GPU and in defaults"));
   window_row(setup->split[1], getmaxy(setup->split[1]) - 1, line, sizeof(line));
   CHECK(strstr(line, "HMX utilization rate"));
 

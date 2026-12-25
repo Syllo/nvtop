@@ -929,7 +929,7 @@ static void draw_setup_window_chart(unsigned devices_count, struct list_head *de
     getyx(value_list_win, tmp, cur_col);
     mvwchgat(value_list_win, 0, cur_col, maxcols - cur_col, A_STANDOUT, green_color, NULL);
     wattr_set(value_list_win, A_NORMAL, magenta_color, NULL);
-    mvwprintw(value_list_win, 1, 0, "Maximum of 4 metrics per GPU");
+    mvwprintw(value_list_win, 1, 0, "Max 4 metrics per GPU and in defaults");
     wstandend(value_list_win);
 
     for (enum plot_information i = plot_gpu_rate; i < plot_information_count; ++i) {
@@ -1656,19 +1656,12 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             for (unsigned j = 0; j < interface->monitored_dev_count; ++j) {
               draw_intersection = draw_intersection & interface->options.gpu_specific_opts[j].to_draw;
             }
-            if (plot_isset_draw_info(interface->setup_win.options_selected[1], draw_intersection)) {
-              for (unsigned i = 0; i < interface->monitored_dev_count; ++i) {
-                interface->options.gpu_specific_opts[i].to_draw = plot_remove_draw_info(
-                    interface->setup_win.options_selected[1], interface->options.gpu_specific_opts[i].to_draw);
-                interface_ring_buffer_empty(&interface->saved_data_ring, i);
-              }
-            } else {
-              for (unsigned i = 0; i < interface->monitored_dev_count; ++i) {
-                interface->options.gpu_specific_opts[i].to_draw = plot_add_draw_info(
-                    interface->setup_win.options_selected[1], interface->options.gpu_specific_opts[i].to_draw);
-                interface_ring_buffer_empty(&interface->saved_data_ring, i);
-              }
-            }
+            // Unmonitored GPUs get the change too
+            interface_options_change_plot_of_all_devices(
+                &interface->options, interface->total_dev_count, interface->setup_win.options_selected[1],
+                !plot_isset_draw_info(interface->setup_win.options_selected[1], draw_intersection));
+            for (unsigned i = 0; i < interface->monitored_dev_count; ++i)
+              interface_ring_buffer_empty(&interface->saved_data_ring, i);
           }
           if (interface->setup_win.options_selected[0] > setup_chart_all_gpu &&
               interface->setup_win.options_selected[1] == plot_information_count) {

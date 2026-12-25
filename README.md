@@ -321,6 +321,9 @@ When nvtop saves the file, it only writes the GPU settings that differ from
 the defaults, so your GPUs keep following the defaults you edit. Comments and
 unknown options are not kept.
 
+In the setup window (F2), turning a chart on or off under "Displayed all GPUs"
+also changes the default charts, except in a replay.
+
 ![NVTOP Setup Window](screenshot/Nvtop-config.png)
 
 For command-line help and the full manual:
