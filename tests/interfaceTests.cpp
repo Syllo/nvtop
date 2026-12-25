@@ -1759,6 +1759,72 @@ TEST(InterfaceOptions, IniLineFillingBufferFollowedByNul) {
   EXPECT_EQ(std::remove(path), 0);
 }
 
+static int record_ini_events(void *user, const char *section, const char *name, const char *value) {
+  auto *events = static_cast<std::vector<std::string> *>(user);
+  if (!name)
+    events->push_back(std::string(value ? "rejected:" : "section:") + section);
+  else
+    events->push_back(std::string(section) + "." + name + "=" + value);
+  return 1;
+}
+
+static int reject_ini_sections(void *, const char *, const char *name, const char *) { return name != nullptr; }
+
+TEST(InterfaceOptions, IniSectionNotifications) {
+  char path[] = "/tmp/interface-ini-sections-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_NE(fd, -1);
+  FILE *file = fdopen(fd, "w");
+  ASSERT_NE(file, nullptr);
+  fputs("[First]\nA = 1\n\n[Second]\n[Second]\nB = 2\n\n[Broken\nC = 3\n", file);
+  fclose(file);
+
+  file = fopen(path, "r");
+  ASSERT_NE(file, nullptr);
+  std::vector<std::string> events;
+  EXPECT_EQ(ini_parse_file_notify_sections(file, record_ini_events, &events), 8);
+  fclose(file);
+  // The keys after a header without ']' belong to an unnamed section.
+  const std::vector<std::string> expected = {"section:First", "First.A=1", "section:Second", "section:Second",
+                                             "Second.B=2",    "section:",  "rejected:",      ".C=3"};
+  EXPECT_EQ(events, expected);
+
+  // Ordinary parsing keeps calling only for values, in the previous section as
+  // upstream does.
+  file = fopen(path, "r");
+  ASSERT_NE(file, nullptr);
+  std::vector<std::string> plain_events;
+  EXPECT_EQ(ini_parse_file(file, record_ini_events, &plain_events), 8);
+  fclose(file);
+  const std::vector<std::string> expected_plain = {"First.A=1", "Second.B=2", "Second.C=3"};
+  EXPECT_EQ(plain_events, expected_plain);
+
+  // An error from a section notification is reported at its line.
+  file = fopen(path, "r");
+  ASSERT_NE(file, nullptr);
+  EXPECT_EQ(ini_parse_file_notify_sections(file, reject_ini_sections, nullptr), 1);
+  fclose(file);
+  EXPECT_EQ(std::remove(path), 0);
+}
+
+// A start-of-line comment longer than the parser's buffer is skipped, and is
+// not an error, but blanks filling the buffer may hide a key.
+TEST(InterfaceOptions, IniOverlongCommentIsSkipped) {
+  const std::string comment = std::string(600, ';');
+  for (const std::string &line : {comment, "  # " + comment}) {
+    SCOPED_TRACE(line.substr(0, 4));
+    std::vector<std::string> events;
+    EXPECT_EQ(ini_parse_string(("[S]\n" + line + "\nA = 1\n").c_str(), record_ini_events, &events), 0);
+    const std::vector<std::string> expected = {"S.A=1"};
+    EXPECT_EQ(events, expected);
+  }
+  std::vector<std::string> events;
+  const std::string hidden_key = std::string(INI_MAX_LINE, ' ') + "B = 2";
+  EXPECT_EQ(ini_parse_string(("[S]\n" + hidden_key + "\nA = 1\n").c_str(), record_ini_events, &events), 2);
+  const std::vector<std::string> expected = {"S.A=1"};
+  EXPECT_EQ(events, expected);
+}
+
 TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   char config_path[] = "/tmp/interface-cli-filters-XXXXXX";
   int fd = mkstemp(config_path);
