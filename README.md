@@ -291,6 +291,36 @@ The settings of GPUs that are not present are kept, and a replay leaves those
 of the local GPUs untouched. Snapshot modes (`-s` and `-l`) and the layout
 preview do not save interface preferences.
 
+The setup window (F2) is the usual way to change preferences, and nvtop keeps
+the file up to date. You can also edit the configuration file by hand. Each
+GPU setting comes from the first of these that sets it:
+
+1. The GPU's own `[Device]` section, the one with its `Pdev = ...` address.
+2. The `[Device]` section without a `Pdev` line: the defaults for all GPUs.
+3. The defaults of nvtop.
+
+For example:
+
+```ini
+[Device]
+ShownInfo = gpuRate
+ShownInfo = gpuMemRate
+
+[Device]
+Pdev = 0000:01:00.0
+Monitor = false
+```
+
+Every GPU shows the GPU and memory usage charts. The GPU at `0000:01:00.0` is
+not monitored, and its other settings still come from the defaults. Because
+the defaults have no address, the same file works on other machines, and new
+GPUs get them too. A replay (`-R`) applies the defaults to the devices it
+shows, except `Monitor`: all of them stay shown.
+
+When nvtop saves the file, it only writes the GPU settings that differ from
+the defaults, so your GPUs keep following the defaults you edit. Comments and
+unknown options are not kept.
+
 ![NVTOP Setup Window](screenshot/Nvtop-config.png)
 
 For command-line help and the full manual:

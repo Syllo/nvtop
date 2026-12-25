@@ -1187,8 +1187,7 @@ TEST(InterfaceOptions, PanelVisibilityConfigPreservesMetrics) {
     EXPECT_EQ(options.hide_plots, bool(mask & 2));
     EXPECT_EQ(options.hide_processes_list, bool(mask & 4));
     EXPECT_EQ(options.plot_legend_values, bool(mask & 8));
-    EXPECT_EQ(plot_remove_draw_info(plot_information_count, options.gpu_specific_opts[0].to_draw),
-              plot_default_draw_info());
+    EXPECT_EQ(options.gpu_specific_opts[0].to_draw, plot_default_draw_info());
   }
   FILE *config = fopen(config_path, "w");
   ASSERT_NE(config, nullptr);
@@ -1296,6 +1295,8 @@ TEST(InterfaceOptions, DynamicMemoryUnitsConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_TRUE(options.dynamic_memory_units);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1423,8 +1424,8 @@ TEST(InterfaceOptions, RunOnlyChangesOfDevicesAndFilters) {
 
 // The [Device] sections of the devices not loaded are saved back, and with
 // foreign devices (replay) none is applied nor replaced. They are parsed as
-// those of the devices loaded: invalid values are dropped, as is a section
-// without any valid key, and one that chose no plots does not get some.
+// those of the devices loaded, and written back with only their valid keys:
+// a section without any is dropped.
 static const char other_devices_config[] =
     "[Device]\nPdev = 0000:01:00.0\nMonitor = false\n\n"
     "[Device]\nPdev = 0000:02:00.0\nMonitor = false\nShownInfo = temperature\nShownInfo = bogus\n\n"
@@ -1467,18 +1468,15 @@ TEST(InterfaceOptions, OtherDeviceSectionsAreKept) {
     std::ifstream saved_file(config_path);
     std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
     EXPECT_NE(saved.find("Pdev = 0000:01:00.0\nMonitor = false\n"), std::string::npos);
-    EXPECT_NE(saved.find("Pdev = 0000:02:00.0\nMonitor = false\nShowSystemMemory = false\nShownInfo = temperature\n"),
-              std::string::npos);
+    EXPECT_NE(saved.find("Pdev = 0000:02:00.0\nMonitor = false\nShownInfo = temperature\n\n"), std::string::npos);
     EXPECT_EQ(saved.find("bogus"), std::string::npos);
     EXPECT_EQ(saved.find("0000:03:00.0"), std::string::npos);
-    EXPECT_NE(saved.find("Pdev = 0000:05:00.0\nMonitor = false\nShowSystemMemory = false\nShownInfo = temperature\n"
-                         "ShownInfo = fanSpeed\n"),
+    EXPECT_NE(saved.find("Pdev = 0000:05:00.0\nMonitor = false\nShownInfo = temperature\nShownInfo = fanSpeed\n\n"),
               std::string::npos);
-    EXPECT_NE(saved.find("Pdev = 0000:06:00.0\nMonitor = true\nShowSystemMemory = true\nShownInfo = none\n"),
-              std::string::npos);
+    EXPECT_NE(saved.find("Pdev = 0000:06:00.0\nShowSystemMemory = true\nShownInfo = none\n\n"), std::string::npos);
     EXPECT_EQ(saved.find("too.long"), std::string::npos);
-    // Last, and without plots
-    const std::string last = "Pdev = 0000:04:00.0\nMonitor = false\nShowSystemMemory = false\n";
+    // Last, and only with its key
+    const std::string last = "\n[Device]\nPdev = 0000:04:00.0\nMonitor = false\n";
     ASSERT_GE(saved.size(), last.size()) << saved;
     EXPECT_EQ(saved.compare(saved.size() - last.size(), last.size(), last), 0) << saved;
     size_t sections = 0;
@@ -1510,6 +1508,687 @@ TEST(InterfaceOptions, OtherDeviceSectionsAreKept) {
     std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
     EXPECT_EQ(saved, other_devices_config);
   }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A [Device] section without Pdev sets the options of the loaded devices that
+// their own section does not set.
+TEST(InterfaceOptions, DefaultDeviceSectionAppliesToUnmatchedDevices) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\nShowSystemMemory = true\nShownInfo = temperature\nShownInfo = fanSpeed\n\n"
+        "[Device]\nPdev = 0000:01:00.0\nMonitor = true\n\n"
+        "[Device]\nPdev = 0000:03:00.0\n",
+        config);
+  fclose(config);
+
+  struct gpu_info gpus[3] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  snprintf(gpus[2].pdev, sizeof(gpus[2].pdev), "0000:03:00.0");
+  LIST_HEAD(devices);
+  for (auto &gpu : gpus)
+    list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 3, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(3, &options));
+  // The Pdev section sets Monitor, the default section the other options
+  EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+  // The other devices get all the defaults, also with a section of only Pdev
+  EXPECT_TRUE(options.gpu_specific_opts[1].doNotMonitor);
+  EXPECT_TRUE(options.gpu_specific_opts[2].doNotMonitor);
+  for (const auto &gpu_opts :
+       {options.gpu_specific_opts[0], options.gpu_specific_opts[1], options.gpu_specific_opts[2]}) {
+    EXPECT_TRUE(gpu_opts.show_system_memory);
+    EXPECT_EQ(gpu_opts.to_draw, (1 << plot_gpu_temperature) | (1 << plot_fan_speed));
+  }
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// Default sections are merged and apply whatever their place in the file.
+TEST(InterfaceOptions, DefaultDeviceSectionOrderAndMerging) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nPdev = 0000:01:00.0\nMonitor = true\n\n"
+        "[Device]\nMonitor = false\nShowSystemMemory = true\n\n"
+        "[Device]\nShownInfo = gpuRate\n",
+        config);
+  fclose(config);
+
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+  EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_TRUE(options.gpu_specific_opts[1].doNotMonitor);
+  for (unsigned i = 0; i < 2; ++i) {
+    EXPECT_TRUE(options.gpu_specific_opts[i].show_system_memory);
+    EXPECT_EQ(options.gpu_specific_opts[i].to_draw, 1 << plot_gpu_rate);
+  }
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The default section is kept when saving, and still applies to a device that
+// was not present when the run saved the configuration.
+TEST(InterfaceOptions, DefaultDeviceSectionIsSavedForNewDevices) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\nShowSystemMemory = true\nShownInfo = temperature\n", config);
+  fclose(config);
+
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_options_keep_configuration(1, &options);
+  interface_options_keep_command_line(1, &options);
+  // Monitor the device in the setup window, against the default
+  nvtop_interface_option before = interface_options_before_setup_change(1, &options);
+  options.gpu_specific_opts[0].doNotMonitor = false;
+  interface_options_note_setup_change(1, &before, &options);
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  // Only the option that differs from the default
+  const std::string devices_text = "\n[Device]\nMonitor = false\nShowSystemMemory = true\nShownInfo = temperature\n\n"
+                                   "[Device]\nPdev = 0000:01:00.0\nMonitor = true\n";
+  ASSERT_GE(saved.size(), devices_text.size()) << saved;
+  EXPECT_EQ(saved.compare(saved.size() - devices_text.size(), devices_text.size(), devices_text), 0) << saved;
+
+  // A device without its own section still gets the default
+  struct gpu_info loaded_gpus[2] = {};
+  snprintf(loaded_gpus[0].pdev, sizeof(loaded_gpus[0].pdev), "0000:01:00.0");
+  snprintf(loaded_gpus[1].pdev, sizeof(loaded_gpus[1].pdev), "0000:03:00.0");
+  LIST_HEAD(loaded_devices);
+  list_add_tail(&loaded_gpus[0].list, &loaded_devices);
+  list_add_tail(&loaded_gpus[1].list, &loaded_devices);
+  nvtop_interface_option loaded = {};
+  alloc_interface_options_internals(config_path, 2, &loaded_devices, &loaded);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &loaded));
+  EXPECT_FALSE(loaded.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_TRUE(loaded.gpu_specific_opts[0].show_system_memory);
+  EXPECT_TRUE(loaded.gpu_specific_opts[1].doNotMonitor);
+  EXPECT_TRUE(loaded.gpu_specific_opts[1].show_system_memory);
+  EXPECT_TRUE(plot_isset_draw_info(plot_gpu_temperature, loaded.gpu_specific_opts[1].to_draw));
+
+  free_interface_options_internals(&options);
+  free_interface_options_internals(&loaded);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The default section applies to foreign devices, those shown from the start
+// and those joining a replay, except Monitor, and it is saved back. The
+// sections with a Pdev do not apply to them.
+TEST(InterfaceOptions, DefaultDeviceSectionWithForeignDevices) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\nShowSystemMemory = true\nShownInfo = temperature\n\n"
+        "[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = false\nShownInfo = fanSpeed\n",
+        config);
+  fclose(config);
+
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.foreign_devices = true;
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  struct gpu_info joining = {};
+  snprintf(joining.pdev, sizeof(joining.pdev), "0000:01:00.0");
+  for (const nvtop_interface_gpu_opts &gpu_opts :
+       {options.gpu_specific_opts[0], interface_options_device_defaults(&options, &joining)}) {
+    EXPECT_FALSE(gpu_opts.doNotMonitor);
+    EXPECT_TRUE(gpu_opts.show_system_memory);
+    EXPECT_EQ(gpu_opts.to_draw, 1 << plot_gpu_temperature);
+  }
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  const std::string devices_text = "\n[Device]\nMonitor = false\nShowSystemMemory = true\nShownInfo = temperature\n\n"
+                                   "[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = false\nShownInfo = fanSpeed\n";
+  ASSERT_GE(saved.size(), devices_text.size()) << saved;
+  EXPECT_EQ(saved.compare(saved.size() - devices_text.size(), devices_text.size(), devices_text), 0) << saved;
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A default section without a valid key is not applied nor saved.
+TEST(InterfaceOptions, InvalidDefaultDeviceSectionIsDropped) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = maybe\nUnknown = value\n", config);
+  fclose(config);
+
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_FALSE(options.gpu_specific_opts[0].show_system_memory);
+  EXPECT_EQ(options.gpu_specific_opts[0].to_draw, plot_default_draw_info());
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  EXPECT_EQ(saved.find("Unknown = value"), std::string::npos) << saved;
+  // Nor is the device, at the defaults of nvtop
+  EXPECT_EQ(saved.find("[Device]"), std::string::npos) << saved;
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A Pdev anywhere in a [Device] section makes the whole section specific,
+// including the keys before it.
+TEST(InterfaceOptions, DeviceSectionWithPdevNotFirst) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\nPdev = 0000:01:00.0\nShowSystemMemory = true\n\n"
+        "[Device]\nPdev = 0000:02:00.0\nMonitor = true\n",
+        config);
+  fclose(config);
+
+  struct gpu_info gpus[3] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  snprintf(gpus[2].pdev, sizeof(gpus[2].pdev), "0000:03:00.0");
+  LIST_HEAD(devices);
+  for (auto &gpu : gpus)
+    list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 3, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(3, &options));
+  EXPECT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_TRUE(options.gpu_specific_opts[0].show_system_memory);
+  EXPECT_EQ(options.gpu_specific_opts[0].to_draw, plot_default_draw_info());
+  EXPECT_FALSE(options.gpu_specific_opts[1].doNotMonitor);
+  EXPECT_FALSE(options.gpu_specific_opts[1].show_system_memory);
+  EXPECT_EQ(options.gpu_specific_opts[1].to_draw, plot_default_draw_info());
+  // The early key did not leak into a default section
+  EXPECT_FALSE(options.gpu_specific_opts[2].doNotMonitor);
+  EXPECT_FALSE(options.gpu_specific_opts[2].show_system_memory);
+  EXPECT_EQ(options.gpu_specific_opts[2].to_draw, plot_default_draw_info());
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A default section only writes back the keys it held, including ShownInfo.
+TEST(InterfaceOptions, PartialDefaultDeviceSectionIsSavedAsWritten) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  const struct {
+    const char *config_text;
+    const char *saved_default;
+    bool monitor;
+    bool system_memory;
+    bool no_plots;
+  } cases[] = {
+      {"[Device]\nMonitor = false\n", "\n[Device]\nMonitor = false\n", true, false, false},
+      {"[Device]\nShowSystemMemory = true\n", "\n[Device]\nShowSystemMemory = true\n", false, true, false},
+      {"[Device]\nShownInfo = none\n", "\n[Device]\nShownInfo = none\n", false, false, true},
+  };
+  for (const auto &entry : cases) {
+    SCOPED_TRACE(entry.config_text);
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fputs(entry.config_text, config);
+    fclose(config);
+    struct gpu_info gpu = {};
+    snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+    LIST_HEAD(devices);
+    list_add_tail(&gpu.list, &devices);
+    nvtop_interface_option options = {};
+    alloc_interface_options_internals(config_path, 1, &devices, &options);
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+    EXPECT_EQ(options.gpu_specific_opts[0].doNotMonitor, entry.monitor);
+    EXPECT_EQ(options.gpu_specific_opts[0].show_system_memory, entry.system_memory);
+    // A chosen "none" shows no plot, otherwise the device has those of nvtop
+    EXPECT_EQ(options.gpu_specific_opts[0].to_draw, entry.no_plots ? 0 : plot_default_draw_info());
+    options.process_fields_displayed = process_default_displayed_field();
+    ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+    std::ifstream saved_file(config_path);
+    std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+    // Last: the device follows it
+    const std::string saved_default = entry.saved_default;
+    ASSERT_GE(saved.size(), saved_default.size()) << saved;
+    EXPECT_EQ(saved.compare(saved.size() - saved_default.size(), saved_default.size(), saved_default), 0) << saved;
+    free_interface_options_internals(&options);
+
+    nvtop_interface_option loaded = {};
+    alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &loaded));
+    EXPECT_EQ(loaded.gpu_specific_opts[0].doNotMonitor, entry.monitor);
+    EXPECT_EQ(loaded.gpu_specific_opts[0].show_system_memory, entry.system_memory);
+    EXPECT_EQ(loaded.gpu_specific_opts[0].to_draw, entry.no_plots ? 0 : plot_default_draw_info());
+    free_interface_options_internals(&loaded);
+  }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The default section is saved before the loaded and absent device sections,
+// and applies only to the local loaded devices without their own section.
+TEST(InterfaceOptions, DefaultDeviceSectionWithOtherDevices) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  const char config_text[] = "[Device]\nMonitor = false\n\n"
+                             "[Device]\nPdev = 0000:01:00.0\nMonitor = true\n\n"
+                             "[Device]\nPdev = 0000:09:00.0\nShowSystemMemory = true\n";
+  for (bool foreign : {false, true}) {
+    SCOPED_TRACE(foreign ? "foreign" : "local");
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fputs(config_text, config);
+    fclose(config);
+    struct gpu_info gpu = {};
+    snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+    LIST_HEAD(devices);
+    list_add_tail(&gpu.list, &devices);
+    nvtop_interface_option options = {};
+    alloc_interface_options_internals(config_path, 1, &devices, &options);
+    options.foreign_devices = foreign;
+    ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+    EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+    EXPECT_FALSE(options.gpu_specific_opts[0].show_system_memory);
+    options.process_fields_displayed = process_default_displayed_field();
+    ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+    std::ifstream saved_file(config_path);
+    std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+    // The same either way: the loaded device only differs from the default
+    // by the option of its section
+    const std::string expected = "\n[Device]\nMonitor = false\n\n[Device]\nPdev = 0000:01:00.0\nMonitor = true\n\n"
+                                 "[Device]\nPdev = 0000:09:00.0\nShowSystemMemory = true\n";
+    ASSERT_GE(saved.size(), expected.size()) << saved;
+    EXPECT_EQ(saved.compare(saved.size() - expected.size(), expected.size(), expected), 0) << saved;
+    free_interface_options_internals(&options);
+  }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A default section at the end of the file needs no trailing newline, and
+// duplicate ShownInfo values across default sections merge as a set.
+TEST(InterfaceOptions, DefaultDeviceSectionAtEofAndDuplicateShownInfo) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false", config);
+  fclose(config);
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  free_interface_options_internals(&options);
+
+  config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nShownInfo = gpuRate\nShownInfo = gpuRate\n\n"
+        "[Device]\nShownInfo = temperature\nShownInfo = gpuRate\n",
+        config);
+  fclose(config);
+  options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_EQ(options.gpu_specific_opts[0].to_draw, (1 << plot_gpu_rate) | (1 << plot_gpu_temperature));
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A default section removed from the file is not reused from the previous load.
+TEST(InterfaceOptions, RemovedDefaultDeviceSectionIsNotReused) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\n", config);
+  fclose(config);
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  ASSERT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[GeneralOption]\nUseColor = true\n", config);
+  fclose(config);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(save_interface_options_to_config_file(1, &options));
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  // The device is back at the defaults of nvtop
+  EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_EQ(saved.find("[Device]"), std::string::npos) << saved;
+
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The saved text of the [Device] sections, from the first one
+static std::string saved_device_sections(const char *config_path) {
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  size_t first = saved.find("\n[Device]");
+  return first == std::string::npos ? std::string() : saved.substr(first);
+}
+
+// A run of nvtop on the devices of these addresses: the configuration is
+// loaded and kept as nvtop does, change is applied as in the setup window,
+// then the configuration is saved
+template <typename Change>
+static void run_with_devices(char *config_path, std::vector<const char *> pdevs, Change change) {
+  std::vector<struct gpu_info> gpus(pdevs.size());
+  LIST_HEAD(devices);
+  for (size_t i = 0; i < pdevs.size(); ++i) {
+    snprintf(gpus[i].pdev, sizeof(gpus[i].pdev), "%s", pdevs[i]);
+    list_add_tail(&gpus[i].list, &devices);
+  }
+  unsigned count = pdevs.size();
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, count, &devices, &options);
+  load_interface_options_from_config_file(count, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  interface_options_keep_configuration(count, &options);
+  interface_options_keep_command_line(count, &options);
+  nvtop_interface_option before = interface_options_before_setup_change(count, &options);
+  change(options);
+  interface_options_note_setup_change(count, &before, &options);
+  EXPECT_TRUE(save_interface_options_to_config_file(count, &options));
+  free_interface_options_internals(&options);
+}
+
+// The limit of plots applies to the ShownInfo values of all the sections of a
+// device together, keeping the first ones of the file: for a loaded device,
+// for the defaults and for a device that is not loaded.
+TEST(InterfaceOptions, MergedDeviceSectionsKeepThePlotLimit) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  for (const char *pdev_line : {"", "Pdev = 0000:01:00.0\n", "Pdev = 0000:09:00.0\n"})
+    fprintf(config,
+            "[Device]\n%sShownInfo = gpuRate\nShownInfo = gpuMemRate\nShownInfo = encodeRate\n\n"
+            "[Device]\n%sShownInfo = fanSpeed\nShownInfo = temperature\nShownInfo = powerDrawRate\n\n",
+            pdev_line, pdev_line);
+  fclose(config);
+  const plot_info_to_draw first_four =
+      (1 << plot_gpu_rate) | (1 << plot_gpu_mem_rate) | (1 << plot_encoder_rate) | (1 << plot_fan_speed);
+
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+  EXPECT_EQ(options.gpu_specific_opts[0].to_draw, first_four);
+  EXPECT_EQ(options.gpu_specific_opts[1].to_draw, first_four);
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(save_interface_options_to_config_file(2, &options));
+  free_interface_options_internals(&options);
+  const char plots_text[] =
+      "ShownInfo = gpuRate\nShownInfo = gpuMemRate\nShownInfo = encodeRate\nShownInfo = fanSpeed\n";
+  // The device loaded is at the defaults
+  EXPECT_EQ(saved_device_sections(config_path),
+            std::string("\n[Device]\n") + plots_text + "\n[Device]\nPdev = 0000:09:00.0\n" + plots_text);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// Saving writes only the options of a device that differ from those it
+// inherits: a device keeps following the defaults it did not change, also
+// after a run that saved the configuration for another option.
+TEST(InterfaceOptions, DeviceSectionsSaveOnlyDifferences) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  // The ShowSystemMemory of the device is that of the default
+  fputs("[Device]\nShowSystemMemory = true\n\n"
+        "[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = true\nMonitor = false\n",
+        config);
+  fclose(config);
+  std::vector<const char *> pdevs = {"0000:01:00.0", "0000:02:00.0"};
+  run_with_devices(config_path, pdevs, [](nvtop_interface_option &options) { options.sort_descending_order = false; });
+  EXPECT_EQ(saved_device_sections(config_path), "\n[Device]\nShowSystemMemory = true\n\n"
+                                                "[Device]\nPdev = 0000:01:00.0\nMonitor = false\n");
+
+  // Both devices follow a default edited by hand
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  saved_file.close();
+  size_t edited = saved.find("ShowSystemMemory = true");
+  ASSERT_NE(edited, std::string::npos);
+  saved.replace(edited, strlen("ShowSystemMemory = true"), "ShowSystemMemory = false");
+  config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs(saved.c_str(), config);
+  fclose(config);
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "%s", pdevs[0]);
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "%s", pdevs[1]);
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option loaded = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &loaded);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &loaded));
+  EXPECT_FALSE(loaded.gpu_specific_opts[0].show_system_memory);
+  EXPECT_FALSE(loaded.gpu_specific_opts[1].show_system_memory);
+  EXPECT_TRUE(loaded.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_FALSE(loaded.gpu_specific_opts[1].doNotMonitor);
+  free_interface_options_internals(&loaded);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A device changed in the setup window gets a section with the options that
+// differ from the defaults, the defaults of nvtop included, and loses it once
+// they are back to them.
+TEST(InterfaceOptions, SetupChangesAreSavedAsDifferences) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  std::vector<const char *> pdevs = {"0000:01:00.0"};
+  run_with_devices(config_path, pdevs, [](nvtop_interface_option &options) { options.sort_descending_order = false; });
+  EXPECT_EQ(saved_device_sections(config_path), "");
+
+  run_with_devices(config_path, pdevs, [](nvtop_interface_option &options) {
+    options.gpu_specific_opts[0].show_system_memory = true;
+    options.gpu_specific_opts[0].to_draw = plot_add_draw_info(plot_gpu_temperature, plot_default_draw_info());
+  });
+  EXPECT_EQ(saved_device_sections(config_path),
+            "\n[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = true\n"
+            "ShownInfo = gpuRate\nShownInfo = gpuMemRate\nShownInfo = temperature\n");
+
+  run_with_devices(config_path, pdevs,
+                   [](nvtop_interface_option &options) { options.gpu_specific_opts[0].show_system_memory = false; });
+  EXPECT_EQ(saved_device_sections(config_path),
+            "\n[Device]\nPdev = 0000:01:00.0\n"
+            "ShownInfo = gpuRate\nShownInfo = gpuMemRate\nShownInfo = temperature\n");
+
+  run_with_devices(config_path, pdevs, [](nvtop_interface_option &options) {
+    options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  });
+  EXPECT_EQ(saved_device_sections(config_path), "");
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A Pdev in the middle of a [Device] section starts the options of its own
+// device.
+TEST(InterfaceOptions, SecondPdevInDeviceSectionSwitchesDevice) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nPdev = 0000:01:00.0\nMonitor = false\nPdev = 0000:02:00.0\nShowSystemMemory = true\n", config);
+  fclose(config);
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+  EXPECT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_FALSE(options.gpu_specific_opts[0].show_system_memory);
+  EXPECT_FALSE(options.gpu_specific_opts[1].doNotMonitor);
+  EXPECT_TRUE(options.gpu_specific_opts[1].show_system_memory);
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The options of the devices are saved by device after the run reordered
+// them, and loading twice gives the same options.
+TEST(InterfaceOptions, DeviceSectionsSavedAfterReordering) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\n\n[Device]\nPdev = 0000:01:00.0\nMonitor = true\n", config);
+  fclose(config);
+  std::vector<const char *> pdevs = {"0000:01:00.0", "0000:02:00.0"};
+  run_with_devices(config_path, pdevs, [](nvtop_interface_option &options) {
+    // As interface_check_and_fix_monitored_gpus puts the monitored devices first
+    std::swap(options.gpu_specific_opts[0], options.gpu_specific_opts[1]);
+    ASSERT_STREQ(options.gpu_specific_opts[0].linkedGpu->pdev, "0000:02:00.0");
+    options.gpu_specific_opts[0].show_system_memory = true;
+  });
+  EXPECT_EQ(saved_device_sections(config_path), "\n[Device]\nMonitor = false\n\n"
+                                                "[Device]\nPdev = 0000:01:00.0\nMonitor = true\n\n"
+                                                "[Device]\nPdev = 0000:02:00.0\nShowSystemMemory = true\n");
+
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "%s", pdevs[0]);
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "%s", pdevs[1]);
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option loaded = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &loaded);
+  for (int load = 0; load < 2; ++load) {
+    SCOPED_TRACE(load);
+    ASSERT_TRUE(load_interface_options_from_config_file(2, &loaded));
+    EXPECT_FALSE(loaded.gpu_specific_opts[0].doNotMonitor);
+    EXPECT_FALSE(loaded.gpu_specific_opts[0].show_system_memory);
+    EXPECT_TRUE(loaded.gpu_specific_opts[1].doNotMonitor);
+    EXPECT_TRUE(loaded.gpu_specific_opts[1].show_system_memory);
+  }
+  free_interface_options_internals(&loaded);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A run that changes nothing leaves the file as written by hand, also with an
+// option of a device at the value it inherits.
+TEST(InterfaceOptions, UnchangedHandWrittenDeviceSectionsAreKept) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  static const char written[] = "; My settings\n[Device]\nShowSystemMemory = true\n\n"
+                                "[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = true\n";
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs(written, config);
+  fclose(config);
+  run_with_devices(config_path, {"0000:01:00.0"}, [](nvtop_interface_option &) {});
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  EXPECT_EQ(saved, written);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+TEST(InterfaceOptions, DefaultDeviceSectionWithoutDevices) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nMonitor = false\nShowSystemMemory = true\n", config);
+  fclose(config);
+  nvtop_interface_option options = {};
+  options.config_file_location = config_path;
+  interface_set_process_sort(&options, process_memory);
+  options.process_fields_displayed = process_default_displayed_field();
+  ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
+  ASSERT_TRUE(save_interface_options_to_config_file(0, &options));
+  std::ifstream saved_file(config_path);
+  std::string saved((std::istreambuf_iterator<char>(saved_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(saved.find("\n[Device]\nMonitor = false\nShowSystemMemory = true\n"), std::string::npos) << saved;
+  EXPECT_EQ(saved.find("[Device]\nPdev ="), std::string::npos) << saved;
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1656,6 +2335,8 @@ TEST(InterfaceOptions, ProcessSortConfig) {
     ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
     EXPECT_EQ(options.process_sort_count, entry.expected == process_field_count ? 0u : 1u);
   }
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1700,6 +2381,8 @@ TEST(InterfaceOptions, HiddenUsersConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_STREQ(options.hide_user_names, longest.c_str());
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1722,6 +2405,8 @@ TEST(InterfaceOptions, ConfigLineEndingsAndBooleans) {
     EXPECT_EQ(options.plot_legend_values, current);
   }
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1870,6 +2555,135 @@ TEST(InterfaceOptions, IniOverlongCommentIsSkipped) {
   EXPECT_EQ(events, expected);
 }
 
+// A start-of-line comment longer than the parser's buffer is skipped rather
+// than rejected, so it does not drop the [Device] section without Pdev.
+TEST(InterfaceOptions, LongCommentKeepsDefaultDeviceSection) {
+  const std::string comment = std::string(600, ';');
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs(("[Device]\n" + comment + "\nShowSystemMemory = true\n").c_str(), config);
+  fclose(config);
+  struct gpu_info gpu = {};
+  snprintf(gpu.pdev, sizeof(gpu.pdev), "0000:01:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(1, &options));
+  EXPECT_TRUE(options.gpu_specific_opts[0].show_system_memory);
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// The keys after a section header without ']' apply to no section, rather
+// than to the device of the previous one.
+TEST(InterfaceOptions, KeysAfterBrokenSectionHeaderAreIgnored) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\nPdev = 0000:01:00.0\nShowSystemMemory = true\n\n[Device\nMonitor = false\n\n"
+        "[Device]\nPdev = 0000:02:00.0\nShowSystemMemory = true\n",
+        config);
+  fclose(config);
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+  for (unsigned i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_FALSE(options.gpu_specific_opts[i].doNotMonitor);
+    EXPECT_TRUE(options.gpu_specific_opts[i].show_system_memory);
+  }
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// A [Device] section without Pdev and with a line the parser rejected, which
+// could be its Pdev, is neither applied as the defaults nor saved. With its
+// Pdev, the section still applies.
+TEST(InterfaceOptions, DeviceSectionWithRejectedLine) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  const std::string too_long = "Pdev = " + std::string(600, '0') + "\n";
+  // A Pdev indented past the buffer of the parser
+  const std::string indented = std::string(INI_MAX_LINE, ' ') + "Pdev = 0000:01:00.0\n";
+  // A misspelled Pdev, or one without '=' split at the ':' of its address
+  for (const std::string &rejected : {std::string("Pdev\n"), too_long, indented, std::string("Pdev 0000:01:00.0\n"),
+                                      std::string("pdev = 0000:01:00.0\n"), std::string("PDev = 0000:01:00.0\n")}) {
+    SCOPED_TRACE(rejected.substr(0, 20));
+    FILE *config = fopen(config_path, "w");
+    ASSERT_NE(config, nullptr);
+    fputs(("[Device]\n" + rejected +
+           "Monitor = false\n\n"
+           "[Device]\nPdev = 0000:02:00.0\nUnknown\nShowSystemMemory = true\n")
+              .c_str(),
+          config);
+    fclose(config);
+    struct gpu_info gpus[2] = {};
+    snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+    snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+    LIST_HEAD(devices);
+    list_add_tail(&gpus[0].list, &devices);
+    list_add_tail(&gpus[1].list, &devices);
+    nvtop_interface_option options = {};
+    alloc_interface_options_internals(config_path, 2, &devices, &options);
+    ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+    EXPECT_FALSE(options.gpu_specific_opts[0].doNotMonitor);
+    EXPECT_FALSE(options.gpu_specific_opts[1].doNotMonitor);
+    EXPECT_FALSE(options.gpu_specific_opts[0].show_system_memory);
+    EXPECT_TRUE(options.gpu_specific_opts[1].show_system_memory);
+    options.process_fields_displayed = process_default_displayed_field();
+    ASSERT_TRUE(save_interface_options_to_config_file(2, &options));
+    free_interface_options_internals(&options);
+    EXPECT_EQ(saved_device_sections(config_path), "\n[Device]\nPdev = 0000:02:00.0\nShowSystemMemory = true\n");
+  }
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
+// Indented keys, as in a configuration edited by hand, are keys of their
+// section rather than values continuing the previous key.
+TEST(InterfaceOptions, IndentedKeysAreRead) {
+  char config_path[] = "interface-default-device-XXXXXX";
+  int fd = mkstemp(config_path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  FILE *config = fopen(config_path, "w");
+  ASSERT_NE(config, nullptr);
+  fputs("[Device]\n  ShownInfo = gpuRate\n\tShownInfo = temperature\n\n"
+        "[Device]\n  Pdev = 0000:01:00.0\n  Monitor = false\n",
+        config);
+  fclose(config);
+  struct gpu_info gpus[2] = {};
+  snprintf(gpus[0].pdev, sizeof(gpus[0].pdev), "0000:01:00.0");
+  snprintf(gpus[1].pdev, sizeof(gpus[1].pdev), "0000:02:00.0");
+  LIST_HEAD(devices);
+  list_add_tail(&gpus[0].list, &devices);
+  list_add_tail(&gpus[1].list, &devices);
+  nvtop_interface_option options = {};
+  alloc_interface_options_internals(config_path, 2, &devices, &options);
+  ASSERT_TRUE(load_interface_options_from_config_file(2, &options));
+  EXPECT_TRUE(options.gpu_specific_opts[0].doNotMonitor);
+  EXPECT_FALSE(options.gpu_specific_opts[1].doNotMonitor);
+  for (unsigned i = 0; i < 2; ++i)
+    EXPECT_EQ(options.gpu_specific_opts[i].to_draw, (1 << plot_gpu_rate) | (1 << plot_gpu_temperature));
+  free_interface_options_internals(&options);
+  EXPECT_EQ(std::remove(config_path), 0);
+}
+
 TEST(InterfaceOptions, CommandLineFiltersAreNotSaved) {
   char config_path[] = "/tmp/interface-cli-filters-XXXXXX";
   int fd = mkstemp(config_path);
@@ -1968,6 +2782,8 @@ TEST(InterfaceOptions, InvalidHiddenUsersConfigKeepsCurrent) {
     }
   }
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -1993,6 +2809,8 @@ TEST(InterfaceOptions, GraphStyleNames) {
     EXPECT_EQ(options.plot_style, entry.style) << entry.name;
   }
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2013,6 +2831,8 @@ TEST(InterfaceOptions, GraphStyleConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.plot_style, nvtop_plot_style_line);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2033,6 +2853,8 @@ TEST(InterfaceOptions, MeterStyleConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.meter_style, nvtop_meter_style_legacy);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2061,6 +2883,8 @@ TEST(InterfaceOptions, SriovDetailsConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.sriov_details, nvtop_sriov_details_compact);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2097,6 +2921,8 @@ TEST(InterfaceOptions, ProcessTreeConfig) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.process_tree, nvtop_process_tree_always);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2133,6 +2959,8 @@ TEST(InterfaceOptions, MeterLevelsAndEffectiveLoadConfig) {
   EXPECT_EQ(options.meter_levels.yellow_from, 35u);
   EXPECT_EQ(options.meter_levels.red_from, 100u);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2154,6 +2982,8 @@ TEST(InterfaceOptions, InvalidGraphStyleConfigKeepsCurrent) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.plot_style, nvtop_plot_style_braille);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 
@@ -2175,6 +3005,8 @@ TEST(InterfaceOptions, InvalidMeterStyleConfigKeepsCurrent) {
   ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
   EXPECT_EQ(options.meter_style, nvtop_meter_style_graphical);
 
+  options.config_file_location = nullptr;
+  free_interface_options_internals(&options);
   EXPECT_EQ(std::remove(config_path), 0);
 }
 

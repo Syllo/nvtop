@@ -362,18 +362,6 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
   // The [Device] sections of the configuration are those of this machine
   allDevicesOptions->foreign_devices = cli->replay_path != NULL;
   load_interface_options_from_config_file(allDevCount, allDevicesOptions);
-  struct gpu_info *dev;
-  unsigned dev_idx = 0;
-  list_for_each_entry(dev, monitoredGpus, list) {
-    // Nothing specified in the file
-    if (!plot_isset_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw)) {
-      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw = plot_device_default_draw_info(dev);
-    } else {
-      allDevicesOptions->gpu_specific_opts[dev_idx].to_draw =
-          plot_remove_draw_info(plot_information_count, allDevicesOptions->gpu_specific_opts[dev_idx].to_draw);
-    }
-    dev_idx++;
-  }
   if (!process_is_field_displayed(process_field_count, allDevicesOptions->process_fields_displayed)) {
     allDevicesOptions->process_fields_displayed = process_default_displayed_field();
   } else {

@@ -566,20 +566,22 @@ static void replay_report(const struct replay_input *input) {
     fprintf(stderr, "Reading the replay failed: %s\n", strerror(input->read_errno));
 }
 
-// The default options of a device that joins the replay: those of nvtop
-// without a configuration for it
-static nvtop_interface_gpu_opts replay_default_gpu_opts(const struct nvtop_cli_options *cli, struct gpu_info *device) {
-  return (nvtop_interface_gpu_opts){
-      .to_draw = plot_device_default_draw_info(device),
-      .show_system_memory = device->static_info.memory_shared_with_host && cli->show_system_memory,
-      .linkedGpu = device,
-  };
+// The options of a device that joins the replay: those of the devices shown
+// from the start, with the command line applied as to them
+static nvtop_interface_gpu_opts replay_default_gpu_opts(const struct nvtop_cli_options *cli,
+                                                        const nvtop_interface_option *options,
+                                                        struct gpu_info *device) {
+  nvtop_interface_gpu_opts gpu_opts = interface_options_device_defaults(options, device);
+  gpu_opts.show_system_memory =
+      device->static_info.memory_shared_with_host && (gpu_opts.show_system_memory || cli->show_system_memory);
+  return gpu_opts;
 }
 
 // Shows the devices from first to count, which joined the replay. They are
-// monitored after those already monitored, so that these keep their charts.
-static bool replay_add_devices(const struct nvtop_cli_options *cli, struct gpu_info *devices,
-                               struct gpu_vendor *vendors, unsigned first, unsigned count,
+// monitored after those already monitored, so that these keep their charts,
+// and get their options as the devices of options did.
+static bool replay_add_devices(const struct nvtop_cli_options *cli, const nvtop_interface_option *options,
+                               struct gpu_info *devices, struct gpu_vendor *vendors, unsigned first, unsigned count,
                                struct nvtop_interface **interface, unsigned *numMonitoredGpus,
                                struct list_head *monitoredGpus, struct list_head *nonMonitoredGpus) {
   nvtop_interface_gpu_opts added_opts[REPLAY_MAX_DEVICES];
@@ -587,7 +589,7 @@ static bool replay_add_devices(const struct nvtop_cli_options *cli, struct gpu_i
     vendors[i] =
         (struct gpu_vendor){.name = replay_vendor_name, .processing_unit = devices[i].imported->processing_unit};
     devices[i].vendor = &vendors[i];
-    added_opts[i - first] = replay_default_gpu_opts(cli, &devices[i]);
+    added_opts[i - first] = replay_default_gpu_opts(cli, options, &devices[i]);
   }
   return interface_add_monitored_devices(interface, added_opts, count - first, numMonitoredGpus, monitoredGpus,
                                          nonMonitoredGpus);
@@ -689,8 +691,8 @@ int run_replay_mode(const struct nvtop_cli_options *cli) {
         unsigned shown = allDevCount;
         bool may_add = interface_can_add_devices(interface);
         if (replay_apply_update(devices, &allDevCount, may_add, &input.pending, &input) &&
-            !replay_add_devices(cli, devices, vendors, shown, allDevCount, &interface, &numMonitoredGpus,
-                                &monitoredGpus, &nonMonitoredGpus)) {
+            !replay_add_devices(cli, &allDevicesOptions, devices, vendors, shown, allDevCount, &interface,
+                                &numMonitoredGpus, &monitoredGpus, &nonMonitoredGpus)) {
           out_of_memory = true;
           break;
         }

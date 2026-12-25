@@ -406,6 +406,14 @@ Missing configuration files use defaults.
 Changed preferences are saved on a clean exit from the monitor or replay;
 errors, snapshot modes and the layout preview do not save them.
 Settings for absent devices are kept, and replay preserves local device settings.
+Preferences are meant to be changed in the setup window, and nvtop updates the
+file itself.
+The file can also be edited by hand: a \fB[Device]\fR section without a \fBPdev\fR
+entry sets the defaults of all devices, and a \fBPdev\fR section changes the
+options it sets for its device only.
+A replay applies the defaults, except \fBMonitor\fR, to the devices it shows.
+Saving writes for a device only the options that differ from the defaults.
+Comments and unknown options are not kept when the file is saved.
 
 .SH ENVIRONMENT
 .TP
