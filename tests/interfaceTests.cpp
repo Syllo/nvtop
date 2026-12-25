@@ -40,6 +40,13 @@ extern "C" {
 #include "nvtop/pcie_utilization.h"
 }
 
+// Four plots, as an NPU shows by default
+static plot_info_to_draw npu_default_draw_info(void) {
+  plot_info_to_draw to_draw = plot_default_draw_info();
+  to_draw = plot_add_draw_info(plot_hvx_util_rate, to_draw);
+  return plot_add_draw_info(plot_hmx_util_rate, to_draw);
+}
+
 static std::ostream &operator<<(std::ostream &os, const struct window_position &win) {
   os << "Win (" << win.posX << ", " << win.posY << ")--(" << win.posX + win.sizeX << "," << win.posY + win.sizeY << ")";
   return os;
@@ -400,7 +407,7 @@ TEST(InterfaceGroupedLayout, RoundedPlotsStillFitTheirHeaders) {
 TEST(InterfaceGroupedLayout, MinimumChartWidthCanExceedHeaderWidth) {
   GroupedLayout layout(2, 16, 90, 3, 15);
   for (auto &option : layout.options)
-    option.to_draw = plot_npu_default_draw_info();
+    option.to_draw = npu_default_draw_info();
   layout.compute();
   layout.check();
   for (const auto &plot : layout.plots)
@@ -632,7 +639,7 @@ TEST(InterfaceGroupedLayout, HeaderColumnsWorkAcrossThreeColumnsAndMultiplePlotR
   // 65-column chart, two per plot row.
   GroupedLayout four(4, 39, 136, 3, 68);
   for (auto &option : four.options)
-    option.to_draw = plot_npu_default_draw_info();
+    option.to_draw = npu_default_draw_info();
   four.compute();
   four.check(false);
   four.check_headers_above_their_charts();
@@ -986,7 +993,7 @@ TEST(InterfaceGroupedLayout, RandomLayoutsKeepTheMostHistoryColumns) {
 TEST(InterfaceGroupedLayout, HeaderBlocksFallBackWhenMinimumPlotsWouldNotFit) {
   GroupedLayout grouped(5, 38, 95, 3, 31);
   for (auto &option : grouped.options)
-    option.to_draw = plot_npu_default_draw_info();
+    option.to_draw = npu_default_draw_info();
   GroupedLayout original = grouped;
   grouped.compute();
   original.compute(false);
@@ -1085,7 +1092,7 @@ TEST(BusyUsage, ZeroIntervalReturnsZero) {
 }
 
 TEST(InterfaceOptions, NpuDefaultPlotsRespectMaxLines) {
-  plot_info_to_draw npu = plot_npu_default_draw_info();
+  plot_info_to_draw npu = npu_default_draw_info();
   // The NPU defaults add HVX/HMX on top of the GPU defaults.
   EXPECT_TRUE(plot_isset_draw_info(plot_hvx_util_rate, npu));
   EXPECT_TRUE(plot_isset_draw_info(plot_hmx_util_rate, npu));
@@ -1721,6 +1728,44 @@ TEST(InterfaceOptions, ConfigLineEndingsAndBooleans) {
 static int count_ini_value_length(void *user, const char *, const char *, const char *value) {
   *static_cast<size_t *>(user) = strlen(value);
   return 1;
+}
+
+// Five metrics, after a value that is not one
+static const enum plot_information *five_default_plots(const struct gpu_info *, unsigned *count) {
+  static const enum plot_information plots[] = {plot_information_count, plot_gpu_temperature, plot_fan_speed,
+                                                plot_gpu_rate,          plot_hvx_util_rate,   plot_hmx_util_rate};
+  *count = sizeof(plots) / sizeof(*plots);
+  return plots;
+}
+
+static const enum plot_information *no_default_plots(const struct gpu_info *, unsigned *count) {
+  *count = 3; // Not read without plots
+  return nullptr;
+}
+
+// The default plots of a device come from its backend, at most 4 of them, or
+// are those of nvtop when its backend, or the snapshot it was read from,
+// gives none
+TEST(InterfaceOptions, DeviceDefaultPlots) {
+  struct gpu_info gpu = {};
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), plot_default_draw_info());
+  struct gpu_vendor vendor = {};
+  gpu.vendor = &vendor;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), plot_default_draw_info());
+  vendor.default_plots = no_default_plots;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), plot_default_draw_info());
+  vendor.default_plots = five_default_plots;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu),
+            (1 << plot_gpu_temperature) | (1 << plot_fan_speed) | (1 << plot_gpu_rate) | (1 << plot_hvx_util_rate));
+
+  struct gpuinfo_imported imported = {};
+  gpu.imported = &imported;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), plot_default_draw_info());
+  imported.has_default_plots = true;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), 0);
+  imported.default_plots[0] = plot_gpu_temperature;
+  imported.default_plots_count = 1;
+  EXPECT_EQ(plot_device_default_draw_info(&gpu), 1 << plot_gpu_temperature);
 }
 
 TEST(InterfaceOptions, IniLineFillingBuffer) {

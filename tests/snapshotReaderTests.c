@@ -356,7 +356,14 @@ static int test_parse_control_characters(void) {
 
 // The devices written by print_snapshot, read back
 static struct gpu_vendor roundtrip_vendor = {.name = "Round trip"};
-static struct gpu_vendor roundtrip_npu_vendor = {.name = "QCOM-NPU", .processing_unit = gpu_processing_unit_npu};
+static const enum plot_information *roundtrip_npu_default_plots(const struct gpu_info *gpu_info, unsigned *count) {
+  (void)gpu_info;
+  static const enum plot_information plots[] = {plot_gpu_rate, plot_hvx_util_rate};
+  *count = 2;
+  return plots;
+}
+static struct gpu_vendor roundtrip_npu_vendor = {
+    .name = "QCOM-NPU", .processing_unit = gpu_processing_unit_npu, .default_plots = roundtrip_npu_default_plots};
 // What the backend of the GPU answers, as if it was itself read back
 static struct gpuinfo_imported roundtrip_imported;
 static struct gpu_info roundtrip_devices[2];
@@ -587,6 +594,12 @@ static int check_roundtrip(const char *host) {
   CHECK(npu->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
   CHECK(strcmp(gpuinfo_vendor_name(npu), "QCOM-NPU") == 0);
   CHECK(npu->imported->processing_unit == gpu_processing_unit_npu);
+  // The default charts of its backend, and none for a backend that leaves those of nvtop
+  CHECK(npu->imported->has_default_plots && npu->imported->default_plots_count == 2 &&
+        npu->imported->default_plots[0] == plot_gpu_rate && npu->imported->default_plots[1] == plot_hvx_util_rate);
+  unsigned count;
+  CHECK(!snapshot.devices[0].imported->has_default_plots && !gpuinfo_default_plots(&snapshot.devices[0], &count) &&
+        count == 0);
   CHECK(!npu->static_info.ecc_supported && !GPUINFO_STATIC_FIELD_VALID(&npu->static_info, nvlink_link_count));
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, nvlink_flit_errors));
   CHECK(!npu->static_info.mem_temp_sensor);
@@ -616,7 +629,8 @@ static int check_roundtrip(const char *host) {
 // The writer leaves out what has no value, but a null is read like a missing key
 static int test_parse_nulls(void) {
   static const char document[] =
-      SNAPSHOT("[{\"device_name\": null, \"vendor\": null, \"processing_unit\": null, \"pci\": null,"
+      SNAPSHOT("[{\"device_name\": null, \"vendor\": null, \"processing_unit\": null, \"default_charts\": null,"
+               " \"pci\": null,"
                " \"integrated_graphics\": null, \"auxiliary_utilization\": null, \"hvx\": 3, \"gpu_util\": null,"
                " \"temp\": null, \"mem_total\": null, \"nvlink_link_count\": null, \"secondary_clocks\": null,"
                " \"sriov_functions\": null, \"processes\": [null, {\"pid\": 7, \"cmdline\": null, \"kind\": null,"
@@ -631,6 +645,7 @@ static int test_parse_nulls(void) {
   CHECK(!GPUINFO_STATIC_FIELD_VALID(&device->static_info, device_name));
   CHECK(!GPUINFO_STATIC_FIELD_VALID(&device->static_info, nvlink_link_count));
   CHECK(!device->static_info.integrated_graphics && device->pdev[0] == '\0');
+  CHECK(!device->imported->has_default_plots);
   // Only the key itself chooses the HVX and HMX meters, not an HVX reading
   CHECK(device->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_encode_decode);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&device->dynamic_info, gpu_util_rate));
@@ -740,6 +755,28 @@ static int test_write_cpu_time(void) {
   return EXIT_SUCCESS;
 }
 
+// The default charts keep the known metrics once, in their order, an empty
+// list chooses no chart, and one without a known metric leaves those of nvtop
+static int test_parse_default_charts(void) {
+  static const char document[] =
+      SNAPSHOT("[{\"default_charts\": [\"temperature\", \"bogus\", 3, \"temperature\", \"gpuRate\"]},"
+               " {\"default_charts\": []}, {\"default_charts\": \"gpuRate\"},"
+               " {\"default_charts\": [\"npuRate\", null]}]");
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
+  CHECK(snapshot.device_count == 4);
+  unsigned count;
+  const enum plot_information *plots = gpuinfo_default_plots(&snapshot.devices[0], &count);
+  CHECK(plots && count == 2 && plots[0] == plot_gpu_temperature && plots[1] == plot_gpu_rate);
+  plots = gpuinfo_default_plots(&snapshot.devices[1], &count);
+  CHECK(plots && count == 0);
+  CHECK(!gpuinfo_default_plots(&snapshot.devices[2], &count) && count == 0);
+  CHECK(!gpuinfo_default_plots(&snapshot.devices[3], &count) && count == 0);
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
 // Every process type is written and read back as itself
 static int test_roundtrip_types(void) {
   const enum gpu_process_type types[] = {gpu_process_unknown,
@@ -810,6 +847,7 @@ static const struct {
     {"parse_time", test_parse_time},
     {"parse_unexpected", test_parse_unexpected},
     {"parse_nulls", test_parse_nulls},
+    {"parse_default_charts", test_parse_default_charts},
     {"parse_units", test_parse_units},
     {"parse_no_processes", test_parse_no_processes},
     {"parse_control_characters", test_parse_control_characters},

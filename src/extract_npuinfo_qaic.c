@@ -508,6 +508,16 @@ static void gpuinfo_qaic_refresh_processes(struct gpu_info *info) {
   (void)info;
 }
 
+// The charts of nvtop, and those of the HVX and HMX units
+static const enum plot_information qaic_default_plots[] = {plot_gpu_rate, plot_gpu_mem_rate, plot_hvx_util_rate,
+                                                           plot_hmx_util_rate};
+
+static const enum plot_information *gpuinfo_qaic_default_plots(const struct gpu_info *gpu_info, unsigned *count) {
+  (void)gpu_info;
+  *count = sizeof(qaic_default_plots) / sizeof(*qaic_default_plots);
+  return qaic_default_plots;
+}
+
 struct gpu_vendor gpu_vendor_qaic = {
     .init = gpuinfo_qaic_init,
     .shutdown = gpuinfo_qaic_shutdown,
@@ -517,8 +527,9 @@ struct gpu_vendor gpu_vendor_qaic = {
     .refresh_dynamic_info = gpuinfo_qaic_refresh_dynamic_info,
     .refresh_running_processes = gpuinfo_qaic_refresh_processes,
     .set_monitored = gpuinfo_qaic_set_monitored,
-    .name = "Qualcomm Cloud AI", // Also listed in nvtop.c for the NPU default plots.
+    .name = "Qualcomm Cloud AI",
     .processing_unit = gpu_processing_unit_npu,
+    .default_plots = gpuinfo_qaic_default_plots,
 };
 
 __attribute__((constructor)) static void init_extract_npuinfo_qaic(void) { register_gpu_vendor(&gpu_vendor_qaic); }

@@ -570,8 +570,7 @@ static void replay_report(const struct replay_input *input) {
 // without a configuration for it
 static nvtop_interface_gpu_opts replay_default_gpu_opts(const struct nvtop_cli_options *cli, struct gpu_info *device) {
   return (nvtop_interface_gpu_opts){
-      .to_draw =
-          vendor_uses_npu_plots(gpuinfo_vendor_name(device)) ? plot_npu_default_draw_info() : plot_default_draw_info(),
+      .to_draw = plot_device_default_draw_info(device),
       .show_system_memory = device->static_info.memory_shared_with_host && cli->show_system_memory,
       .linkedGpu = device,
   };

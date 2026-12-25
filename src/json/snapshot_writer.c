@@ -313,6 +313,23 @@ static void print_device(FILE *output, struct gpu_info *device, bool hide_proces
   // The vendor, as the backend calls it, and the kind of processing unit of its devices
   json_string(&fields, "vendor", gpuinfo_vendor_name(device));
   json_string(&fields, "processing_unit", processing_unit_name(snapshot_processing_unit(device)));
+  // The metrics its charts show by default, only when they are not those of nvtop
+  unsigned default_plots_count;
+  const enum plot_information *default_plots = gpuinfo_default_plots(device, &default_plots_count);
+  if (default_plots) {
+    json_key(&fields, "default_charts");
+    fputc('[', output);
+    bool first_plot = true;
+    for (unsigned i = 0; i < default_plots_count; ++i) {
+      if (default_plots[i] >= plot_information_count)
+        continue;
+      if (!first_plot)
+        fputs(", ", output);
+      print_json_string(output, plot_information_name(default_plots[i]));
+      first_plot = false;
+    }
+    fputc(']', output);
+  }
   if (GPUINFO_STATIC_FIELD_VALID(static_info, memory_type))
     json_string(&fields, "memory_type", static_info->memory_type);
   // PCI address, unset for devices that are not on a PCI bus

@@ -188,6 +188,16 @@ static void gpuinfo_qcom_npu_get_running_processes(struct gpu_info *_gpu_info) {
   _gpu_info->processes_query_succeeded = false;
 }
 
+// The charts of nvtop, and those of the HVX and HMX units
+static const enum plot_information qcom_npu_default_plots[] = {plot_gpu_rate, plot_gpu_mem_rate, plot_hvx_util_rate,
+                                                               plot_hmx_util_rate};
+
+static const enum plot_information *gpuinfo_qcom_npu_default_plots(const struct gpu_info *gpu_info, unsigned *count) {
+  (void)gpu_info;
+  *count = sizeof(qcom_npu_default_plots) / sizeof(*qcom_npu_default_plots);
+  return qcom_npu_default_plots;
+}
+
 struct gpu_vendor gpu_vendor_qcom_npu = {
     .init = gpuinfo_qcom_npu_init,
     .shutdown = gpuinfo_qcom_npu_shutdown,
@@ -198,6 +208,7 @@ struct gpu_vendor gpu_vendor_qcom_npu = {
     .refresh_running_processes = gpuinfo_qcom_npu_get_running_processes,
     .name = "QCOM-NPU",
     .processing_unit = gpu_processing_unit_npu,
+    .default_plots = gpuinfo_qcom_npu_default_plots,
 };
 
 __attribute__((constructor)) static void init_extract_gpuinfo_qcom_npu(void) {

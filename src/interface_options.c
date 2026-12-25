@@ -465,10 +465,10 @@ static const char device_pdev[] = "Pdev";
 static const char device_monitor[] = "Monitor";
 static const char device_shown_value[] = "ShownInfo";
 static const char device_show_system_memory[] = "ShowSystemMemory";
-static const char *device_draw_vals[plot_information_count + 1] = {
-    "gpuRate",       "gpuMemRate", "encodeRate",   "decodeRate",      "temperature",
-    "powerDrawRate", "fanSpeed",   "gpuClockRate", "gpuMemClockRate", "effectiveLoadRate",
-    "pcieRxRate",    "pcieTxRate", "hvxUtilRate",  "hmxUtilRate",     "none"};
+// The ShownInfo value of a plot, and "none" for plot_information_count
+static const char *device_draw_val(enum plot_information info) {
+  return info < plot_information_count ? plot_information_name(info) : "none";
+}
 
 static void parse_process_sort(const char *value, nvtop_interface_option *options) {
   if (strcmp(value, process_sortby_vals[process_field_count]) == 0) {
@@ -515,7 +515,7 @@ static void parse_boolean_value(const char *value, bool *option) {
 static bool parse_device_option(const char *name, const char *value, nvtop_interface_gpu_opts *gpu_opts) {
   if (strcmp(name, device_shown_value) == 0) {
     for (enum plot_information j = plot_gpu_rate; j < plot_information_count + 1; ++j) {
-      if (strcmp(value, device_draw_vals[j]) == 0) {
+      if (strcmp(value, device_draw_val(j)) == 0) {
         gpu_opts->to_draw = plot_add_draw_info(j, gpu_opts->to_draw);
         gpu_opts->to_draw = plot_add_draw_info(plot_information_count, gpu_opts->to_draw);
         return true;
@@ -810,12 +810,12 @@ static void write_device_section(FILE *config_file, const char *pdev, const nvto
   bool draw_any = false;
   for (enum plot_information j = plot_gpu_rate; j < plot_information_count; ++j) {
     if (plot_isset_draw_info(j, gpu_opts->to_draw)) {
-      fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[j]);
+      fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_val(j));
       draw_any = true;
     }
   }
   if (!draw_any)
-    fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_vals[plot_information_count]);
+    fprintf(config_file, "%s = %s\n", device_shown_value, device_draw_val(plot_information_count));
 }
 
 static void write_interface_options(FILE *config_file, unsigned dev_count, const nvtop_interface_option *options,
@@ -1170,6 +1170,18 @@ extern inline plot_info_to_draw plot_add_draw_info(enum plot_information set_inf
 extern inline plot_info_to_draw plot_remove_draw_info(enum plot_information set_info, plot_info_to_draw to_draw);
 
 extern inline plot_info_to_draw plot_default_draw_info(void);
+
+plot_info_to_draw plot_device_default_draw_info(const struct gpu_info *gpu_info) {
+  unsigned count = 0;
+  const enum plot_information *plots = gpu_info ? gpuinfo_default_plots(gpu_info, &count) : NULL;
+  if (!plots)
+    return plot_default_draw_info();
+  plot_info_to_draw to_draw = 0;
+  for (unsigned i = 0; i < count; ++i)
+    if (plots[i] < plot_information_count)
+      to_draw = plot_add_draw_info(plots[i], to_draw);
+  return to_draw;
+}
 
 extern inline bool plot_isset_draw_info(enum plot_information check_info, plot_info_to_draw to_draw);
 

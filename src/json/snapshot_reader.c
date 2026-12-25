@@ -331,6 +331,31 @@ static void read_processing_unit(const cJSON *object, enum gpu_processing_unit *
       *unit = i;
 }
 
+// The metrics the charts of the device show by default, the known ones once.
+// A list without a known metric, as from a newer nvtop, leaves those of nvtop,
+// but an empty one chooses no chart.
+static void read_default_plots(const cJSON *object, struct gpuinfo_imported *imported) {
+  const cJSON *names = member(object, "default_charts");
+  if (!cJSON_IsArray(names))
+    return;
+  unsigned count = 0;
+  const cJSON *name;
+  cJSON_ArrayForEach(name, names) {
+    if (!cJSON_IsString(name))
+      continue;
+    enum plot_information plot = plot_gpu_rate;
+    while (plot < plot_information_count && strcmp(name->valuestring, plot_information_name(plot)) != 0)
+      ++plot;
+    bool seen = plot == plot_information_count;
+    for (unsigned i = 0; !seen && i < count; ++i)
+      seen = imported->default_plots[i] == plot;
+    if (!seen)
+      imported->default_plots[count++] = plot;
+  }
+  imported->default_plots_count = count;
+  imported->has_default_plots = count > 0 || cJSON_GetArraySize(names) == 0;
+}
+
 static void read_sriov_function(const cJSON *object, bool encode_decode_shared, struct gpu_sriov_function *function) {
   read_string(object, "pci", function->pdev, sizeof(function->pdev));
   read_string(object, "driver", function->driver, sizeof(function->driver));
@@ -412,6 +437,7 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   device->imported = imported;
   read_string(object, "vendor", imported->vendor_name, sizeof(imported->vendor_name));
   read_processing_unit(object, &imported->processing_unit);
+  read_default_plots(object, imported);
 
   if (read_string(object, "device_name", static_info->device_name, sizeof(static_info->device_name)))
     SET_VALID(gpuinfo_device_name_valid, static_info->valid);

@@ -28,6 +28,7 @@
 #include <sys/types.h>
 
 #include "list.h"
+#include "nvtop/plot_information.h"
 
 #define STRINGIFY(x) STRINGIFY_HELPER_(x)
 #define STRINGIFY_HELPER_(x) #x
@@ -374,6 +375,11 @@ struct gpu_vendor {
   void (*set_monitored)(struct gpu_info *gpu_info, bool monitored);
   char *name;
   enum gpu_processing_unit processing_unit; // defaults to gpu_processing_unit_gpu
+  // Optional: the metrics the charts of a device show by default, at most 4
+  // shown, and their count in count. NULL, or no function, for those of
+  // nvtop. Called before populate_static_info, so not to depend on the static
+  // info.
+  const enum plot_information *(*default_plots)(const struct gpu_info *gpu_info, unsigned *count);
 };
 
 // Zero-initialized devices default to running when the backend does not report runtime PM state.
@@ -497,6 +503,11 @@ unsigned nvtop_pcie_gen_from_link_speed(unsigned linkSpeed);
 struct gpuinfo_imported {
   char vendor_name[64]; // The name of the vendor, empty if unknown
   enum gpu_processing_unit processing_unit;
+  // The metrics its charts show by default, when the snapshot gives them
+  // rather than leave those of nvtop
+  bool has_default_plots;
+  unsigned default_plots_count;
+  enum plot_information default_plots[plot_information_count];
   // The device is not in the latest update: it has no readings, and its charts
   // wait rather than record a sample
   bool missing;
@@ -507,6 +518,24 @@ static inline const char *gpuinfo_vendor_name(const struct gpu_info *gpu_info) {
   if (gpu_info->imported)
     return gpu_info->imported->vendor_name[0] ? gpu_info->imported->vendor_name : NULL;
   return gpu_info->vendor ? gpu_info->vendor->name : NULL;
+}
+
+// The metrics the charts of a device show by default, as its backend gives
+// them, and their count in count. NULL, with a count of 0, for those of nvtop.
+static inline const enum plot_information *gpuinfo_default_plots(const struct gpu_info *gpu_info, unsigned *count) {
+  const enum plot_information *plots = NULL;
+  *count = 0;
+  if (gpu_info->imported) {
+    if (gpu_info->imported->has_default_plots) {
+      plots = gpu_info->imported->default_plots;
+      *count = gpu_info->imported->default_plots_count;
+    }
+  } else if (gpu_info->vendor && gpu_info->vendor->default_plots) {
+    plots = gpu_info->vendor->default_plots(gpu_info, count);
+    if (!plots)
+      *count = 0;
+  }
+  return plots;
 }
 
 // NVLink probe, from the static NVLink fields of each device: call before
