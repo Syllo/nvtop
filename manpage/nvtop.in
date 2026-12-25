@@ -77,7 +77,9 @@ Current GPU and memory clock speeds, followed by their temperatures.
 Fan speed and power draw. Power is shown in watts, with its limit when known.
 .TP
 .B PCIe / NVL / ECC
-PCIe and NVLink connection status and traffic: RX receives data, TX transmits it.
+PCIe and NVLink connection status and traffic. \fBRX\fR is data sent to the
+GPU, such as an upload from the host; \fBTX\fR is data sent by the GPU, such as
+results read back by the host or another GPU.
 ECC shows corrected and uncorrected memory error counts.
 .TP
 .B SR-IOV virtual functions
@@ -88,7 +90,7 @@ Choose \fBfull\fR, \fBcompact\fR or \fBoff\fR in \fBF2\fR, \fBDevices\fR.
 .B History charts
 Match each line to its legend. New readings arrive on the right by default.
 Choose metrics, line colors and direction in \fBF2\fR, \fBChart\fR.
-PCIe RX/TX load is receive/transmit throughput as a percentage of link bandwidth.
+PCIe RX/TX load is the to-GPU/from-GPU throughput as a percentage of link bandwidth.
 .TP
 .B Process list
 Tasks using the devices, with their user, workload type, device memory,

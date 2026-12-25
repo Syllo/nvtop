@@ -261,6 +261,9 @@ sensor. A GPU that reports only one of them shows that one. The same section
 configures the utilization bars and the memory display. The **Chart** section
 selects the plotted metrics, such as utilization, temperature, power, clocks,
 and PCIe RX / TX load (throughput as a percentage of the link bandwidth).
+On the device line and in the charts, RX is data sent to the GPU, such as an
+upload from the host, and TX is data sent by the GPU, such as results read
+back by the host or another GPU.
 
 Utilization bars are green, turn yellow from 75% and red from 90%; effective
 load is shown in cyan. The yellow and red levels can be moved or disabled, and
@@ -417,7 +420,7 @@ Depending on the GPU and the kernel, NVTOP also shows:
 | SoC, fabric and video clocks, in the GPU information bar (`-i`) | Radeon VII and later, Renoir and later APUs |
 | PCIe throughput, both directions together | MI300 |
 | Power of the graphics alone, rather than of the whole chip | Strix Point, Krackan, Strix Halo |
-| Memory traffic of the whole chip, as RX and TX | Strix Point, Krackan, Strix Halo and later APUs |
+| Memory traffic of the whole chip, as RX (reads) and TX (writes) | Strix Point, Krackan, Strix Halo and later APUs |
 
 On older AMD GPUs, PCIe throughput is disabled by default because reading it
 can freeze the display for a second. Enable it with `--amdgpu-pcie-bw`.

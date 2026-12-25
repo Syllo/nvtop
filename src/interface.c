@@ -3171,6 +3171,7 @@ static const char *const help_lines[] = {
     "{c:GPU meter}  [{c:effective}/{g:utilization}   util%(eff N%)]  {c:eff} = util x power/limit",
     "{c:MEM meter}  [{g:used}                       used/total]   {c:Charts} match the legend",
     "{c:Meter fill} {g:normal} / {y:warning} / {r:high}  (warning levels: F2 > Devices)",
+    "{c:RX / TX}    data sent to / by the GPU over PCIe and NVLink",
     "{c:N/A}        not reported by the driver   {c:--}     not measurable for this VF",
     "",
     "{c:Process tree} (F2 > Processes): Auto on SR-IOV devices only, Always on all",
