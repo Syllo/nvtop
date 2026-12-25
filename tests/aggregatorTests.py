@@ -395,7 +395,10 @@ class AggregatorTests(unittest.TestCase):
             snapshots = [aggregate.read(lambda s: True) for _ in range(8)]
             self.assertEqual({s.get("update_interval") for s in snapshots}, {told})
             gaps = [b["time"] - a["time"] for a, b in zip(snapshots, snapshots[1:])]
-            self.assertGreaterEqual(min(gaps), told - 2, gaps)
+            # A time stamped late, the process not running on a loaded machine,
+            # makes the next gap that much shorter: writes on the updates of
+            # each source would make gaps of half the interval or less
+            self.assertGreaterEqual(min(gaps), told * 0.9, gaps)
             self.assertLess(sum(gaps) / len(gaps), told * 1.3, gaps)
             self.assertEqual(aggregate.stop(), 0)
 
