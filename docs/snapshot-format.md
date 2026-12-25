@@ -74,7 +74,7 @@ without a fraction or an exponent.
 | bytes per second | throughputs |
 | percent | utilizations and the fan speed |
 | revolutions per minute | `fan_rpm` |
-| milliseconds | `time`, `unix_time` and `update_interval` |
+| milliseconds | `time`, `unix_time`, `update_interval` and the process CPU and elapsed times (`cpu_time_ms`, `elapsed_ms`) |
 
 A key is there only when it has a value: a value the device or its driver does
 not report is left out, as are the keys that do not apply to the device.
@@ -234,5 +234,7 @@ Each process is an object:
 | `gpu_mem_bytes_alloc` | bytes of device memory |
 | `gpu_mem_usage` | percent of the device memory |
 | `cpu_usage` | percent of one CPU core, above 100 for a process using several |
+| `cpu_time_ms` | milliseconds of CPU time consumed by the process |
 | `host_mem_bytes` | bytes of resident system memory |
+| `elapsed_ms` | milliseconds since the process started, when the snapshot was taken |
 | `encode` and `decode`, or `encode_decode` with `encode_decode_shared` | percent |

@@ -31,6 +31,7 @@
 struct process_cpu_usage {
   double total_user_time;   // Seconds
   double total_kernel_time; // Seconds
+  double elapsed_time;      // Seconds since the process started, negative when unknown
   size_t virtual_memory;    // Bytes
   size_t resident_memory;   // Bytes
   nvtop_time timestamp;

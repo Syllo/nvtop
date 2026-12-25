@@ -280,10 +280,11 @@ void draw_shortcut_bar_hostname(WINDOW *win, bool show_hostname) {
 }
 
 static unsigned int sizeof_process_field[process_field_count] = {
-    [process_pid] = 7,       [process_user] = 4,          [process_gpu_id] = 3,   [process_type] = 4,
-    [process_gpu_rate] = 4,  [process_enc_rate] = 4,      [process_dec_rate] = 4,
+    [process_pid] = 7,       [process_user] = 4,     [process_gpu_id] = 3,        [process_type] = 4,
+    [process_gpu_rate] = 4,  [process_enc_rate] = 4, [process_dec_rate] = 4,
     [process_memory] = 14, // 9 for mem 5 for %
-    [process_cpu_usage] = 6, [process_cpu_mem_usage] = 9, [process_command] = 0,
+    [process_cpu_usage] = 6, [process_cpu_time] = 8, [process_cpu_mem_usage] = 9, [process_elapsed_time] = 8,
+    [process_command] = 0,
 };
 
 // NVLink window geometry on device line 2. The window is appended after power
@@ -2223,8 +2224,14 @@ static int compare_process_field(const struct gpuid_and_process *p1, const struc
   case process_cpu_usage:
     COMPARE_PROCESS_VALUE(cpu_usage);
     break;
+  case process_cpu_time:
+    COMPARE_PROCESS_VALUE(cpu_time);
+    break;
   case process_cpu_mem_usage:
     COMPARE_PROCESS_VALUE(cpu_memory_res);
+    break;
+  case process_elapsed_time:
+    COMPARE_PROCESS_VALUE(elapsed_time);
     break;
   case process_gpu_rate:
     COMPARE_PROCESS_VALUE(gpu_usage);
@@ -2330,8 +2337,36 @@ static void filter_processes(all_processes *all_procs, struct nvtop_interface *i
 }
 
 static const char *columnName[process_field_count] = {
-    "PID", "USER", "DEV", "TYPE", "DEV%", "ENC", "DEC", "DEV MEM", "CPU%", "HOST MEM", "Command",
+    "PID", "USER", "DEV", "TYPE", "DEV%", "ENC", "DEC", "DEV MEM", "CPU%", "CPU TIME", "HOST MEM", "ELAPSED", "Command",
 };
+
+// A process CPU time or elapsed time, in the format of htop's TIME+ column: every
+// unit step keeps the text within the 8 columns. The capped maximum, about
+// 31,700 years, stays below htop's "eternity".
+static void format_process_time(char *buffer, size_t size, double seconds) {
+  if (!isfinite(seconds) || seconds < 0.)
+    seconds = 0.;
+  if (seconds > NVTOP_PROCESS_TIME_MAX_SECONDS)
+    seconds = NVTOP_PROCESS_TIME_MAX_SECONDS;
+  unsigned long long hundredths = (unsigned long long)(seconds * 100. + 0.5);
+  unsigned long long total_seconds = hundredths / 100;
+  unsigned long long total_minutes = total_seconds / 60;
+  unsigned long long total_hours = total_minutes / 60;
+  unsigned long long total_days = total_hours / 24;
+  unsigned secs = total_seconds % 60, minutes = total_minutes % 60, hours = total_hours % 24;
+  if (total_minutes < 60)
+    snprintf(buffer, size, "%2u:%02u.%02u", (unsigned)total_minutes, secs, (unsigned)(hundredths % 100));
+  else if (total_hours < 100)
+    snprintf(buffer, size, "%2uh%02u:%02u", (unsigned)total_hours, minutes, secs);
+  else if (total_days < 10)
+    snprintf(buffer, size, "%1ud%02uh%02um", (unsigned)total_days, hours, minutes);
+  else if (total_days < 365) // Leap years are ignored, like htop
+    snprintf(buffer, size, "%4ud%02uh", (unsigned)total_days, hours);
+  else if (total_days < 365 * 1000)
+    snprintf(buffer, size, "%3uy%03ud", (unsigned)(total_days / 365), (unsigned)(total_days % 365));
+  else
+    snprintf(buffer, size, "%7uy", (unsigned)(total_days / 365));
+}
 
 static void update_selected_offset_with_window_size(unsigned int *selected_row, unsigned int *offset,
                                                     unsigned int row_available_to_draw, unsigned int num_to_draw) {
@@ -2440,7 +2475,9 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
   char guid_str[sizeof_process_field[process_gpu_id] + 1];
   char memory[sizeof_process_field[process_memory] + 1];
   char cpu_percent[sizeof_process_field[process_cpu_usage] + 1];
+  char cpu_time[sizeof_process_field[process_cpu_time] + 1];
   char cpu_mem[sizeof_process_field[process_cpu_mem_usage] + 1];
+  char elapsed_time[sizeof_process_field[process_elapsed_time] + 1];
 
   unsigned int start_at_process = process->offset;
   unsigned int end_at_process = start_at_process + rows;
@@ -2610,6 +2647,17 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
                           sizeof_process_field[process_cpu_usage], cpu_percent);
     }
 
+    if (process_is_field_displayed(process_cpu_time, fields_to_display)) {
+      if (info_row)
+        cpu_time[0] = '\0';
+      else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, cpu_time))
+        format_process_time(cpu_time, sizeof(cpu_time), processes[i].process->cpu_time);
+      else
+        snprintf(cpu_time, sizeof(cpu_time), "N/A");
+      printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                          sizeof_process_field[process_cpu_time], cpu_time);
+    }
+
     if (process_is_field_displayed(process_cpu_mem_usage, fields_to_display)) {
       if (info_row) {
         cpu_mem[0] = '\0';
@@ -2624,6 +2672,17 @@ static void print_processes_on_screen(all_processes all_procs, struct process_wi
       }
       printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
                           sizeof_process_field[process_cpu_mem_usage], cpu_mem);
+    }
+
+    if (process_is_field_displayed(process_elapsed_time, fields_to_display)) {
+      if (info_row)
+        elapsed_time[0] = '\0';
+      else if (GPUINFO_PROCESS_FIELD_VALID(processes[i].process, elapsed_time))
+        format_process_time(elapsed_time, sizeof(elapsed_time), processes[i].process->elapsed_time);
+      else
+        snprintf(elapsed_time, sizeof(elapsed_time), "N/A");
+      printed += snprintf(&process_print_buffer[printed], process_buffer_line_size - printed, "%*s ",
+                          sizeof_process_field[process_elapsed_time], elapsed_time);
     }
 
     if (process_is_field_displayed(process_command, fields_to_display)) {

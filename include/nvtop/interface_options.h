@@ -251,6 +251,7 @@ inline process_field_displayed process_default_displayed_field(void) {
   }
   to_display = process_remove_field_to_display(process_enc_rate, to_display);
   to_display = process_remove_field_to_display(process_dec_rate, to_display);
+  to_display = process_remove_field_to_display(process_cpu_time, to_display);
   return to_display;
 }
 

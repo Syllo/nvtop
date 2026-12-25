@@ -21,6 +21,7 @@
 #include "nvtop/common.h"
 #include "nvtop/process_filter.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -42,6 +43,14 @@ static unsigned long long snapshot_hertz(unsigned int megahertz) { return megahe
 // The throughputs are extracted in KiB/s, the snapshot has them in bytes per second
 static unsigned long long snapshot_bytes_per_second(unsigned long long kibibytes_per_second) {
   return kibibytes_per_second * 1024;
+}
+
+static unsigned long long snapshot_process_time_milliseconds(double seconds) {
+  if (!(seconds > 0.) || !isfinite(seconds))
+    return 0;
+  if (seconds > NVTOP_PROCESS_TIME_MAX_SECONDS)
+    seconds = NVTOP_PROCESS_TIME_MAX_SECONDS;
+  return (unsigned long long)(seconds * 1000. + 0.5);
 }
 
 /*
@@ -274,7 +283,12 @@ static void print_process(FILE *output, const struct gpu_info *device, const str
               proc->gpu_memory_percentage);
   // CPU usage, above 100% when using several cores, and resident host memory
   json_number(&fields, "cpu_usage", GPUINFO_PROCESS_FIELD_VALID(proc, cpu_usage), proc->cpu_usage);
+  json_number(&fields, "cpu_time_ms", GPUINFO_PROCESS_FIELD_VALID(proc, cpu_time),
+              snapshot_process_time_milliseconds(proc->cpu_time));
   json_number(&fields, "host_mem_bytes", GPUINFO_PROCESS_FIELD_VALID(proc, cpu_memory_res), proc->cpu_memory_res);
+  // Time since the process started, as of this snapshot
+  json_number(&fields, "elapsed_ms", GPUINFO_PROCESS_FIELD_VALID(proc, elapsed_time),
+              snapshot_process_time_milliseconds(proc->elapsed_time));
   if (device->static_info.encode_decode_shared) {
     json_number(&fields, "encode_decode", GPUINFO_PROCESS_FIELD_VALID(proc, decode_usage), proc->decode_usage);
   } else {

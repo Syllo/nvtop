@@ -944,6 +944,7 @@ static bool check_process_order(struct nvtop_interface *interface, struct list_h
 
 static bool check_process_sorting(void) {
   struct nvtop_interface *interface = NULL;
+  static char message[256];
   CHECK(resize_terminal(40, 180));
   struct gpu_info gpus[2] = {0};
   struct gpu_process processes[8] = {0};
@@ -951,6 +952,7 @@ static bool check_process_sorting(void) {
   const int pids[] = {410, 110, 310, 210, 800, 500, 700, 600};
   const unsigned values[] = {20, 10, 20, 0, 0, 40, 40, 0};
   const unsigned cpu[] = {30, 10, 10, 0, 0, 5, 40, 0};
+  const double cpu_times[] = {10., 3661.25, 45.5, 0., 59.99, 0., 10000. * 3600. + 125., 0.};
   for (unsigned i = 0; i < 2; ++i) {
     initialize_gpu(&gpus[i], i, 0);
     gpus[i].processes = &processes[i * 4];
@@ -966,6 +968,8 @@ static bool check_process_sorting(void) {
     SET_GPUINFO_PROCESS(process, gpu_memory_usage, (uint64_t)values[i] * 1024 * 1024);
     SET_GPUINFO_PROCESS(process, cpu_memory_res, (uint64_t)values[i] * 1024 * 1024);
     SET_GPUINFO_PROCESS(process, cpu_usage, cpu[i]);
+    SET_GPUINFO_PROCESS(process, cpu_time, cpu_times[i]);
+    SET_GPUINFO_PROCESS(process, elapsed_time, 2. * cpu_times[i] + 5.);
     SET_GPUINFO_PROCESS(process, gpu_usage, values[i]);
     SET_GPUINFO_PROCESS(process, encode_usage, values[i]);
     SET_GPUINFO_PROCESS(process, decode_usage, values[i]);
@@ -988,6 +992,82 @@ static bool check_process_sorting(void) {
       interface->options.sort_descending_order = descending;
       if (!check_process_order(interface, &devices, descending ? numeric_desc : numeric_asc, 8))
         goto cleanup;
+    }
+  }
+  const int cpu_time_desc[] = {700, 110, 800, 310, 410, 500, 210, 600};
+  const int cpu_time_asc[] = {500, 410, 310, 800, 110, 700, 210, 600};
+  // The elapsed times follow the order of the CPU times
+  const enum process_field time_fields[] = {process_cpu_time, process_elapsed_time};
+  for (unsigned i = 0; i < ARRAY_SIZE(time_fields); ++i) {
+    interface_set_process_sort(&interface->options, time_fields[i]);
+    for (unsigned descending = 0; descending < 2; ++descending) {
+      interface->options.sort_descending_order = descending;
+      if (!check_process_order(interface, &devices, descending ? cpu_time_desc : cpu_time_asc, 8))
+        goto cleanup;
+    }
+  }
+  // CPU times are formatted like htop's TIME+ and missing values show N/A.
+  interface_set_process_sort(&interface->options, process_pid);
+  interface->options.sort_descending_order = false;
+  draw_gpu_info_ncurses(2, &devices, interface);
+  const struct {
+    const char *time;
+  } shown_times[] = {{" 1h01:01"}, {"N/A"}, {" 0:45.50"}, {" 0:10.00"},
+                     {" 0:00.00"}, {"N/A"}, {"  1y051d"}, {" 0:59.99"}};
+  {
+    // The elapsed time of the first row, 2 * 3661.25 + 5 seconds, uses the
+    // same format
+    char line[256] = {0};
+    mvwinnstr(interface->process.process_win, 1, 0, line, sizeof(line) - 1);
+    if (!strstr(line, " 2h02:07")) {
+      snprintf(message, sizeof(message), "Elapsed time row 0: expected 2h02:07 in %s", line);
+      failure = message;
+      goto cleanup;
+    }
+  }
+  for (unsigned i = 0; i < ARRAY_SIZE(shown_times); ++i) {
+    char line[256] = {0};
+    mvwinnstr(interface->process.process_win, i + 1, 0, line, sizeof(line) - 1);
+    if (!strstr(line, shown_times[i].time)) {
+      snprintf(message, sizeof(message), "CPU time row %u: expected %s in %s", i, shown_times[i].time, line);
+      failure = message;
+      goto cleanup;
+    }
+  }
+  // Each unit step of htop's format at its boundaries, up to the capped
+  // maximum, drawn in two passes over the six processes with a CPU time.
+  // Processes are drawn by PID, rows[] maps a process to its row.
+  const unsigned rows[] = {3, 0, 2, 1, 7, 4, 6, 5};
+  const struct {
+    unsigned pass, process;
+    double seconds;
+    const char *time;
+  } boundary_times[] = {{0, 0, 3599.99, "59:59.99"},
+                        {0, 1, 3600., " 1h00:00"},
+                        {0, 2, 100. * 3600. - 1., "99h59:59"},
+                        {0, 4, 100. * 3600., "4d04h00m"},
+                        {0, 5, 10. * 86400., "  10d00h"},
+                        {0, 6, 365. * 86400., "  1y000d"},
+                        {1, 0, 1000. * 365. * 86400. - 86400., "999y364d"},
+                        {1, 1, 1000. * 365. * 86400., "   1000y"},
+                        {1, 2, NVTOP_PROCESS_TIME_MAX_SECONDS * 2., "  31709y"},
+                        {1, 4, -1., " 0:00.00"}};
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    for (unsigned i = 0; i < ARRAY_SIZE(boundary_times); ++i)
+      if (boundary_times[i].pass == pass)
+        processes[boundary_times[i].process].cpu_time = boundary_times[i].seconds;
+    draw_gpu_info_ncurses(2, &devices, interface);
+    for (unsigned i = 0; i < ARRAY_SIZE(boundary_times); ++i) {
+      if (boundary_times[i].pass != pass)
+        continue;
+      unsigned row = rows[boundary_times[i].process];
+      char line[256] = {0};
+      mvwinnstr(interface->process.process_win, row + 1, 0, line, sizeof(line) - 1);
+      if (!strstr(line, boundary_times[i].time)) {
+        snprintf(message, sizeof(message), "CPU time row %u: expected \"%s\" in %s", row, boundary_times[i].time, line);
+        failure = message;
+        goto cleanup;
+      }
     }
   }
   const int cpu_desc[] = {700, 410, 110, 310, 500, 800, 210, 600};
@@ -1089,10 +1169,10 @@ static bool check_process_sorting(void) {
   draw_gpu_info_ncurses(2, &devices, interface);
   interface_key(KEY_UP, interface); // Sort by
   draw_gpu_info_ncurses(2, &devices, interface);
-  // Sort by lists the 9 fields displayed, then its hint: none of the 11 of
+  // Sort by lists the 10 fields displayed, then its hint: none of the 12 of
   // Field Displayed shows through the row between them
   char row_text[64] = {0};
-  mvwinnstr(interface->setup_win.split[1], 10, 0, row_text, sizeof(row_text) - 1);
+  mvwinnstr(interface->setup_win.split[1], 11, 0, row_text, sizeof(row_text) - 1);
   for (char *c = row_text; *c; ++c)
     CHECK(*c == ' ');
   interface_key(KEY_RIGHT, interface);
@@ -1136,8 +1216,8 @@ static bool check_process_sorting(void) {
   for (enum process_field field = process_user; field < process_field_count; ++field)
     interface_toggle_process_sort(&interface->options, field);
   draw_gpu_info_ncurses(2, &devices, interface);
-  mvwinnstr(interface->setup_win.split[1], 11, 0, label, sizeof(label) - 1);
-  CHECK(strstr(label, "[11] Command"));
+  mvwinnstr(interface->setup_win.split[1], 13, 0, label, sizeof(label) - 1);
+  CHECK(strstr(label, "[13] Command"));
   interface_key(27, interface);
   draw_gpu_info_ncurses(2, &devices, interface);
   interface_key(KEY_F(6), interface);

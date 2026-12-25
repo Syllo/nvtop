@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #define PREVIEW_MAX_SRIOV_VFS 63
+#define SIMULATED_HISTORY_SECONDS 36.0
 
 static const enum gpu_process_type simulated_process_types[] = {gpu_process_idle,      gpu_process_compute,
                                                                 gpu_process_graphical, gpu_process_all_work,
@@ -42,6 +43,7 @@ struct simulated_gpu {
   struct gpu_process processes[ARRAY_SIZE(simulated_process_types)];
   char commands[ARRAY_SIZE(simulated_process_types)][64];
   struct gpu_sriov_function functions[PREVIEW_MAX_SRIOV_VFS + 1];
+  double last_cpu_time_update;
 };
 
 static struct gpu_vendor simulated_vendor = {.name = "Layout preview"};
@@ -253,8 +255,13 @@ static void initialize_simulated_gpu(struct simulated_gpu *gpu, unsigned id, uns
     process->type = simulated_process_types[i];
     SET_GPUINFO_PROCESS(process, cmdline, gpu->commands[i]);
     SET_GPUINFO_PROCESS(process, user_name, "demo");
+    SET_GPUINFO_PROCESS(process, cpu_time, 120. + 45. * i);
     SET_GPUINFO_PROCESS(process, cpu_memory_res, 512ul * 1024 * 1024);
   }
+  // The update at 0 that fills the first frame adds no CPU time. The history
+  // samples then start SIMULATED_HISTORY_SECONDS earlier: the first one goes
+  // back in time and adds nothing, the next ones add their 0.2 s each.
+  gpu->last_cpu_time_update = 0.;
 }
 
 static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double seconds) {
@@ -285,6 +292,8 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
   SET_GPUINFO_DYNAMIC(info, hmx_util_rate, wave(seconds, id, 3.5));
   for (unsigned i = 0; i < info->extra_clock_count; ++i)
     info->extra_clocks[i].speed = 400 + load * 10 + i * 100;
+  double elapsed = seconds - gpu->last_cpu_time_update;
+  gpu->last_cpu_time_update = seconds;
   gpu->info.processes_count = ARRAY_SIZE(gpu->processes);
   for (unsigned i = 0; i < ARRAY_SIZE(gpu->processes); ++i) {
     struct gpu_process *process = &gpu->processes[i];
@@ -294,7 +303,14 @@ static void update_simulated_gpu(struct simulated_gpu *gpu, unsigned id, double 
     bool idle = process->type == gpu_process_idle;
     unsigned share = idle || process->type == gpu_process_unknown ? 32 : 1u << i;
     SET_GPUINFO_PROCESS(process, gpu_usage, idle ? 0 : load / share);
-    SET_GPUINFO_PROCESS(process, cpu_usage, 10 + load / (i + 1));
+    unsigned cpu_usage = 10 + load / (i + 1);
+    SET_GPUINFO_PROCESS(process, cpu_usage, cpu_usage);
+    double cpu_time = GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) ? process->cpu_time : 120. + 45. * i;
+    if (elapsed > 0.)
+      cpu_time += elapsed * cpu_usage / 100.;
+    SET_GPUINFO_PROCESS(process, cpu_time, cpu_time);
+    // Started an hour apart, the first one ten minutes before the history
+    SET_GPUINFO_PROCESS(process, elapsed_time, 600. + 3600. * i + SIMULATED_HISTORY_SECONDS + seconds);
     SET_GPUINFO_PROCESS(process, gpu_memory_usage, info->used_memory / share);
     SET_GPUINFO_PROCESS(process, gpu_memory_percentage, memory / share);
   }
@@ -674,7 +690,7 @@ int main(int argc, char **argv) {
   // Fill the charts before the first frame so the preview is useful immediately.
   for (unsigned sample = 0; sample < 180; ++sample) {
     for (unsigned i = 0; i < gpu_count; ++i)
-      update_simulated_gpu(&gpus[i], i, (double)sample * 0.2 - 36.0);
+      update_simulated_gpu(&gpus[i], i, (double)sample * 0.2 - SIMULATED_HISTORY_SECONDS);
     save_current_data_to_ring(&monitored, interface);
   }
   nvtop_time start, last_sample;

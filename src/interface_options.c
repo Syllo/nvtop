@@ -454,7 +454,8 @@ static const char process_hide_users[] = "HideUsers";
 static const char process_value_sortby[] = "SortBy";
 static const char process_value_display_field[] = "DisplayField";
 static const char *process_sortby_vals[process_field_count + 1] = {
-    "pId", "user", "gpuId", "type", "gpuRate", "encRate", "decRate", "memory", "cpuUsage", "cpuMem", "cmdline", "none"};
+    "pId",    "user",     "gpuId",   "type",   "gpuRate",     "encRate", "decRate",
+    "memory", "cpuUsage", "cpuTime", "cpuMem", "elapsedTime", "cmdline", "none"};
 static const char process_value_sort_order[] = "SortOrder";
 static const char process_sort_descending[] = "descending";
 static const char process_sort_ascending[] = "ascending";
@@ -1195,6 +1196,10 @@ enum process_field process_default_sort_by_from(process_field_displayed fields_d
     return process_gpu_rate;
   if (process_is_field_displayed(process_cpu_usage, fields_displayed))
     return process_cpu_usage;
+  if (process_is_field_displayed(process_cpu_time, fields_displayed))
+    return process_cpu_time;
+  if (process_is_field_displayed(process_elapsed_time, fields_displayed))
+    return process_elapsed_time;
   if (process_is_field_displayed(process_command, fields_displayed))
     return process_command;
   if (process_is_field_displayed(process_type, fields_displayed))

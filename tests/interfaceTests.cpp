@@ -1530,18 +1530,32 @@ TEST(InterfaceOptions, ProcessSortSelection) {
   for (int field = process_user; field < process_field_count; ++field)
     interface_toggle_process_sort(&options, static_cast<enum process_field>(field));
   EXPECT_EQ(options.process_sort_count, static_cast<unsigned>(process_field_count));
-  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 11u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 13u);
   options.process_fields_displayed = process_remove_field_to_display(process_gpu_id, options.process_fields_displayed);
   interface_normalize_process_sort(&options, options.process_fields_displayed);
-  EXPECT_EQ(options.process_sort_count, 10u);
+  EXPECT_EQ(options.process_sort_count, 12u);
   EXPECT_EQ(interface_process_sort_priority(&options, process_gpu_id), 0u);
   EXPECT_EQ(interface_process_sort_priority(&options, process_type), 3u);
-  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 10u);
+  EXPECT_EQ(interface_process_sort_priority(&options, process_command), 12u);
   interface_normalize_process_sort(&options, 0);
   EXPECT_EQ(options.process_sort_count, 0u);
   interface_normalize_process_sort(&options, process_add_field_to_display(process_user, 0));
   EXPECT_EQ(options.process_sort_count, 1u);
   EXPECT_EQ(options.process_sort_fields[0], process_user);
+  interface_normalize_process_sort(&options, process_add_field_to_display(process_cpu_time, 0));
+  EXPECT_EQ(options.process_sort_count, 1u);
+  EXPECT_EQ(options.process_sort_fields[0], process_cpu_time);
+}
+
+// The elapsed time is shown by default, the CPU time, encoder and decoder
+// columns are left for the user to enable
+TEST(InterfaceOptions, DefaultDisplayedFields) {
+  process_field_displayed fields = process_default_displayed_field();
+  EXPECT_TRUE(process_is_field_displayed(process_elapsed_time, fields));
+  EXPECT_TRUE(process_is_field_displayed(process_cpu_usage, fields));
+  EXPECT_FALSE(process_is_field_displayed(process_cpu_time, fields));
+  EXPECT_FALSE(process_is_field_displayed(process_enc_rate, fields));
+  EXPECT_FALSE(process_is_field_displayed(process_dec_rate, fields));
 }
 
 TEST(InterfaceOptions, ProcessSortMove) {
@@ -1577,15 +1591,18 @@ TEST(InterfaceOptions, ProcessSortConfig) {
   options.config_file_location = config_path;
   options.process_fields_displayed = process_default_displayed_field();
   interface_set_process_sort(&options, process_memory);
-  for (const char *value : {"memory", "gpuId, memory , pId"}) {
+  for (const char *value : {"memory", "elapsedTime", "gpuId, memory , pId"}) {
     FILE *config = fopen(config_path, "w");
     ASSERT_NE(config, nullptr);
     fprintf(config, "[ProcessListOption]\nSortBy = %s\n", value);
     fclose(config);
     ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
-    unsigned expected_count = value[0] == 'm' ? 1 : 3;
+    unsigned expected_count = value[0] == 'm' || value[0] == 'e' ? 1 : 3;
+    enum process_field expected_first = value[0] == 'm'   ? process_memory
+                                        : value[0] == 'e' ? process_elapsed_time
+                                                          : process_gpu_id;
     EXPECT_EQ(options.process_sort_count, expected_count);
-    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+    EXPECT_EQ(options.process_sort_fields[0], expected_first);
     if (expected_count == 3) {
       EXPECT_EQ(options.process_sort_fields[1], process_memory);
       EXPECT_EQ(options.process_sort_fields[2], process_pid);
@@ -1594,7 +1611,7 @@ TEST(InterfaceOptions, ProcessSortConfig) {
     interface_set_process_sort(&options, process_user);
     ASSERT_TRUE(load_interface_options_from_config_file(0, &options));
     EXPECT_EQ(options.process_sort_count, expected_count);
-    EXPECT_EQ(options.process_sort_fields[0], expected_count == 1 ? process_memory : process_gpu_id);
+    EXPECT_EQ(options.process_sort_fields[0], expected_first);
   }
   for (const char *value : {"gpuId,,memory", "gpuId,", ",memory", "gpuId,gpuId", "gpuId,unknown", "none,memory", ""}) {
     SCOPED_TRACE(value);
@@ -1611,7 +1628,11 @@ TEST(InterfaceOptions, ProcessSortConfig) {
   const struct {
     const char *shown;
     enum process_field expected;
-  } visibility[] = {{"memory", process_memory}, {"user", process_user}, {"none", process_field_count}};
+  } visibility[] = {{"memory", process_memory},
+                    {"cpuTime", process_cpu_time},
+                    {"elapsedTime", process_elapsed_time},
+                    {"user", process_user},
+                    {"none", process_field_count}};
   for (const auto &entry : visibility) {
     FILE *config = fopen(config_path, "w");
     ASSERT_NE(config, nullptr);

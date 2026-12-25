@@ -49,6 +49,12 @@ static void *nvtop_reallocarray__(void *ptr, size_t nmemb, size_t size) {
 
 #define MAX_LINES_PER_PLOT 4
 
+// Upper bound of a process CPU time or elapsed time, in milliseconds (~31,700
+// years). This keeps the values in the range of the double conversions of the
+// snapshot and of the CPU TIME and ELAPSED columns.
+#define NVTOP_PROCESS_TIME_MAX_MILLISECONDS 1000000000000000ULL
+#define NVTOP_PROCESS_TIME_MAX_SECONDS (NVTOP_PROCESS_TIME_MAX_MILLISECONDS / 1000.0)
+
 // How plot lines are rendered. Braille uses Unicode braille patterns for a
 // 2x4 sub-cell resolution; line is the legacy ncurses/ACS renderer.
 enum nvtop_plot_style {
