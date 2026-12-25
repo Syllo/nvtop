@@ -221,7 +221,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/plot.c
     ${PROJECT_SOURCE_DIR}/src/meter.c
     ${PROJECT_SOURCE_DIR}/src/ini.c)
-  target_include_directories(snapshotReaderTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_include_directories(snapshotReaderTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+                                                   ${PROJECT_SOURCE_DIR}/src/json)
   target_compile_definitions(snapshotReaderTests PRIVATE _GNU_SOURCE)
   if(HAS_REALLOCARRAY)
     target_compile_definitions(snapshotReaderTests PRIVATE HAS_REALLOCARRAY)
@@ -230,8 +231,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(snapshotReaderTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
   add_sanitizers(snapshotReaderTests)
   foreach(test_case framer_pieces framer_updates framer_too_large parse_limits parse_invalid parse_format parse_time
-                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters roundtrip
-                    roundtrip_no_host roundtrip_types)
+                    parse_unexpected parse_nulls parse_units parse_no_processes parse_control_characters parse_cpu_time
+                    write_cpu_time roundtrip roundtrip_no_host roundtrip_types)
     add_test(NAME SnapshotReader.${test_case} COMMAND snapshotReaderTests ${test_case})
   endforeach()
 

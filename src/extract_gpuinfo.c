@@ -389,6 +389,9 @@ static void gpuinfo_populate_process_info(struct gpu_info *device) {
       } else {
         SET_GPUINFO_PROCESS(&device->processes[j], cpu_usage, 0);
       }
+      SET_GPUINFO_PROCESS(&device->processes[j], cpu_time, cpu_usage.total_user_time + cpu_usage.total_kernel_time);
+      if (cpu_usage.elapsed_time >= 0.)
+        SET_GPUINFO_PROCESS(&device->processes[j], elapsed_time, cpu_usage.elapsed_time);
       SET_GPUINFO_PROCESS(&device->processes[j], cpu_memory_res, cpu_usage.resident_memory);
       SET_GPUINFO_PROCESS(&device->processes[j], cpu_memory_virt, cpu_usage.virtual_memory);
       cached_pid_info->last_measurement_timestamp = cpu_usage.timestamp;

@@ -52,7 +52,9 @@ enum process_field {
   process_dec_rate,
   process_memory,
   process_cpu_usage,
+  process_cpu_time,
   process_cpu_mem_usage,
+  process_elapsed_time,
   process_command,
   process_field_count,
 };

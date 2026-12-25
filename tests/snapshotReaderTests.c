@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "cJSON.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/json/nvtop_json.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -437,6 +439,8 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_PROCESS(process, gpu_memory_usage, 1ULL << 30);
   SET_GPUINFO_PROCESS(process, decode_usage, 3);
   SET_GPUINFO_PROCESS(process, cpu_usage, 250);
+  SET_GPUINFO_PROCESS(process, cpu_time, 12.345);
+  SET_GPUINFO_PROCESS(process, elapsed_time, 98765.432);
   SET_GPUINFO_PROCESS(process, cpu_memory_res, 3ul << 30);
   process = &roundtrip_processes[1];
   process->pid = 17;
@@ -567,12 +571,15 @@ static int check_roundtrip(const char *host) {
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, decode_usage) && process->decode_usage == 3);
   // Several cores: not capped at 100%
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && process->cpu_usage == 250);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) && process->cpu_time == 12.345);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, elapsed_time) && process->elapsed_time == 98765.432);
   CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res) && process->cpu_memory_res == 3ul << 30);
   process = &gpu->processes[1];
   CHECK(process->pid == 17 && process->sriov_function == 1 && process->type == gpu_process_compute);
   CHECK(gpu->processes[2].pid == 23 && gpu->processes[2].type == gpu_process_idle);
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cmdline) && !process->cmdline);
-  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && !GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, cpu_usage) && !GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) &&
+        !GPUINFO_PROCESS_FIELD_VALID(process, elapsed_time) && !GPUINFO_PROCESS_FIELD_VALID(process, cpu_memory_res));
 
   const struct gpu_info *npu = &snapshot.devices[1];
   CHECK(!GPUINFO_STATIC_FIELD_VALID(&npu->static_info, device_name) && npu->pdev[0] == '\0');
@@ -640,6 +647,96 @@ static int test_parse_nulls(void) {
   CHECK(!snapshot.devices[1].processes_query_succeeded);
   CHECK(snapshot.devices[2].static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
   snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
+// CPU and elapsed times are read in milliseconds, left invalid when negative,
+// malformed or past the supported range
+static int test_parse_cpu_time(void) {
+  static const char document[] =
+      SNAPSHOT("[{\"processes\": ["
+               "{\"pid\": 1, \"cpu_time_ms\": 12345, \"elapsed_ms\": 67890},"
+               "{\"pid\": 2, \"cpu_time_ms\": 0},"
+               "{\"pid\": 3, \"cpu_time_ms\": -1, \"elapsed_ms\": -1},"
+               "{\"pid\": 4, \"cpu_time_ms\": 1e999},"
+               "{\"pid\": 5, \"cpu_time_ms\": 1e300},"
+               "{\"pid\": 6, \"cpu_time_ms\": 1000000000000001},"
+               "{\"pid\": 7, \"cpu_time_ms\": \"5\"},"
+               "{\"pid\": 8, \"cpu_time_ms\": 1000000000000000, \"elapsed_ms\": 1000000000000001}]}]");
+  struct snapshot snapshot;
+  const char *error = NULL;
+  CHECK(snapshot_parse(document, sizeof(document) - 1, &snapshot, &error));
+  CHECK(snapshot.device_count == 1);
+  const struct gpu_info *device = &snapshot.devices[0];
+  CHECK(device->processes_query_succeeded && device->processes_count == 8);
+  const struct gpu_process *process = &device->processes[0];
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) && process->cpu_time == 12.345);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, elapsed_time) && process->elapsed_time == 67.89);
+  process = &device->processes[1];
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, elapsed_time));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) && process->cpu_time == 0.);
+  for (unsigned i = 2; i < 7; ++i)
+    CHECK(!GPUINFO_PROCESS_FIELD_VALID(&device->processes[i], cpu_time));
+  process = &device->processes[7];
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(process, cpu_time) && process->cpu_time == 1e12);
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&device->processes[2], elapsed_time));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(process, elapsed_time));
+  snapshot_free(&snapshot);
+  return EXIT_SUCCESS;
+}
+
+// The writer keeps CPU and elapsed times finite, nonnegative, rounded to
+// milliseconds and within the supported range
+static int test_write_cpu_time(void) {
+  LIST_HEAD(devices);
+  fill_roundtrip_devices(&devices);
+  struct gpu_process processes[6] = {0};
+  const double times[] = {-5., NAN, INFINITY, NVTOP_PROCESS_TIME_MAX_SECONDS * 2., 0.0006, 12.3456};
+  for (unsigned i = 0; i < sizeof(times) / sizeof(*times); ++i) {
+    processes[i].pid = 100 + i;
+    processes[i].type = gpu_process_compute;
+    SET_GPUINFO_PROCESS(&processes[i], cpu_time, times[i]);
+    SET_GPUINFO_PROCESS(&processes[i], elapsed_time, times[i]);
+  }
+  roundtrip_devices[0].processes = processes;
+  roundtrip_devices[0].processes_count = sizeof(processes) / sizeof(*processes);
+  char *text = NULL;
+  size_t text_length = 0;
+  FILE *output = open_memstream(&text, &text_length);
+  CHECK(output);
+  print_snapshot_record(output, NULL, NULL, &devices, false, NULL);
+  CHECK(fclose(output) == 0);
+  // Each process object is checked on its own, so a missing field cannot be
+  // covered by the value of another process
+  struct snapshot_framer framer;
+  snapshot_framer_init(&framer, 1 << 20);
+  CHECK(snapshot_framer_append(&framer, text, text_length));
+  const char *document;
+  size_t length;
+  CHECK(snapshot_framer_next(&framer, &document, &length) == snapshot_frame_ready);
+  cJSON *root = cJSON_ParseWithLength(document, length);
+  snapshot_framer_free(&framer);
+  CHECK(root);
+  const cJSON *written = cJSON_GetObjectItemCaseSensitive(
+      cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(root, "devices"), 0), "processes");
+  const double expected[] = {0., 0., 0., (double)NVTOP_PROCESS_TIME_MAX_MILLISECONDS, 1., 12346.};
+  CHECK(cJSON_GetArraySize(written) == (int)(sizeof(expected) / sizeof(*expected)));
+  bool seen[sizeof(expected) / sizeof(*expected)] = {false};
+  const cJSON *object;
+  cJSON_ArrayForEach(object, written) {
+    const cJSON *pid = cJSON_GetObjectItemCaseSensitive(object, "pid");
+    const cJSON *cpu_time = cJSON_GetObjectItemCaseSensitive(object, "cpu_time_ms");
+    const cJSON *elapsed = cJSON_GetObjectItemCaseSensitive(object, "elapsed_ms");
+    CHECK(cJSON_IsNumber(pid) && pid->valuedouble >= 100. &&
+          pid->valuedouble < 100. + sizeof(expected) / sizeof(*expected));
+    unsigned index = (unsigned)pid->valuedouble - 100;
+    CHECK(!seen[index]);
+    seen[index] = true;
+    CHECK(cJSON_IsNumber(cpu_time) && cpu_time->valuedouble == expected[index]);
+    CHECK(cJSON_IsNumber(elapsed) && elapsed->valuedouble == expected[index]);
+  }
+  cJSON_Delete(root);
+  free(text);
   return EXIT_SUCCESS;
 }
 
@@ -716,6 +813,8 @@ static const struct {
     {"parse_units", test_parse_units},
     {"parse_no_processes", test_parse_no_processes},
     {"parse_control_characters", test_parse_control_characters},
+    {"parse_cpu_time", test_parse_cpu_time},
+    {"write_cpu_time", test_write_cpu_time},
     {"roundtrip", test_roundtrip},
     {"roundtrip_no_host", test_roundtrip_no_host},
     {"roundtrip_types", test_roundtrip_types},

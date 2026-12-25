@@ -17,6 +17,7 @@
  * along with nvtop. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "nvtop/common.h"
 #include "nvtop/json/json_shared.h"
 #include "nvtop/json/snapshot_reader.h"
 
@@ -128,8 +129,8 @@ static const cJSON *member(const cJSON *object, const char *key) {
 static bool round_in_range(double value, unsigned long long max, unsigned long long *rounded) {
   if (!(value >= 0.))
     return false;
-  // The limits used here are 2^n - 1, so max + 1 as a double is exactly 2^n:
-  // below 2^53 the sum is exact, and ULLONG_MAX already rounds to 2^64
+  // The limits are either ULLONG_MAX, whose double rounds to 2^64, or integers
+  // below 2^53 where both max and max + 1 are exact in a double
   double nearest = value + 0.5;
   if (!(nearest < (double)max + 1.))
     return false;
@@ -226,6 +227,15 @@ static bool read_kib_per_second_long(const cJSON *object, const char *key, unsig
 // Byte counts, and the other counts too large for an unsigned
 static bool read_bytes(const cJSON *object, const char *key, unsigned long long *value) {
   return read_scaled(member(object, key), 1., ULLONG_MAX, value);
+}
+
+static bool read_milliseconds(const cJSON *object, const char *key, double *value) {
+  const cJSON *item = member(object, key);
+  unsigned long long milliseconds;
+  if (!cJSON_IsNumber(item) || !round_in_range(item->valuedouble, NVTOP_PROCESS_TIME_MAX_MILLISECONDS, &milliseconds))
+    return false;
+  *value = (double)milliseconds / 1000.;
+  return true;
 }
 
 static bool read_host_memory(const cJSON *object, const char *key, unsigned long *value) {
@@ -371,7 +381,9 @@ static bool read_process(const cJSON *object, const struct gpu_info *device, str
   READ_PROCESS(read_bytes, "gpu_mem_bytes_alloc", gpu_memory_usage);
   READ_PROCESS(read_percent, "gpu_mem_usage", gpu_memory_percentage);
   READ_PROCESS(read_number, "cpu_usage", cpu_usage);
+  READ_PROCESS(read_milliseconds, "cpu_time_ms", cpu_time);
   READ_PROCESS(read_host_memory, "host_mem_bytes", cpu_memory_res);
+  READ_PROCESS(read_milliseconds, "elapsed_ms", elapsed_time);
   if (device->static_info.encode_decode_shared) {
     READ_PROCESS(read_percent, "encode_decode", decode_usage);
   } else {

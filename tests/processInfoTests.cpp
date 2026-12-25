@@ -116,6 +116,22 @@ TEST(ProcessInfo, UsageWithParenthesesInName) {
   EXPECT_GT(usage.virtual_memory, 0u);
 }
 
+TEST(ProcessInfo, ElapsedTime) {
+  Child child({"/bin/sh", "-c", "echo && read line"});
+  ASSERT_TRUE(child.ready);
+  // The child started before it answered, so it is at least this old. A wrong
+  // field of /proc/<pid>/stat would give a time clamped to 0 or far too large.
+  usleep(500000);
+  struct process_cpu_usage usage {};
+  ASSERT_TRUE(get_process_info(child.pid, &usage));
+  EXPECT_GE(usage.elapsed_time, 0.45);
+  EXPECT_LT(usage.elapsed_time, 60.);
+  // This process started before the child
+  struct process_cpu_usage own {};
+  ASSERT_TRUE(get_process_info(getpid(), &own));
+  EXPECT_GE(own.elapsed_time + 0.05, usage.elapsed_time);
+}
+
 TEST(ProcessInfo, CommandLineWithControlCharacters) {
   Child child({"/bin/sh", "-c", "echo; read line",
                "first\nsecond\r\x1b[2J\t\x7f"

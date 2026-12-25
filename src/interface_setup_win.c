@@ -163,8 +163,9 @@ static const char *setup_proc_list_option_description[setup_proc_list_options_co
     "Field Displayed"};
 
 static const char *setup_proc_list_value_descriptions[process_field_count] = {
-    "Process Id",    "User name",           "Device Id", "Workload type",    "Device usage", "Encoder usage",
-    "Decoder usage", "Device memory usage", "CPU usage", "Host memory usage", "Command"};
+    "Process Id",    "User name",           "Device Id", "Workload type", "Device usage",      "Encoder usage",
+    "Decoder usage", "Device memory usage", "CPU usage", "CPU time",      "Host memory usage", "Elapsed time",
+    "Command"};
 
 // The process types to show, in the list of the Process types shown option
 static const char *setup_proc_list_type_descriptions[] = {

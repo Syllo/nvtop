@@ -24,9 +24,10 @@
 #include "get_process_info_mac_utils.h"
 
 #include <libproc.h>
-#include <sys/sysctl.h>
-#include <pwd.h>
 #include <mach/mach_time.h>
+#include <pwd.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -161,5 +162,16 @@ bool get_process_info(pid_t pid, struct process_cpu_usage *usage) {
   usage->total_kernel_time = processinfo_mac_cpu_time_to_seconds(proc.pti_total_system);
   usage->virtual_memory = proc.pti_virtual_size;
   usage->resident_memory = proc.pti_resident_size;
+  // The start time is a wall clock time, as in ps and htop: setting the system
+  // clock shifts the elapsed time, and setting it back past the start shows 0
+  struct proc_bsdinfo bsd;
+  struct timeval now;
+  usage->elapsed_time = -1.;
+  if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, PROC_PIDTBSDINFO_SIZE) == PROC_PIDTBSDINFO_SIZE &&
+      gettimeofday(&now, NULL) == 0) {
+    double elapsed =
+        (double)(now.tv_sec - (time_t)bsd.pbi_start_tvsec) + ((double)now.tv_usec - (double)bsd.pbi_start_tvusec) / 1e6;
+    usage->elapsed_time = elapsed > 0. ? elapsed : 0.;
+  }
   return true;
 }

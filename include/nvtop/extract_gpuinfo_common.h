@@ -294,6 +294,8 @@ enum gpuinfo_process_info_valid {
   gpuinfo_process_gpu_memory_percentage_valid,
   gpuinfo_process_gpu_memory_shared_valid,
   gpuinfo_process_cpu_usage_valid,
+  gpuinfo_process_cpu_time_valid,
+  gpuinfo_process_elapsed_time_valid,
   gpuinfo_process_cpu_memory_virt_valid,
   gpuinfo_process_cpu_memory_res_valid,
   gpuinfo_process_gpu_cycles_valid,
@@ -324,6 +326,8 @@ struct gpu_process {
   // shared buffers once when deriving device-wide memory.
   unsigned long long gpu_memory_shared_max;
   unsigned cpu_usage;
+  double cpu_time;     // CPU time consumed by the process, in seconds
+  double elapsed_time; // Time since the process started, in seconds
   unsigned long cpu_memory_virt;
   unsigned long cpu_memory_res;
   // SR-IOV function the process runs on: 0 for the device itself (or its PF),
