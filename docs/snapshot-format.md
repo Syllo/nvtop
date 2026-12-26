@@ -173,6 +173,7 @@ All in bytes.
 | Key | Value |
 | --- | --- |
 | `mem_total`, `mem_used`, `mem_free` | the device memory. For devices sharing the system memory, `mem_used` is what processes allocated for the device, and `mem_total` that plus the system memory still available |
+| `mem_reserved_regions` | AMDGPU firmware's reservation table, when available: an array of objects with a numeric `id`, a `name`, and a `size` in bytes. Entries can describe address ranges rather than separate allocations. Do not sum them or add them to `mem_used`. |
 | `system_total_memory`, `system_free_memory` | the system memory, for the devices sharing it |
 
 ### PCIe

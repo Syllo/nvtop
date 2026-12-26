@@ -432,6 +432,33 @@ static bool chooseFanSensor(struct gpu_info_amdgpu *gpu_info, int hwmonFD) {
   return chosen;
 }
 
+static void amdgpu_read_reserved_memory_regions(FILE *file, struct gpuinfo_static_info *info) {
+  char line[128];
+  unsigned count;
+  int end = 0;
+  info->reserved_memory_region_count = 0;
+  if (!fgets(line, sizeof(line), file) || sscanf(line, "list_num=%2u%n", &count, &end) != 1 ||
+      strcmp(line + end, "\n") != 0 || count > MAX_RESERVED_MEMORY_REGIONS)
+    return;
+
+  for (unsigned index = 0; index < count; ++index) {
+    struct gpuinfo_reserved_memory_region *region = &info->reserved_memory_regions[index];
+    unsigned entry_index;
+    unsigned long long id;
+    char size[17];
+    end = 0;
+    if (!fgets(line, sizeof(line), file) ||
+        sscanf(line, "[%2u] id=%10llu (%31[^)]) size=0x%16[0-9a-fA-F] start=0x%*16[0-9a-fA-F]%n", &entry_index,
+               &id, region->name, size, &end) != 4 ||
+        !end || strcmp(line + end, "\n") != 0 || entry_index != index || id > UINT32_MAX)
+      return;
+    region->id = id;
+    region->size = strtoull(size, NULL, 16);
+  }
+  if (fgetc(file) == EOF && !ferror(file))
+    info->reserved_memory_region_count = count;
+}
+
 static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
   // Open the device sys folder to gather information not available through the DRM driver
   char devicePath[22 + PDEV_LEN];
@@ -505,6 +532,17 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
     gpu_info->vcnBusyFILE = fdopen(vcnBusyFD, "r");
     if (!gpu_info->vcnBusyFILE)
       close(vcnBusyFD);
+  }
+
+  int reservedMemoryFD = openat(sysfsFD, "mem_reserved_info", O_RDONLY | O_CLOEXEC);
+  if (reservedMemoryFD >= 0) {
+    FILE *reservedMemory = fdopen(reservedMemoryFD, "r");
+    if (reservedMemory) {
+      amdgpu_read_reserved_memory_regions(reservedMemory, &gpu_info->base.static_info);
+      fclose(reservedMemory);
+    } else {
+      close(reservedMemoryFD);
+    }
   }
 
   close(sysfsFD);

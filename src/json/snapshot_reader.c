@@ -511,6 +511,16 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   READ_DYNAMIC(read_bytes, "mem_total", total_memory);
   READ_DYNAMIC(read_bytes, "mem_used", used_memory);
   READ_DYNAMIC(read_bytes, "mem_free", free_memory);
+  const cJSON *regions = member(object, "mem_reserved_regions");
+  unsigned region_count = bounded_array_size(regions, MAX_RESERVED_MEMORY_REGIONS);
+  for (unsigned index = 0; index < region_count; ++index) {
+    const cJSON *entry = cJSON_GetArrayItem(regions, index);
+    struct gpuinfo_reserved_memory_region *region =
+        &static_info->reserved_memory_regions[static_info->reserved_memory_region_count];
+    if (read_number(entry, "id", &region->id) && read_string(entry, "name", region->name, sizeof(region->name)) &&
+        read_bytes(entry, "size", &region->size))
+      ++static_info->reserved_memory_region_count;
+  }
   READ_DYNAMIC(read_bytes, "system_total_memory", system_total_memory);
   READ_DYNAMIC(read_bytes, "system_free_memory", system_free_memory);
   READ_DYNAMIC(read_number, "pcie_link_gen", pcie_link_gen);

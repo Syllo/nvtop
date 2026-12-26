@@ -264,6 +264,26 @@ static void print_sriov_functions(FILE *output, const struct gpu_info *device) {
   fputs("\n   ]", output);
 }
 
+static void print_reserved_memory_regions(struct json_fields *device_fields, const struct gpuinfo_static_info *info) {
+  if (!info->reserved_memory_region_count)
+    return;
+  FILE *output = device_fields->output;
+  json_key(device_fields, "mem_reserved_regions");
+  fputc('[', output);
+  for (unsigned index = 0; index < info->reserved_memory_region_count; ++index) {
+    const struct gpuinfo_reserved_memory_region *region = &info->reserved_memory_regions[index];
+    struct json_fields fields;
+    if (index)
+      fputs(", ", output);
+    json_open(&fields, output, NULL);
+    json_number(&fields, "id", true, region->id);
+    json_string(&fields, "name", region->name);
+    json_number(&fields, "size", true, region->size);
+    json_close(&fields, "");
+  }
+  fputc(']', output);
+}
+
 static void print_process(FILE *output, const struct gpu_info *device, const struct gpu_process *proc) {
   struct json_fields fields;
   fputs("     ", output);
@@ -435,6 +455,7 @@ static void print_device(FILE *output, struct gpu_info *device, bool hide_proces
   DYNAMIC_NUMBER(&fields, "mem_total", total_memory, dynamic_info->total_memory);
   DYNAMIC_NUMBER(&fields, "mem_used", used_memory, dynamic_info->used_memory);
   DYNAMIC_NUMBER(&fields, "mem_free", free_memory, dynamic_info->free_memory);
+  print_reserved_memory_regions(&fields, static_info);
 #if defined(__APPLE__)
   // Apple chassis metadata. The PCI address is reported through the shared
   // "pci" field above, so only the Apple-specific slot label lives here.
