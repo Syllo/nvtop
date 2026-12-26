@@ -173,8 +173,8 @@ All in bytes.
 | Key | Value |
 | --- | --- |
 | `mem_total`, `mem_used`, `mem_free` | the device memory. For devices sharing the system memory, `mem_used` is what processes allocated for the device, and `mem_total` that plus the system memory still available |
-| `mem_reserved` | device memory reserved by the driver or firmware, in bytes, when reported. NVIDIA NVML v2 already includes it in `mem_used`; do not add it again. |
-| `mem_reserved_regions` | AMDGPU firmware's reservation table, when available: an array of objects with a numeric `id`, a `name`, and a `size` in bytes. Entries can describe address ranges rather than separate allocations. Do not sum them or add them to `mem_used`. |
+| `mem_reserved` | the memory the driver or firmware keeps for itself, when the device reports it. It can already be part of `mem_used`, so do not add the two |
+| `mem_reserved_regions` | the memory areas the firmware reserves, when the device reports them: a list of objects with an `id`, a `name` and a `size`. The areas can overlap, so do not add them up |
 | `system_total_memory`, `system_free_memory` | the system memory, for the devices sharing it |
 
 ### PCIe
