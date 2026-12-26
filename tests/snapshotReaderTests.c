@@ -420,6 +420,7 @@ static void fill_roundtrip_devices(struct list_head *devices) {
   SET_GPUINFO_DYNAMIC(dynamic, nvlink_crc_errors, 6);
   SET_GPUINFO_DYNAMIC(dynamic, total_memory, 16ULL << 30);
   SET_GPUINFO_DYNAMIC(dynamic, used_memory, 3ULL << 30);
+  SET_GPUINFO_DYNAMIC(dynamic, reserved_memory, 0);
   SET_GPUINFO_DYNAMIC(dynamic, pcie_rx, 1024);
   SET_GPUINFO_DYNAMIC(dynamic, pcie_link_width, 16);
   SET_GPUINFO_DYNAMIC(dynamic, ecc_uncorrected, 2);
@@ -544,6 +545,7 @@ static int check_roundtrip(const char *host) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, total_memory) && dynamic->total_memory == 16ULL << 30);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, used_memory) && dynamic->used_memory == 3ULL << 30);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, free_memory));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, reserved_memory) && dynamic->reserved_memory == 0);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_rx) && dynamic->pcie_rx == 1024);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, pcie_link_width) && dynamic->pcie_link_width == 16);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, ecc_uncorrected) && dynamic->ecc_uncorrected == 2);
@@ -602,6 +604,7 @@ static int check_roundtrip(const char *host) {
   CHECK(!GPUINFO_STATIC_FIELD_VALID(&npu->static_info, device_name) && npu->pdev[0] == '\0');
   CHECK(npu->static_info.integrated_graphics && npu->static_info.memory_shared_with_host);
   CHECK(npu->static_info.reserved_memory_region_count == 0);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu->dynamic_info, reserved_memory));
   CHECK(npu->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
   CHECK(strcmp(gpuinfo_vendor_name(npu), "QCOM-NPU") == 0);
   CHECK(npu->imported->processing_unit == gpu_processing_unit_npu);

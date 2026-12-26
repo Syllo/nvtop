@@ -153,6 +153,7 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_total_memory_valid,
   gpuinfo_free_memory_valid,
   gpuinfo_used_memory_valid,
+  gpuinfo_reserved_memory_valid,
   gpuinfo_system_total_memory_valid,
   gpuinfo_system_free_memory_valid,
   gpuinfo_pcie_link_gen_valid,
@@ -215,6 +216,7 @@ struct gpuinfo_dynamic_info {
   unsigned long long total_memory;    // Total memory (bytes)
   unsigned long long free_memory;     // Unallocated memory (bytes)
   unsigned long long used_memory;     // Allocated memory (bytes)
+  unsigned long long reserved_memory;
   unsigned long long system_total_memory; // Total system memory (bytes)
   unsigned long long system_free_memory;  // System memory available for allocation (bytes)
   unsigned long long ecc_corrected;   // Total correctable ECC errors

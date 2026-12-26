@@ -25,6 +25,7 @@ static unsigned memory_v2_calls;
 static unsigned memory_v1_calls;
 static unsigned memory_v2_version;
 static unsigned long long memory_total;
+static unsigned long long memory_reserved;
 static bool unavailable_process_memory;
 static bool unavailable_graphics_memory;
 static unsigned process_version;
@@ -39,6 +40,7 @@ static nvmlReturn_t memory_v2(nvmlDevice_t device, nvmlMemory_v2_t *memory) {
     return (nvmlReturn_t)13; // NVML_ERROR_FUNCTION_NOT_FOUND
   if (memory_v2_status == NVML_SUCCESS) {
     memory->total = memory_total;
+    memory->reserved = memory_reserved;
     memory->used = memory_total / 4;
     memory->free = memory_total - memory->used;
   }
@@ -154,6 +156,7 @@ static nvmlReturn_t legacy_fan_speed(nvmlDevice_t device, unsigned *speed) {
 static void setup(void) {
   memory_v2_calls = memory_v1_calls = memory_v2_version = 0;
   memory_total = 8ULL * 1024 * 1024 * 1024;
+  memory_reserved = 256ULL << 20;
   memory_v2_status = memory_v1_status = NVML_SUCCESS;
   unavailable_process_memory = false;
   unavailable_graphics_memory = false;
@@ -915,6 +918,10 @@ static bool memory_probes(void) {
         (!cases[i].v2_present || cases[i].v2_status != NVML_SUCCESS))
       ++legacy_calls;
     CHECK(memory_v1_calls == legacy_calls);
+    bool have_reserved = !cases[i].shared && cases[i].v2_present && cases[i].v2_status == NVML_SUCCESS;
+    CHECK(!!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, reserved_memory) == have_reserved);
+    if (have_reserved)
+      CHECK(gpu.base.dynamic_info.reserved_memory == memory_reserved);
     if (!cases[i].shared) {
       bool have_memory = cases[i].v2_status == NVML_SUCCESS ||
                          (cases[i].v1_present && cases[i].v1_status == NVML_SUCCESS);
@@ -926,6 +933,17 @@ static bool memory_probes(void) {
       }
     }
   }
+
+  setup();
+  struct gpu_info_nvidia gpu = {0};
+  memory_reserved = 0;
+  gpuinfo_nvidia_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, reserved_memory));
+  CHECK(gpu.base.dynamic_info.reserved_memory == 0);
+  memory_v2_status = NVML_ERROR_NO_PERMISSION;
+  gpuinfo_nvidia_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, reserved_memory));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, used_memory));
   return true;
 }
 

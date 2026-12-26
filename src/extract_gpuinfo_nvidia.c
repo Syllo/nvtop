@@ -1385,6 +1385,7 @@ static void gpuinfo_nvidia_refresh_dynamic_info(struct gpu_info *_gpu_info) {
         SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, memory_info.total);
         SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, memory_info.used);
         SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, memory_info.free);
+        SET_GPUINFO_DYNAMIC(dynamic_info, reserved_memory, memory_info.reserved);
         SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, memory_info.used * 100 / memory_info.total);
       }
     }

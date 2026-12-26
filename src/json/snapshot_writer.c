@@ -455,6 +455,7 @@ static void print_device(FILE *output, struct gpu_info *device, bool hide_proces
   DYNAMIC_NUMBER(&fields, "mem_total", total_memory, dynamic_info->total_memory);
   DYNAMIC_NUMBER(&fields, "mem_used", used_memory, dynamic_info->used_memory);
   DYNAMIC_NUMBER(&fields, "mem_free", free_memory, dynamic_info->free_memory);
+  DYNAMIC_NUMBER(&fields, "mem_reserved", reserved_memory, dynamic_info->reserved_memory);
   print_reserved_memory_regions(&fields, static_info);
 #if defined(__APPLE__)
   // Apple chassis metadata. The PCI address is reported through the shared

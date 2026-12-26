@@ -511,6 +511,7 @@ static bool read_device(const cJSON *object, struct gpu_info *device, struct sna
   READ_DYNAMIC(read_bytes, "mem_total", total_memory);
   READ_DYNAMIC(read_bytes, "mem_used", used_memory);
   READ_DYNAMIC(read_bytes, "mem_free", free_memory);
+  READ_DYNAMIC(read_bytes, "mem_reserved", reserved_memory);
   const cJSON *regions = member(object, "mem_reserved_regions");
   unsigned region_count = bounded_array_size(regions, MAX_RESERVED_MEMORY_REGIONS);
   for (unsigned index = 0; index < region_count; ++index) {
