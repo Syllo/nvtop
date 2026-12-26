@@ -173,7 +173,7 @@ All in bytes.
 | Key | Value |
 | --- | --- |
 | `mem_total`, `mem_used`, `mem_free` | the device memory. For devices sharing the system memory, `mem_used` is what processes allocated for the device, and `mem_total` that plus the system memory still available |
-| `mem_reserved` | device memory reserved by the driver or firmware, in bytes, when reported. NVIDIA NVML v2 already includes it in `mem_used`; do not add it again. |
+| `mem_reserved` | device memory reserved by the driver or firmware, in bytes, when reported. NVIDIA NVML v2 includes it in `mem_used`; do not add it again. On Intel Gaudi, treat it as a separate measurement: it may already be accounted for in `mem_used`. Gaudi reports it when nvtop can verify and access a control device that reports the reservation. |
 | `mem_reserved_regions` | AMDGPU firmware's reservation table, when available: an array of objects with a numeric `id`, a `name`, and a `size` in bytes. Entries can describe address ranges rather than separate allocations. Do not sum them or add them to `mem_used`. |
 | `system_total_memory`, `system_free_memory` | the system memory, for the devices sharing it |
 

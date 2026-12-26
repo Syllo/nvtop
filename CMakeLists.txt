@@ -179,6 +179,16 @@ option(GAUDI_SUPPORT "Build support for Intel Gaudi HPUs through libhlml" ${GAUD
 
 option(PPU_SUPPORT "Build support for T-Head PPUs through libhgml" ${PPU_SUPPORT_DEFAULT})
 
+if(GAUDI_SUPPORT)
+  check_c_source_compiles("
+    #include <drm/habanalabs_accel.h>
+    int main(void) {
+      struct hl_info_hw_ip_info info = { .reserved_dram_size = 0 };
+      struct hl_info_args args = { .op = HL_INFO_HW_IP_INFO };
+      return (int)(info.reserved_dram_size + args.op + DRM_IOCTL_HL_INFO);
+    }" NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE)
+endif()
+
 add_subdirectory(src)
 
 #///////////////////////////////////////////////////////////////////#

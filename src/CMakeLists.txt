@@ -307,6 +307,9 @@ if(GAUDI_SUPPORT)
   find_package(Threads REQUIRED)
   target_sources(nvtop PRIVATE extract_gpuinfo_gaudi.c)
   target_link_libraries(nvtop PRIVATE Threads::Threads)
+  if(NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE)
+    target_compile_definitions(nvtop PRIVATE NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE)
+  endif()
 endif()
 
 target_include_directories(nvtop PRIVATE

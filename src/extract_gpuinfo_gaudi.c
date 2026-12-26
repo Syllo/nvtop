@@ -54,6 +54,12 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+#include <drm/habanalabs_accel.h>
+#include <sys/ioctl.h>
+#include <sys/sysmacros.h>
+#endif
+
 /*
  * Subset of habanalabs/hlml.h, transcribed from the 1.24 SDK, declared here so
  * that building nvtop does not require the Habana SDK headers.
@@ -183,6 +189,8 @@ struct gpu_info_gaudi {
   bool minor_valid;
   bool rdev_valid;
   dev_t rdev; // Device number of /dev/accel/accel<minor>
+  unsigned long long reserved_memory;
+  bool reserved_memory_valid;
   char sysfs_path[64];
   char hwmon_path[128];
   unsigned n_chip_sensors;
@@ -580,6 +588,61 @@ static bool read_chip_temperature(const struct gpu_info_gaudi *gpu_info, unsigne
   return found;
 }
 
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+static bool gaudi_is_control_device(int path_fd, unsigned accel_minor) {
+  struct stat node;
+  if (fstat(path_fd, &node) != 0 || !S_ISCHR(node.st_mode))
+    return false;
+
+  char path[64];
+  snprintf(path, sizeof(path), "/sys/class/accel/accel_controlD%u/dev", accel_minor);
+  FILE *dev = fopen(path, "r");
+  if (!dev)
+    return false;
+
+  char expected[32], actual[32];
+  snprintf(expected, sizeof(expected), "%u:%u\n", major(node.st_rdev), minor(node.st_rdev));
+  bool matches = fgets(actual, sizeof(actual), dev) && strcmp(expected, actual) == 0;
+  fclose(dev);
+  return matches;
+}
+
+static int gaudi_open_control_device(unsigned accel_minor) {
+  char path[64];
+  snprintf(path, sizeof(path), "/dev/accel/accel_controlD%u", accel_minor);
+  int path_fd = open(path, O_PATH | O_CLOEXEC);
+  if (path_fd < 0)
+    return -1;
+
+  int fd = -1;
+  if (gaudi_is_control_device(path_fd, accel_minor)) {
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", path_fd);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+  }
+  close(path_fd);
+  return fd;
+}
+
+static bool gaudi_read_reserved_memory(unsigned accel_minor, unsigned long long *reserved_memory) {
+  int fd = gaudi_open_control_device(accel_minor);
+  if (fd < 0)
+    return false;
+
+  struct hl_info_hw_ip_info info = {.reserved_dram_size = UINT64_MAX};
+  struct hl_info_args args = {
+      .return_pointer = (uintptr_t)&info,
+      .return_size = sizeof(info),
+      .op = HL_INFO_HW_IP_INFO,
+  };
+  int result = ioctl(fd, DRM_IOCTL_HL_INFO, &args);
+  close(fd);
+  if (result != 0 || info.reserved_dram_size == UINT64_MAX)
+    return false;
+  *reserved_memory = info.reserved_dram_size;
+  return true;
+}
+#endif
+
 static bool gpuinfo_gaudi_get_device_handles(struct list_head *devices, unsigned *count) {
   *count = 0;
   if (!libhlml_handle)
@@ -615,6 +678,9 @@ static bool gpuinfo_gaudi_get_device_handles(struct list_head *devices, unsigned
       char dev_path[64];
       struct stat dev_stat;
       gpu_info->minor_valid = true;
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+      gpu_info->reserved_memory_valid = gaudi_read_reserved_memory(gpu_info->minor, &gpu_info->reserved_memory);
+#endif
       snprintf(dev_path, sizeof(dev_path), "/dev/accel/accel%u", gpu_info->minor);
       if (stat(dev_path, &dev_stat) == 0 && S_ISCHR(dev_stat.st_mode)) {
         gpu_info->rdev = dev_stat.st_rdev;
@@ -824,6 +890,8 @@ static void gaudi_sample_device(struct gpu_info_gaudi *gpu_info, struct gpuinfo_
     unsigned mem_util = (unsigned)(memory.used * 100 / memory.total);
     SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, mem_util > 100 ? 100 : mem_util);
   }
+  if (gpu_info->reserved_memory_valid)
+    SET_GPUINFO_DYNAMIC(dynamic_info, reserved_memory, gpu_info->reserved_memory);
 
   // HLML does not report the current link on Gaudi2, sysfs does
   unsigned link_gen, link_width;

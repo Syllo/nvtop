@@ -10,8 +10,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+#include <drm/habanalabs_accel.h>
+#include <sys/ioctl.h>
+
+static int gaudi_test_open(const char *path, int flags);
+static FILE *gaudi_test_fopen(const char *path, const char *mode);
+static int gaudi_test_ioctl(int fd, unsigned long request, struct hl_info_args *args);
+#define open gaudi_test_open
+#define fopen gaudi_test_fopen
+#define ioctl gaudi_test_ioctl
+#endif
+
 /* Exercise the backend with deterministic HLML responses, without a driver. */
 #include "../src/extract_gpuinfo_gaudi.c"
+#undef open
+#undef fopen
+#undef ioctl
 void register_gpu_vendor(struct gpu_vendor *vendor) { (void)vendor; }
 unsigned nvtop_pcie_gen_from_link_speed(unsigned linkSpeed) {
   (void)linkSpeed;
@@ -575,6 +590,133 @@ static int test_sampler_request(void) {
   return 0;
 }
 
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+static unsigned control_probes, control_opens, control_queries;
+static int control_path_fd, control_fd, control_open_error, control_query_error;
+static const char *control_node, *control_sysfs_dev;
+static bool control_query_valid, control_query_writes_reserved;
+static unsigned long long control_reserved_memory;
+
+static hlml_return_t control_minor_number(hlml_device_t device, unsigned *minor) {
+  (void)device;
+  *minor = 17;
+  return HLML_SUCCESS;
+}
+
+static int gaudi_test_open(const char *path, int flags) {
+  if (flags & O_PATH) {
+    ++control_probes;
+    if (strcmp(path, "/dev/accel/accel_controlD17") != 0 || flags != (O_PATH | O_CLOEXEC)) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (!control_node) {
+      errno = ENOENT;
+      return -1;
+    }
+    control_path_fd = open(control_node, flags);
+    return control_path_fd;
+  }
+
+  ++control_opens;
+  char pinned_path[64];
+  snprintf(pinned_path, sizeof(pinned_path), "/proc/self/fd/%d", control_path_fd);
+  if (strcmp(path, pinned_path) != 0 || flags != (O_RDONLY | O_CLOEXEC)) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (control_open_error) {
+    errno = control_open_error;
+    return -1;
+  }
+  control_fd = open(path, flags);
+  return control_fd;
+}
+
+static FILE *gaudi_test_fopen(const char *path, const char *mode) {
+  if (strcmp(path, "/sys/class/accel/accel_controlD17/dev") != 0)
+    return fopen(path, mode);
+  if (!control_sysfs_dev) {
+    errno = ENOENT;
+    return NULL;
+  }
+  return fmemopen((void *)control_sysfs_dev, strlen(control_sysfs_dev), mode);
+}
+
+static int gaudi_test_ioctl(int fd, unsigned long request, struct hl_info_args *args) {
+  ++control_queries;
+  control_query_valid = fd == control_fd && request == DRM_IOCTL_HL_INFO && args->op == HL_INFO_HW_IP_INFO &&
+                        args->return_size == sizeof(struct hl_info_hw_ip_info) && args->return_pointer;
+  if (!control_query_valid || control_query_error) {
+    errno = control_query_error ? control_query_error : EINVAL;
+    return -1;
+  }
+  struct hl_info_hw_ip_info *info = (void *)(uintptr_t)args->return_pointer;
+  info->dram_size = 4096;
+  if (control_query_writes_reserved)
+    info->reserved_dram_size = control_reserved_memory;
+  return 0;
+}
+
+static int test_reserved_memory(void) {
+  struct stat control_stat;
+  CHECK(stat("/dev/null", &control_stat) == 0 && S_ISCHR(control_stat.st_mode));
+  char control_number[32];
+  snprintf(control_number, sizeof(control_number), "%u:%u\n", major(control_stat.st_rdev), minor(control_stat.st_rdev));
+  const struct {
+    const char *node, *sysfs_dev;
+    int open_error, query_error;
+    bool writes_reserved;
+    unsigned long long reserved;
+    bool verified;
+    bool expected;
+  } cases[] = {
+      {"/dev/null", control_number, 0, 0, true, 512, true, true},
+      {"/dev/null", control_number, 0, 0, true, 0, true, true},
+      {"/dev/null", control_number, 0, 0, false, 0, true, false},
+      {"/dev/null", control_number, 0, ENOTTY, false, 0, true, false},
+      {"/dev/null", control_number, EACCES, 0, false, 0, true, false},
+      {"/dev/zero", control_number, 0, 0, false, 0, false, false},
+      {"/dev", control_number, 0, 0, false, 0, false, false},
+      {"/dev/null", NULL, 0, 0, false, 0, false, false},
+      {"/dev/null", "malformed\n", 0, 0, false, 0, false, false},
+      {NULL, control_number, 0, 0, false, 0, false, false},
+  };
+  for (unsigned index = 0; index < sizeof(cases) / sizeof(*cases); ++index) {
+    control_probes = control_opens = control_queries = 0;
+    control_path_fd = control_fd = -1;
+    control_node = cases[index].node;
+    control_sysfs_dev = cases[index].sysfs_dev;
+    control_open_error = cases[index].open_error;
+    control_query_error = cases[index].query_error;
+    control_query_writes_reserved = cases[index].writes_reserved;
+    control_reserved_memory = cases[index].reserved;
+    install_fake_hlml();
+    hlml_device_get_minor_number = control_minor_number;
+    hlml_device_get_utilization_rates = growing_utilization;
+    hlml_device_get_memory_info = growing_memory_info;
+
+    LIST_HEAD(devices);
+    unsigned count = 0;
+    CHECK(gpuinfo_gaudi_get_device_handles(&devices, &count) && count == 1);
+    struct gpuinfo_dynamic_info dynamic = {0};
+    gaudi_sample_device(&gaudi_devices[0], &dynamic);
+    gaudi_sample_device(&gaudi_devices[0], &dynamic);
+    CHECK(control_probes == 1 && control_opens == (unsigned)cases[index].verified);
+    CHECK(control_queries == (unsigned)(cases[index].verified && !control_open_error));
+    CHECK(!control_node || (control_path_fd >= 0 && fcntl(control_path_fd, F_GETFD) < 0 && errno == EBADF));
+    CHECK(!control_queries || (control_query_valid && fcntl(control_fd, F_GETFD) < 0 && errno == EBADF));
+    CHECK(!!GPUINFO_DYNAMIC_FIELD_VALID(&dynamic, reserved_memory) == cases[index].expected);
+    CHECK(!cases[index].expected || dynamic.reserved_memory == cases[index].reserved);
+    CHECK(dynamic.total_memory == 4096 && dynamic.used_memory == 1024 && dynamic.free_memory == 3072);
+
+    list_del(&gaudi_devices[0].base.list);
+    gpuinfo_gaudi_shutdown();
+  }
+  return 0;
+}
+#endif
+
 int main(void) {
   CHECK(test_double_enumeration() == 0);
   CHECK(test_abi_growth_tolerance() == 0);
@@ -587,6 +729,9 @@ int main(void) {
   CHECK(test_path_index() == 0);
   CHECK(test_fake_proc_scan() == 0);
   CHECK(test_sampler_request() == 0);
+#ifdef NVTOP_GAUDI_HAS_RESERVED_DRAM_SIZE
+  CHECK(test_reserved_memory() == 0);
+#endif
   puts("Gaudi backend tests passed");
   return 0;
 }
