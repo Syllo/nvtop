@@ -591,7 +591,7 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   add_executable(amdxdnaTests
     amdxdnaTests.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
-    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_pm.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
@@ -691,7 +691,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
-    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_pm.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c

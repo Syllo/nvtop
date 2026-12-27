@@ -234,7 +234,7 @@ endif()
 
 # The gpu_metrics table of amdgpu, which also has the NPU of the APUs
 if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT)
-  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c extract_gpuinfo_amdgpu_pm.c)
+  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c device_runtime_pm.c)
 endif()
 
 if(AMD_NPU_SUPPORT)

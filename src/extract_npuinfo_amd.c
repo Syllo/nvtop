@@ -24,8 +24,8 @@
  */
 
 #include "nvtop/common.h"
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
-#include "nvtop/extract_gpuinfo_amdgpu_pm.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/time.h"
@@ -106,7 +106,7 @@ static nvtop_time amd_npu_gpu_metrics_last_probe;
 static char amd_npu_rejected_gpus[AMD_NPU_MAX_REJECTED_GPUS][NAME_MAX + 1];
 static unsigned amd_npu_rejected_gpus_count = 0;
 // The table is read while something keeps the APU awake anyway
-static struct amdgpu_pm_pacing amd_npu_gpu_metrics_pacing;
+static struct device_pm_pacing amd_npu_gpu_metrics_pacing;
 
 static struct gpu_info_amd_npu *amd_npu_info = NULL;
 static unsigned amd_npu_count = 0;
@@ -330,7 +330,7 @@ static void gpuinfo_amd_npu_shutdown(void) {
   amd_npu_gpu_metrics_pm_retry = false;
   amd_npu_gpu_metrics_failed_lookups = 0;
   amd_npu_rejected_gpus_count = 0;
-  amd_npu_gpu_metrics_pacing = (struct amdgpu_pm_pacing){0};
+  amd_npu_gpu_metrics_pacing = (struct device_pm_pacing){0};
 }
 
 static bool amd_npu_gpu_rejected(const char *name) {
@@ -363,7 +363,7 @@ static int open_apu_gpu_metrics(void) {
     if (gpu_directory < 0)
       continue;
     // A single read does not keep an active GPU from suspending
-    if (amdgpu_read_pm_state(gpu_directory) != amdgpu_pm_active) {
+    if (device_pm_read_state(gpu_directory) != device_pm_active) {
       amd_npu_gpu_metrics_pm_retry = true;
       close(gpu_directory);
       continue;
@@ -378,8 +378,8 @@ static int open_apu_gpu_metrics(void) {
     if (nread == (ssize_t)sizeof(header) && header.format_revision == 3) {
       found = fd;
       amd_npu_gpu_directory = gpu_directory;
-      amd_npu_gpu_metrics_pacing = (struct amdgpu_pm_pacing){0};
-      amdgpu_pm_record_read(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
+      amd_npu_gpu_metrics_pacing = (struct device_pm_pacing){0};
+      device_pm_record_access(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
     } else {
       if (nread == (ssize_t)sizeof(header))
         amd_npu_reject_gpu(entry->d_name);
@@ -516,19 +516,19 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     return;
   nvtop_time now;
   nvtop_get_current_time(&now);
-  enum amdgpu_pm_state state;
+  enum device_pm_state state;
   // The amdgpu backend also reads this graphics device, with its own pacing: each
   // backend would take the reads of the other for something keeping the device
   // awake through a quiet period, so the device would never suspend. The pacing
   // would have to be shared per device to avoid it. Left as is: amdgpu only
   // runtime suspends dGPUs (PX, BOCO, BACO), and keeps the runtime PM of APUs
   // forbidden, so the APU graphics device never suspends.
-  if (!amdgpu_pm_read_due(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, false, &state))
+  if (!device_pm_read_due(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, false, &state))
     return;
   unsigned char metrics[512]; // v3.0 takes 264 bytes
   ssize_t nread = pread(amd_npu_gpu_metrics_fd, metrics, sizeof(metrics), 0);
   nvtop_get_current_time(&now);
-  amdgpu_pm_record_read(&amd_npu_gpu_metrics_pacing, now);
+  device_pm_record_access(&amd_npu_gpu_metrics_pacing, now);
   struct amdgpu_metrics_npu firmware;
   if (nread <= 0 || !amdgpu_gpu_metrics_npu(metrics, nread, &firmware))
     return;
