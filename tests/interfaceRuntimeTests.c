@@ -944,7 +944,7 @@ static bool check_process_order(struct nvtop_interface *interface, struct list_h
 
 static bool check_process_sorting(void) {
   struct nvtop_interface *interface = NULL;
-  static char message[256];
+  static char message[384]; // Room for a whole row of the window and the text around it
   CHECK(resize_terminal(40, 180));
   struct gpu_info gpus[2] = {0};
   struct gpu_process processes[8] = {0};
