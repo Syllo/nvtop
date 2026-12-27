@@ -96,8 +96,9 @@ static bool amd_npu_gpu_metrics_retry = false;
 static unsigned amd_npu_gpu_metrics_failed_lookups = 0;
 #define AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS 10
 // Reading a table restarts the autosuspend delay of its GPU, and the table of a suspended GPU cannot be read without
-// waking it: the lookup skips the GPUs that are not active, and looks again for them every few seconds. The format of
-// a table does not change, so a table seen in another format is not read again.
+// waking it: the lookup skips the GPUs that are not active, and looks again for them every few seconds for as long as
+// one stays suspended, which only costs the read of its runtime status. The format of a table does not change, so a
+// table seen in another format is not read again.
 static bool amd_npu_gpu_metrics_pm_retry = false;
 static nvtop_time amd_npu_gpu_metrics_last_probe;
 #define AMD_NPU_GPU_METRICS_PM_RETRY_NS UINT64_C(5000000000)
@@ -361,15 +362,14 @@ static int open_apu_gpu_metrics(void) {
     int gpu_directory = openat(dirfd(dir), entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (gpu_directory < 0)
       continue;
-    int fd = openat(gpu_directory, "gpu_metrics", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-      close(gpu_directory);
-      continue;
-    }
     // A single read does not keep an active GPU from suspending
     if (amdgpu_read_pm_state(gpu_directory) != amdgpu_pm_active) {
       amd_npu_gpu_metrics_pm_retry = true;
-      close(fd);
+      close(gpu_directory);
+      continue;
+    }
+    int fd = openat(gpu_directory, "gpu_metrics", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
       close(gpu_directory);
       continue;
     }
@@ -518,12 +518,12 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   nvtop_get_current_time(&now);
   enum amdgpu_pm_state state;
   // The amdgpu backend also reads this graphics device, with its own pacing: each
-  // backend takes the reads of the other for a device kept awake, and would hold
-  // a blanked, connected display as keeping it awake, so the device would never
-  // suspend. The pacing would have to be shared per device to avoid it. Left as
-  // is: amdgpu only runtime suspends dGPUs (PX, BOCO, BACO), and keeps the
-  // runtime PM of APUs forbidden, so the APU graphics device never suspends.
-  if (!amdgpu_pm_read_due(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, false, false, &state))
+  // backend would take the reads of the other for something keeping the device
+  // awake through a quiet period, so the device would never suspend. The pacing
+  // would have to be shared per device to avoid it. Left as is: amdgpu only
+  // runtime suspends dGPUs (PX, BOCO, BACO), and keeps the runtime PM of APUs
+  // forbidden, so the APU graphics device never suspends.
+  if (!amdgpu_pm_read_due(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, false, &state))
     return;
   unsigned char metrics[512]; // v3.0 takes 264 bytes
   ssize_t nread = pread(amd_npu_gpu_metrics_fd, metrics, sizeof(metrics), 0);

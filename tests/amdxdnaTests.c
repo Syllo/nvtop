@@ -564,9 +564,6 @@ static bool firmware_respects_gpu_runtime_pm(void) {
   gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
   CHECK(amd_npu_gpu_metrics_fd >= 0 && amd_npu_gpu_directory >= 0);
   CHECK(!npu.base.gpu_util_rate_measured);
-  amd_npu_gpu_metrics_pacing.last_read.tv_sec -= 1;
-  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
-  CHECK(!npu.base.gpu_util_rate_measured);
 
   // Cannot suspend
   CHECK(write_file(power_dir, "control", "on\n"));
@@ -595,14 +592,14 @@ static bool firmware_respects_gpu_runtime_pm(void) {
   CHECK(!npu.base.gpu_util_rate_measured);
   amd_npu_gpu_metrics_pacing.last_read.tv_sec -= 1;
   gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
-  CHECK(npu.base.gpu_util_rate_measured && amd_npu_gpu_metrics_pacing.display_holds);
+  CHECK(npu.base.gpu_util_rate_measured && amd_npu_gpu_metrics_pacing.awake_holds);
   gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
   CHECK(npu.base.gpu_util_rate_measured);
 
   // Suspended
   CHECK(write_file(power_dir, "runtime_status", "suspended\n"));
   gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
-  CHECK(!npu.base.gpu_util_rate_measured && !amd_npu_gpu_metrics_pacing.display_holds);
+  CHECK(!npu.base.gpu_util_rate_measured && !amd_npu_gpu_metrics_pacing.awake_holds);
 
   gpuinfo_amd_npu_shutdown();
   CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_directory == -1);

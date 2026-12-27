@@ -134,7 +134,6 @@ struct gpu_info_amdgpu {
   bool in_use; // Processes used the GPU at the previous refresh
   // The last hardware sample: the GPU, encoder and decoder rates also count the
   // work of the processes nvtop cannot see
-  bool have_hardware_sample;
   struct gpuinfo_dynamic_info hardware_sample;
 
   // We poll the fan frequently enough and want to avoid the open/close overhead of the sysfs file
@@ -1353,10 +1352,9 @@ static void amdgpu_read_hardware(struct gpu_info_amdgpu *gpu_info, struct gpuinf
 // The last hardware sample saw work on the GPU, the encoder or the decoder
 static bool amdgpu_sample_busy(const struct gpu_info_amdgpu *gpu_info) {
   const struct gpuinfo_dynamic_info *sample = &gpu_info->hardware_sample;
-  return gpu_info->have_hardware_sample &&
-         ((GPUINFO_DYNAMIC_FIELD_VALID(sample, gpu_util_rate) && sample->gpu_util_rate > 0) ||
-          (GPUINFO_DYNAMIC_FIELD_VALID(sample, encoder_rate) && sample->encoder_rate > 0) ||
-          (GPUINFO_DYNAMIC_FIELD_VALID(sample, decoder_rate) && sample->decoder_rate > 0));
+  return (GPUINFO_DYNAMIC_FIELD_VALID(sample, gpu_util_rate) && sample->gpu_util_rate > 0) ||
+         (GPUINFO_DYNAMIC_FIELD_VALID(sample, encoder_rate) && sample->encoder_rate > 0) ||
+         (GPUINFO_DYNAMIC_FIELD_VALID(sample, decoder_rate) && sample->decoder_rate > 0);
 }
 
 static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
@@ -1368,7 +1366,7 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   AMDGPU_GET_TIME(&now);
   enum amdgpu_pm_state state;
   bool busy = gpu_info->in_use || amdgpu_sample_busy(gpu_info);
-  bool sample_due = amdgpu_pm_read_due(&gpu_info->pacing, gpu_info->sysfs_fd, now, busy, true, &state);
+  bool sample_due = amdgpu_pm_read_due(&gpu_info->pacing, gpu_info->sysfs_fd, now, busy, &state);
 
   _gpu_info->runtime_state = gpu_runtime_state_running;
   if (state == amdgpu_pm_suspended)
@@ -1381,7 +1379,8 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   *dynamic_info = (struct gpuinfo_dynamic_info){0};
 
   if (state != amdgpu_pm_active) {
-    gpu_info->have_hardware_sample = false;
+    // Not work to hold the GPU for once it resumes
+    gpu_info->hardware_sample = (struct gpuinfo_dynamic_info){0};
     if (state == amdgpu_pm_suspended)
       SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, 0);
   } else if (sample_due) {
@@ -1390,7 +1389,6 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     AMDGPU_GET_TIME(&now);
     amdgpu_pm_record_read(&gpu_info->pacing, now);
     gpu_info->hardware_sample = *dynamic_info;
-    gpu_info->have_hardware_sample = true;
   } else {
     // The rates of the last sample are stale: the processes give the current ones
     *dynamic_info = gpu_info->hardware_sample;
@@ -1399,6 +1397,9 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     RESET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate);
     RESET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate);
     RESET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, pcie_rx);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, pcie_tx);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, pcie_throughput);
   }
 
   if (have_sysfs_memory)

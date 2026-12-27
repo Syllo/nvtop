@@ -464,9 +464,9 @@ and the fan speed in RPM is shown when no percentage is available.
 NVTOP gives an idle AMD GPU time to enter runtime suspend between hardware
 samples and skips hardware reads while the driver reports it asleep. Sensor
 readings can lag during this pause; process accounting and memory counters
-still update. A GPU kept awake anyway, by running work or by a display, is read
-at the normal refresh rate. Starting NVTOP can wake the GPU once during
-discovery.
+still update. A GPU kept awake anyway, by running work, a display or anything
+else, is read at the normal refresh rate. Starting NVTOP can wake the GPU once
+during discovery.
 
 ### Intel
 

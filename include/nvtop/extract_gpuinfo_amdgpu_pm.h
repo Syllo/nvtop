@@ -39,9 +39,9 @@ struct amdgpu_pm_status {
   unsigned delay_ms;
 };
 
-// Once something is found to keep the device awake (busy processes, or a
-// connected display), the device is read at every refresh for this long after
-// the last sign of it, before nvtop pauses its reads to let the device suspend.
+// Once something is found to keep the device awake (busy processes, or the
+// device staying awake through a quiet period), the device is read at every
+// refresh for this long, before nvtop pauses its reads to let it suspend.
 #define AMDGPU_PM_HOLD_NS UINT64_C(60000000000)
 
 // Each read of a device restarts the autosuspend delay of the driver. A device
@@ -52,8 +52,8 @@ struct amdgpu_pm_pacing {
   nvtop_time last_read;
   bool busy_holds; // Processes used the device less than AMDGPU_PM_HOLD_NS ago
   nvtop_time last_busy;
-  bool display_holds; // A connected display kept the device awake through a quiet period
-  nvtop_time display_holds_since;
+  bool awake_holds; // The device stayed awake through a quiet period
+  nvtop_time awake_holds_since;
 };
 
 bool amdgpu_read_sysfs_line(int directory, const char *attribute, char *value, size_t capacity);
@@ -62,10 +62,9 @@ struct amdgpu_pm_status amdgpu_read_runtime_pm(int device_directory);
 
 // Whether the device can be read now without keeping it from suspending, and its
 // runtime state in state. in_use tells that processes used the device at the
-// previous refresh. With read_when_quiet, the device is also read each time it stays
-// awake through a quiet period; without, only while something keeps it awake.
+// previous refresh.
 bool amdgpu_pm_read_due(struct amdgpu_pm_pacing *pacing, int device_directory, nvtop_time now, bool in_use,
-                        bool read_when_quiet, enum amdgpu_pm_state *state);
+                        enum amdgpu_pm_state *state);
 void amdgpu_pm_record_read(struct amdgpu_pm_pacing *pacing, nvtop_time now);
 
 #endif

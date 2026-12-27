@@ -89,11 +89,6 @@ struct amdgpu_pm_status amdgpu_read_runtime_pm(int device_directory) {
   return status;
 }
 
-enum amdgpu_displays {
-  amdgpu_display_connected = 1,
-  amdgpu_display_on = 2,
-};
-
 static DIR *amdgpu_open_sysfs_directory(int directory, const char *name) {
   int fd = openat(directory, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd < 0)
@@ -104,74 +99,65 @@ static DIR *amdgpu_open_sysfs_directory(int directory, const char *name) {
   return dir;
 }
 
-static unsigned amdgpu_card_displays(int drm_fd, const char *card_name) {
+static bool amdgpu_card_has_display_on(int drm_fd, const char *card_name) {
   DIR *card = amdgpu_open_sysfs_directory(drm_fd, card_name);
   if (!card)
-    return 0;
+    return false;
   int card_fd = dirfd(card);
 
   size_t card_name_len = strlen(card_name);
-  unsigned displays = 0;
+  bool on = false;
   struct dirent *entry;
-  while (!(displays & amdgpu_display_on) && (entry = readdir(card))) {
+  while (!on && (entry = readdir(card))) {
     if (strncmp(entry->d_name, card_name, card_name_len) || entry->d_name[card_name_len] != '-')
       continue;
     int connector = openat(card_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (connector < 0)
       continue;
     char value[16];
-    if (amdgpu_read_sysfs_line(connector, "status", value, sizeof(value)) && !strcmp(value, "connected"))
-      displays |= amdgpu_display_connected;
-    if (amdgpu_read_sysfs_line(connector, "enabled", value, sizeof(value)) && !strcmp(value, "enabled") &&
-        amdgpu_read_sysfs_line(connector, "dpms", value, sizeof(value)) && !strcmp(value, "On"))
-      displays |= amdgpu_display_on;
+    on = amdgpu_read_sysfs_line(connector, "enabled", value, sizeof(value)) && !strcmp(value, "enabled") &&
+         amdgpu_read_sysfs_line(connector, "dpms", value, sizeof(value)) && !strcmp(value, "On");
     close(connector);
   }
   closedir(card);
-  return displays;
+  return on;
 }
 
-static unsigned amdgpu_displays(int device_directory) {
+static bool amdgpu_has_display_on(int device_directory) {
   DIR *drm = amdgpu_open_sysfs_directory(device_directory, "drm");
   if (!drm)
-    return 0;
-  unsigned displays = 0;
+    return false;
+  bool on = false;
   struct dirent *entry;
-  while (!(displays & amdgpu_display_on) && (entry = readdir(drm))) {
+  while (!on && (entry = readdir(drm))) {
     const char *name = entry->d_name;
     if (!strncmp(name, "card", 4) && name[4] && !name[4 + strspn(name + 4, "0123456789")])
-      displays |= amdgpu_card_displays(dirfd(drm), name);
+      on = amdgpu_card_has_display_on(dirfd(drm), name);
   }
   closedir(drm);
-  return displays;
+  return on;
 }
 
-// The driver keeps the device awake while a display is on. Recent kernels also
-// keep it awake while a display is connected, even blanked, which older kernels
-// do not: a connected display only counts once the device stayed awake with it
-// through a quiet period, and is checked again after AMDGPU_PM_HOLD_NS.
-// Busy processes keep the device awake too: their submissions restart the
+// Busy processes keep the device awake: their submissions restart the
 // autosuspend delay, and the driver does not suspend with work in flight. Work
 // often comes in bursts, so the device is read at every refresh until
-// AMDGPU_PM_HOLD_NS after the last work seen.
+// AMDGPU_PM_HOLD_NS after the last work seen. The driver also keeps the device
+// awake while a display is on. Anything else keeping the device awake (the work
+// of processes nvtop cannot see, a blanked display that recent kernels do not
+// suspend with) shows as a device still active after a quiet period: the device
+// is then read at every refresh for AMDGPU_PM_HOLD_NS, before checking again.
 bool amdgpu_pm_read_due(struct amdgpu_pm_pacing *pacing, int device_directory, nvtop_time now, bool in_use,
-                        bool read_when_quiet, enum amdgpu_pm_state *state) {
+                        enum amdgpu_pm_state *state) {
   struct amdgpu_pm_status pm = amdgpu_read_runtime_pm(device_directory);
   *state = pm.state;
   if (pm.state != amdgpu_pm_active) {
     pacing->started = false;
     pacing->busy_holds = false;
-    pacing->display_holds = false;
+    pacing->awake_holds = false;
     return false;
   }
-  if (!pm.can_suspend)
+  if (!pm.can_suspend || !pacing->started)
     return true;
-  if (!pacing->started) {
-    pacing->started = true;
-    pacing->last_read = now;
-    if (read_when_quiet)
-      return true;
-  }
   if (in_use) {
     pacing->busy_holds = true;
     pacing->last_busy = now;
@@ -182,15 +168,13 @@ bool amdgpu_pm_read_due(struct amdgpu_pm_pacing *pacing, int device_directory, n
       return true;
     pacing->busy_holds = false;
   }
-  unsigned displays = amdgpu_displays(device_directory);
-  if (displays & amdgpu_display_on)
-    return true;
-  if (pacing->display_holds) {
-    if ((displays & amdgpu_display_connected) &&
-        nvtop_difftime_u64(pacing->display_holds_since, now) < AMDGPU_PM_HOLD_NS)
+  if (pacing->awake_holds) {
+    if (nvtop_difftime_u64(pacing->awake_holds_since, now) < AMDGPU_PM_HOLD_NS)
       return true;
-    pacing->display_holds = false;
+    pacing->awake_holds = false;
   }
+  if (amdgpu_has_display_on(device_directory))
+    return true;
 
   uint64_t quiet_ns = ((uint64_t)pm.delay_ms + pm.delay_ms / 4 + 200) * UINT64_C(1000000);
   if (nvtop_difftime_u64(pacing->last_read, now) < quiet_ns)
@@ -201,12 +185,9 @@ bool amdgpu_pm_read_due(struct amdgpu_pm_pacing *pacing, int device_directory, n
     pacing->started = false;
     return false;
   }
-  if (displays & amdgpu_display_connected) {
-    pacing->display_holds = true;
-    pacing->display_holds_since = now;
-    return true;
-  }
-  return read_when_quiet;
+  pacing->awake_holds = true;
+  pacing->awake_holds_since = now;
+  return true;
 }
 
 void amdgpu_pm_record_read(struct amdgpu_pm_pacing *pacing, nvtop_time now) {
