@@ -123,7 +123,7 @@ static bool device_card_has_display_on(int drm_fd, const char *card_name) {
   return on;
 }
 
-static bool device_pm_display_on(int device_directory) {
+bool device_pm_display_on(int device_directory) {
   DIR *drm = device_open_sysfs_directory(device_directory, "drm");
   if (!drm)
     return false;
@@ -138,56 +138,83 @@ static bool device_pm_display_on(int device_directory) {
   return on;
 }
 
+// The tests replace the second read of the state, to suspend the device in between
+#ifndef DEVICE_PM_RECHECK_STATE
+#define DEVICE_PM_RECHECK_STATE device_pm_read_state
+#endif
+
+static struct device_pm_policy device_pm_policy = {true, DEVICE_PM_DEFAULT_HOLD_S};
+
+void device_pm_set_policy(struct device_pm_policy policy) {
+  if (policy.hold_s < DEVICE_PM_MIN_HOLD_S)
+    policy.hold_s = DEVICE_PM_MIN_HOLD_S;
+  if (policy.hold_s > DEVICE_PM_MAX_HOLD_S)
+    policy.hold_s = DEVICE_PM_MAX_HOLD_S;
+  device_pm_policy = policy;
+}
+
+struct device_pm_policy device_pm_get_policy(void) { return device_pm_policy; }
+
+static void device_pm_reset(struct device_pm_pacing *pacing) {
+  pacing->started = false;
+  pacing->busy_holds = false;
+  pacing->awake_holds = false;
+}
+
 // Busy processes keep the device awake: their submissions restart the
 // autosuspend delay, and the driver does not suspend with work in flight. Work
-// often comes in bursts, so the device is read at every refresh until
-// DEVICE_PM_HOLD_NS after the last work seen. The driver also keeps the device
-// awake while a display is on. Anything else keeping the device awake (the work
-// of processes nvtop cannot see, a blanked display that recent kernels do not
-// suspend with) shows as a device still active after a quiet period: the device
-// is then read at every refresh for DEVICE_PM_HOLD_NS, before checking again.
-bool device_pm_read_due(struct device_pm_pacing *pacing, int device_directory, nvtop_time now, bool in_use,
-                        enum device_pm_state *state) {
+// often comes in bursts, so the device is read at every refresh until the hold
+// of the policy passed since the last work seen. The driver also keeps the
+// device awake while a display is on. Anything else keeping the device awake
+// (the work of processes nvtop cannot see, a blanked display that recent kernels
+// do not suspend with, another program reading the device) shows as a device
+// still active after a quiet period: the device is then read at every refresh
+// for the hold, before nvtop is quiet again to check.
+//
+// A runtime status that cannot be read, or that tells runtime PM is not running
+// ("unsupported", or "error" after a failed transition, which stops runtime PM
+// of the device), is read as a device that cannot suspend: pausing would not
+// let it suspend.
+enum device_pm_decision device_pm_pace(struct device_pm_pacing *pacing, int device_directory, nvtop_time now,
+                                       unsigned hints, enum device_pm_state *state) {
   struct device_pm_status pm = device_pm_read_status(device_directory);
   *state = pm.state;
   if (pm.state != device_pm_active) {
-    pacing->started = false;
-    pacing->busy_holds = false;
-    pacing->awake_holds = false;
-    return false;
+    device_pm_reset(pacing);
+    return device_pm_asleep;
   }
-  if (!pm.can_suspend || !pacing->started)
-    return true;
-  if (in_use) {
+  if (hints & device_pm_busy) {
     pacing->busy_holds = true;
     pacing->last_busy = now;
-    return true;
   }
+  if (!device_pm_policy.let_sleep || !pm.can_suspend || !pacing->started || (hints & device_pm_busy))
+    return device_pm_read;
+  uint64_t hold_ns = device_pm_policy.hold_s * UINT64_C(1000000000);
   if (pacing->busy_holds) {
-    if (nvtop_difftime_u64(pacing->last_busy, now) < DEVICE_PM_HOLD_NS)
-      return true;
+    if (nvtop_difftime_u64(pacing->last_busy, now) < hold_ns)
+      return device_pm_read;
     pacing->busy_holds = false;
   }
   if (pacing->awake_holds) {
-    if (nvtop_difftime_u64(pacing->awake_holds_since, now) < DEVICE_PM_HOLD_NS)
-      return true;
+    if (nvtop_difftime_u64(pacing->awake_holds_since, now) < hold_ns)
+      return device_pm_read;
     pacing->awake_holds = false;
   }
-  if (device_pm_display_on(device_directory))
-    return true;
+  if ((hints & device_pm_need_sample) || device_pm_display_on(device_directory))
+    return device_pm_read;
 
   uint64_t quiet_ns = ((uint64_t)pm.delay_ms + pm.delay_ms / 4 + 200) * UINT64_C(1000000);
   if (nvtop_difftime_u64(pacing->last_read, now) < quiet_ns)
-    return false;
+    return device_pm_pause;
   // The device had the time to suspend: it may just be doing so
-  *state = device_pm_read_state(device_directory);
+  *state = DEVICE_PM_RECHECK_STATE(device_directory);
   if (*state != device_pm_active) {
-    pacing->started = false;
-    return false;
+    device_pm_reset(pacing);
+    return device_pm_asleep;
   }
   pacing->awake_holds = true;
   pacing->awake_holds_since = now;
-  return true;
+  return device_pm_read;
 }
 
 void device_pm_record_access(struct device_pm_pacing *pacing, nvtop_time now) {

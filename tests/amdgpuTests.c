@@ -866,6 +866,8 @@ static bool pm_test_init(struct pm_test_fixture *fixture) {
   CHECK(pm_test_write(directory, "power/runtime_status", "active\n"));
   CHECK(pm_test_write(directory, "power/control", "auto\n"));
   CHECK(pm_test_write(directory, "power/autosuspend_delay_ms", "1000\n"));
+  // The timings of these tests are for a hold of a minute
+  device_pm_set_policy((struct device_pm_policy){true, 60});
   libdrm_amdgpu_handle = fixture;
   _amdgpu_query_sensor_info = pm_test_query_sensor;
   _amdgpu_query_info = pm_test_query_memory;
@@ -1235,6 +1237,8 @@ static bool runtime_pm_always_active(void) {
   return true;
 }
 
+// The GPU suspended since the last refresh: it is not read. The check of a
+// device suspending right after its quiet period is in deviceRuntimePmTests.
 static bool runtime_pm_suspend_before_sample(void) {
   struct pm_test_fixture fixture;
   CHECK(pm_test_init(&fixture));

@@ -1365,8 +1365,8 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   nvtop_time now;
   AMDGPU_GET_TIME(&now);
   enum device_pm_state state;
-  bool busy = gpu_info->in_use || amdgpu_sample_busy(gpu_info);
-  bool sample_due = device_pm_read_due(&gpu_info->pacing, gpu_info->sysfs_fd, now, busy, &state);
+  unsigned hints = gpu_info->in_use || amdgpu_sample_busy(gpu_info) ? device_pm_busy : 0;
+  bool sample_due = device_pm_pace(&gpu_info->pacing, gpu_info->sysfs_fd, now, hints, &state) == device_pm_read;
 
   _gpu_info->runtime_state = gpu_runtime_state_running;
   if (state == device_pm_suspended)

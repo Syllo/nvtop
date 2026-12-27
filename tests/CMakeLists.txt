@@ -274,6 +274,16 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(deviceRuntimePmTests deviceRuntimePmTests.c ${PROJECT_SOURCE_DIR}/src/time.c)
+  target_include_directories(deviceRuntimePmTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(deviceRuntimePmTests PRIVATE _GNU_SOURCE)
+  set_property(TARGET deviceRuntimePmTests PROPERTY C_STANDARD 11)
+  add_sanitizers(deviceRuntimePmTests)
+  foreach(test_case default_policy idle_pause busy_hold awake_hold need_sample display_on cannot_suspend
+                    sleep_disabled hold_policy suspended_after_quiet_period)
+    add_test(NAME DeviceRuntimePm.${test_case} COMMAND deviceRuntimePmTests ${test_case})
+  endforeach()
+
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
   target_compile_definitions(fdinfoTests PRIVATE _GNU_SOURCE)

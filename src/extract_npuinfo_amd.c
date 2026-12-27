@@ -523,7 +523,7 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   // would have to be shared per device to avoid it. Left as is: amdgpu only
   // runtime suspends dGPUs (PX, BOCO, BACO), and keeps the runtime PM of APUs
   // forbidden, so the APU graphics device never suspends.
-  if (!device_pm_read_due(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, false, &state))
+  if (device_pm_pace(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, 0, &state) != device_pm_read)
     return;
   unsigned char metrics[512]; // v3.0 takes 264 bytes
   ssize_t nread = pread(amd_npu_gpu_metrics_fd, metrics, sizeof(metrics), 0);
