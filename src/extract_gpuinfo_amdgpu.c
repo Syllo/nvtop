@@ -130,9 +130,11 @@ struct gpu_info_amdgpu {
   bool have_max_clocks;
   unsigned max_gpu_clock;
   unsigned max_mem_clock;
+  struct amdgpu_pm_pacing pacing;
+  bool in_use; // Processes used the GPU at the previous refresh
+  // The last hardware sample: the GPU, encoder and decoder rates also count the
+  // work of the processes nvtop cannot see
   bool have_hardware_sample;
-  bool sampled_hardware;
-  nvtop_time last_hardware_read;
   struct gpuinfo_dynamic_info hardware_sample;
 
   // We poll the fan frequently enough and want to avoid the open/close overhead of the sysfs file
@@ -906,6 +908,16 @@ static bool gpuinfo_amdgpu_kfd_cu_occupancy(unsigned int gpu_id, pid_t pid, unsi
   return AMDGPU_READ_KFD_OCCUPANCY(path, cu_occupancy);
 }
 
+#ifndef AMDGPU_KFD_PATH_EXISTS
+#define AMDGPU_KFD_PATH_EXISTS(path) (access(path, F_OK) == 0)
+#endif
+
+static bool gpuinfo_amdgpu_kfd_knows_process(unsigned int gpu_id, pid_t pid) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "/sys/class/kfd/kfd/proc/%d/stats_%u/cu_occupancy", (int)pid, gpu_id);
+  return AMDGPU_KFD_PATH_EXISTS(path);
+}
+
 static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
   struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
   struct gpuinfo_static_info *static_info = &gpu_info->base.static_info;
@@ -1334,66 +1346,17 @@ static void amdgpu_read_hardware(struct gpu_info_amdgpu *gpu_info, struct gpuinf
   }
 }
 
-static DIR *amdgpu_open_sysfs_directory(int directory, const char *name) {
-  int fd = openat(directory, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0)
-    return NULL;
-  DIR *dir = fdopendir(fd);
-  if (!dir)
-    close(fd);
-  return dir;
-}
-
-static bool amdgpu_card_has_active_display(int drm_fd, const char *card_name) {
-  DIR *card = amdgpu_open_sysfs_directory(drm_fd, card_name);
-  if (!card)
-    return false;
-  int card_fd = dirfd(card);
-
-  size_t card_name_len = strlen(card_name);
-  bool active = false;
-  struct dirent *entry;
-  while (!active && (entry = readdir(card))) {
-    if (strncmp(entry->d_name, card_name, card_name_len) || entry->d_name[card_name_len] != '-')
-      continue;
-    int connector = openat(card_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (connector < 0)
-      continue;
-    char value[16];
-    active = amdgpu_read_sysfs_line(connector, "enabled", value, sizeof(value)) && !strcmp(value, "enabled") &&
-             amdgpu_read_sysfs_line(connector, "dpms", value, sizeof(value)) && !strcmp(value, "On");
-    close(connector);
-  }
-  closedir(card);
-  return active;
-}
-
-static bool amdgpu_display_blocks_suspend(const struct gpu_info_amdgpu *gpu_info) {
-  DIR *drm = amdgpu_open_sysfs_directory(gpu_info->sysfs_fd, "drm");
-  if (!drm)
-    return false;
-  bool active = false;
-  struct dirent *entry;
-  while (!active && (entry = readdir(drm))) {
-    const char *name = entry->d_name;
-    if (!strncmp(name, "card", 4) && name[4] && !name[4 + strspn(name + 4, "0123456789")])
-      active = amdgpu_card_has_active_display(dirfd(drm), name);
-  }
-  closedir(drm);
-  return active;
-}
-
 #ifndef AMDGPU_GET_TIME
 #define AMDGPU_GET_TIME nvtop_get_current_time
 #endif
 
-static bool amdgpu_sample_due(const struct gpu_info_amdgpu *gpu_info, struct amdgpu_pm_status pm) {
-  if (!pm.can_suspend || !gpu_info->have_hardware_sample)
-    return true;
-  nvtop_time now;
-  AMDGPU_GET_TIME(&now);
-  uint64_t quiet_ns = ((uint64_t)pm.delay_ms + pm.delay_ms / 4 + 200) * UINT64_C(1000000);
-  return nvtop_difftime_u64(gpu_info->last_hardware_read, now) >= quiet_ns || amdgpu_display_blocks_suspend(gpu_info);
+// The last hardware sample saw work on the GPU, the encoder or the decoder
+static bool amdgpu_sample_busy(const struct gpu_info_amdgpu *gpu_info) {
+  const struct gpuinfo_dynamic_info *sample = &gpu_info->hardware_sample;
+  return gpu_info->have_hardware_sample &&
+         ((GPUINFO_DYNAMIC_FIELD_VALID(sample, gpu_util_rate) && sample->gpu_util_rate > 0) ||
+          (GPUINFO_DYNAMIC_FIELD_VALID(sample, encoder_rate) && sample->encoder_rate > 0) ||
+          (GPUINFO_DYNAMIC_FIELD_VALID(sample, decoder_rate) && sample->decoder_rate > 0));
 }
 
 static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
@@ -1401,34 +1364,35 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   struct gpuinfo_dynamic_info *dynamic_info = &_gpu_info->dynamic_info;
   struct amdgpu_memory memory;
   bool have_sysfs_memory = amdgpu_read_sysfs_memory(gpu_info, &memory);
-  struct amdgpu_pm_status pm = amdgpu_read_runtime_pm(gpu_info->sysfs_fd);
-  bool sample_due = pm.state == amdgpu_pm_active && amdgpu_sample_due(gpu_info, pm);
-  if (sample_due)
-    pm.state = amdgpu_read_pm_state(gpu_info->sysfs_fd);
+  nvtop_time now;
+  AMDGPU_GET_TIME(&now);
+  enum amdgpu_pm_state state;
+  bool busy = gpu_info->in_use || amdgpu_sample_busy(gpu_info);
+  bool sample_due = amdgpu_pm_read_due(&gpu_info->pacing, gpu_info->sysfs_fd, now, busy, true, &state);
 
   _gpu_info->runtime_state = gpu_runtime_state_running;
-  if (pm.state == amdgpu_pm_suspended)
+  if (state == amdgpu_pm_suspended)
     _gpu_info->runtime_state = gpu_runtime_state_suspended;
-  else if (pm.state == amdgpu_pm_suspending)
+  else if (state == amdgpu_pm_suspending)
     _gpu_info->runtime_state = gpu_runtime_state_suspending;
-  _gpu_info->device_reads_skipped = pm.state != amdgpu_pm_active;
-  _gpu_info->gpu_util_rate_measured = pm.state == amdgpu_pm_suspended;
-  gpu_info->sampled_hardware = false;
+  // The amdgpu fdinfo only reports software counters, which do not wake the GPU
+  _gpu_info->device_reads_skipped = false;
+  _gpu_info->gpu_util_rate_measured = state == amdgpu_pm_suspended;
   *dynamic_info = (struct gpuinfo_dynamic_info){0};
 
-  if (pm.state != amdgpu_pm_active) {
+  if (state != amdgpu_pm_active) {
     gpu_info->have_hardware_sample = false;
-    clear_amdgpu_process_cache(&gpu_info->last_update_process_cache);
-    clear_amdgpu_process_cache(&gpu_info->current_update_process_cache);
-    if (pm.state == amdgpu_pm_suspended)
+    if (state == amdgpu_pm_suspended)
       SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, 0);
   } else if (sample_due) {
     amdgpu_read_hardware(gpu_info, dynamic_info, have_sysfs_memory);
-    AMDGPU_GET_TIME(&gpu_info->last_hardware_read);
+    // The delay restarts when the reads end, a second later with pcie_bw
+    AMDGPU_GET_TIME(&now);
+    amdgpu_pm_record_read(&gpu_info->pacing, now);
     gpu_info->hardware_sample = *dynamic_info;
     gpu_info->have_hardware_sample = true;
-    gpu_info->sampled_hardware = true;
   } else {
+    // The rates of the last sample are stale: the processes give the current ones
     *dynamic_info = gpu_info->hardware_sample;
     RESET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate);
     RESET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate);
@@ -1716,36 +1680,49 @@ static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {
   // for us. This avoids going through /proc multiple times per update for multiple GPUs.
   struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
   swap_process_cache_for_next_update(gpu_info);
-  bool sampled_hardware = gpu_info->sampled_hardware;
-  gpu_info->sampled_hardware = false;
 
   // DRM contexts (OpenGL, Vulkan, OpenCL) are already accounted for by the
   // fdinfo engine counters above. KFD (HSA/ROCm) queues are the AMD compute
   // queues and are not tracked by the amdgpu context manager, so their work
   // never shows up there; use the per-process KFD compute unit occupancy to
-  // account for it.
-  if (!sampled_hardware || gpu_info->kfd_gpu_id == 0 || gpu_info->kfd_cu_count == 0 || !_gpu_info->processes_count ||
-      amdgpu_read_pm_state(gpu_info->sysfs_fd) != amdgpu_pm_active)
-    return;
+  // account for it. A process with KFD queues keeps the GPU from runtime
+  // suspending, and without queues the occupancy is 0 without a hardware read:
+  // reading it does not keep an idle GPU awake. While the GPU is not active,
+  // only look for the processes known to KFD, without reading the occupancy.
+  if (gpu_info->kfd_gpu_id && gpu_info->kfd_cu_count && _gpu_info->processes_count) {
+    bool active = amdgpu_read_pm_state(gpu_info->sysfs_fd) == amdgpu_pm_active;
+    for (unsigned i = 0; i < _gpu_info->processes_count; ++i) {
+      struct gpu_process *process = &_gpu_info->processes[i];
+      unsigned int cu_occupancy;
 
-  for (unsigned i = 0; i < _gpu_info->processes_count; ++i) {
-    struct gpu_process *process = &_gpu_info->processes[i];
-    unsigned int cu_occupancy;
+      if (!active) {
+        if (gpuinfo_amdgpu_kfd_knows_process(gpu_info->kfd_gpu_id, process->pid))
+          process->type = kfd_process_type(process->type);
+        continue;
+      }
+      if (!gpuinfo_amdgpu_kfd_cu_occupancy(gpu_info->kfd_gpu_id, process->pid, &cu_occupancy))
+        continue;
 
-    if (!gpuinfo_amdgpu_kfd_cu_occupancy(gpu_info->kfd_gpu_id, process->pid, &cu_occupancy))
-      continue;
+      bool had_drm_usage = GPUINFO_PROCESS_FIELD_VALID(process, gpu_usage);
 
-    bool had_drm_usage = GPUINFO_PROCESS_FIELD_VALID(process, gpu_usage);
+      unsigned int usage = (cu_occupancy * 100 + gpu_info->kfd_cu_count / 2) / gpu_info->kfd_cu_count;
+      if (usage > 100)
+        usage = 100;
 
-    unsigned int usage = (cu_occupancy * 100 + gpu_info->kfd_cu_count / 2) / gpu_info->kfd_cu_count;
-    if (usage > 100)
-      usage = 100;
+      unsigned int drm_usage = had_drm_usage ? process->gpu_usage : 0;
+      unsigned int total_usage = drm_usage + usage;
+      SET_GPUINFO_PROCESS(process, gpu_usage, total_usage > 100 ? 100 : total_usage);
 
-    unsigned int drm_usage = had_drm_usage ? process->gpu_usage : 0;
-    unsigned int total_usage = drm_usage + usage;
-    SET_GPUINFO_PROCESS(process, gpu_usage, total_usage > 100 ? 100 : total_usage);
-
-    process->type = kfd_process_type(process->type);
+      process->type = kfd_process_type(process->type);
+    }
   }
-  AMDGPU_GET_TIME(&gpu_info->last_hardware_read);
+
+  // Work submitted by the processes keeps the GPU awake: the next refresh reads its sensors
+  gpu_info->in_use = false;
+  for (unsigned i = 0; !gpu_info->in_use && i < _gpu_info->processes_count; ++i) {
+    const struct gpu_process *process = &_gpu_info->processes[i];
+    gpu_info->in_use = (GPUINFO_PROCESS_FIELD_VALID(process, gpu_usage) && process->gpu_usage) ||
+                       (GPUINFO_PROCESS_FIELD_VALID(process, encode_usage) && process->encode_usage) ||
+                       (GPUINFO_PROCESS_FIELD_VALID(process, decode_usage) && process->decode_usage);
+  }
 }

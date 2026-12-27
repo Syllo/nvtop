@@ -26,17 +26,20 @@ static ssize_t pm_test_read_metrics(int fd, void *buffer, size_t count, off_t of
   return pread(fd, buffer, count, offset);
 }
 
+static unsigned pm_test_occupancy;
+static bool pm_test_kfd_known;
+
 static bool pm_test_read_occupancy(const char *path, unsigned *occupancy) {
   (void)path;
   ++pm_test_kfd_reads;
-  ++pm_test_now.tv_sec;
-  *occupancy = 1;
-  return true;
+  *occupancy = pm_test_occupancy;
+  return pm_test_kfd_known;
 }
 
 #define AMDGPU_GET_TIME pm_test_get_time
 #define AMDGPU_READ_METRICS pm_test_read_metrics
 #define AMDGPU_READ_KFD_OCCUPANCY pm_test_read_occupancy
+#define AMDGPU_KFD_PATH_EXISTS(path) ((void)(path), pm_test_kfd_known)
 #include "../src/extract_gpuinfo_amdgpu.c"
 
 #include <stdio.h>
@@ -810,13 +813,14 @@ static bool reserved_memory_regions(void) {
 
 static unsigned pm_test_drm_sensor_reads, pm_test_drm_memory_reads;
 static bool pm_test_fail_sensors;
+static unsigned pm_test_gpu_load;
 
 static int pm_test_query_sensor(amdgpu_device_handle device, unsigned sensor, unsigned size, void *data) {
   (void)device;
   ++pm_test_drm_sensor_reads;
   if (pm_test_fail_sensors || size != sizeof(uint32_t))
     return -EINVAL;
-  *(uint32_t *)data = sensor == AMDGPU_INFO_SENSOR_GPU_LOAD ? 25 : 1000;
+  *(uint32_t *)data = sensor == AMDGPU_INFO_SENSOR_GPU_LOAD ? pm_test_gpu_load : 1000;
   return 0;
 }
 
@@ -892,6 +896,17 @@ static void pm_test_finish(struct pm_test_fixture *fixture) {
   libdrm_amdgpu_handle = NULL;
 }
 
+static bool pm_test_make_connector(int directory, const char *status, const char *enabled, const char *dpms) {
+  mkdirat(directory, "drm", 0700);
+  mkdirat(directory, "drm/card3", 0700);
+  mkdirat(directory, "drm/card3/card3-HDMI-A-1", 0700);
+  return pm_test_write(directory, "drm/card3/card3-HDMI-A-1/status", status) &&
+         pm_test_write(directory, "drm/card3/card3-HDMI-A-1/enabled", enabled) &&
+         pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", dpms);
+}
+
+// An idle GPU is read once per quiet period, about the autosuspend delay; the
+// processes are read at every refresh, KFD ones included
 static bool runtime_pm_quiet_period(void) {
   struct pm_test_fixture fixture;
   CHECK(pm_test_init(&fixture));
@@ -903,22 +918,25 @@ static bool runtime_pm_quiet_period(void) {
   base->processes_count = 1;
   gpu->kfd_gpu_id = 10;
   gpu->kfd_cu_count = 8;
+  pm_test_kfd_known = true;
+  pm_test_occupancy = 0;
   CHECK(pm_test_write(gpu->sysfs_fd, "mem_info_vram_total", "4000\n"));
   CHECK(pm_test_write(gpu->sysfs_fd, "mem_info_vram_used", "800\n"));
 
+  pm_test_now = (nvtop_time){0, 0};
   gpuinfo_amdgpu_refresh_dynamic_info(base);
   CHECK(pm_test_drm_sensor_reads == 5 && pm_test_metrics_reads == 1 && pm_test_drm_memory_reads == 0);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_clock_speed) && dynamic->used_memory == 800);
-  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate) && dynamic->gpu_util_rate == 25);
-  SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, encoder_rate, 80);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate) && dynamic->gpu_util_rate == 0);
+  SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, encoder_rate, 0);
   SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, encoder_busiest_engine_rate, 85);
-  SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, decoder_rate, 90);
+  SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, decoder_rate, 0);
   SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, decoder_busiest_engine_rate, 95);
   gpuinfo_amdgpu_get_running_processes(base);
-  CHECK(pm_test_kfd_reads == 1 && process.gpu_usage == 13);
-  CHECK(gpu->last_hardware_read.tv_sec == 1 && pm_test_now.tv_sec == 1);
+  CHECK(pm_test_kfd_reads == 1 && process.gpu_usage == 0 && process.type == gpu_process_compute && !gpu->in_use);
 
-  pm_test_now = (nvtop_time){2, 400000000};
+  // 1000 ms of autosuspend delay: quiet for 1.45 s
+  pm_test_now = (nvtop_time){0, 400000000};
   CHECK(pm_test_write(gpu->sysfs_fd, "mem_info_vram_used", "1600\n"));
   gpuinfo_amdgpu_refresh_dynamic_info(base);
   CHECK(!base->device_reads_skipped);
@@ -926,8 +944,9 @@ static bool runtime_pm_quiet_period(void) {
   CHECK(dynamic->used_memory == 1600 && dynamic->mem_util_rate == 40 && dynamic->gpu_clock_speed == 1000);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, encoder_busiest_engine_rate));
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, decoder_busiest_engine_rate));
+  process = (struct gpu_process){.pid = 42};
   gpuinfo_amdgpu_get_running_processes(base);
-  CHECK(pm_test_kfd_reads == 1);
+  CHECK(pm_test_kfd_reads == 2 && process.type == gpu_process_compute);
   LIST_HEAD(devices);
   list_add_tail(&base->list, &devices);
   SET_GPUINFO_PROCESS(&process, gpu_usage, 4);
@@ -939,7 +958,7 @@ static bool runtime_pm_quiet_period(void) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, decoder_rate) && dynamic->decoder_rate == 3);
 
   pm_test_fail_sensors = true;
-  pm_test_now.tv_nsec = 450000000;
+  pm_test_now = (nvtop_time){1, 450000000};
   CHECK(unlinkat(gpu->sysfs_fd, "mem_info_vram_used", 0) == 0);
   gpuinfo_amdgpu_refresh_dynamic_info(base);
   CHECK(pm_test_drm_sensor_reads == 10 && pm_test_metrics_reads == 2 && pm_test_drm_memory_reads == 1);
@@ -951,43 +970,167 @@ static bool runtime_pm_quiet_period(void) {
   pm_test_now.tv_nsec = 650000000;
   gpuinfo_amdgpu_refresh_dynamic_info(base);
   CHECK(pm_test_drm_sensor_reads == 15 && pm_test_metrics_reads == 3 && pm_test_drm_memory_reads == 2);
+  pm_test_fail_sensors = false;
   pm_test_finish(&fixture);
   return true;
 }
 
-static bool runtime_pm_display_and_suspend(void) {
+// A GPU running work stays awake: it is read at every refresh, until the work stops
+static bool runtime_pm_busy(void) {
+  struct pm_test_fixture fixture;
+  CHECK(pm_test_init(&fixture));
+  struct gpu_info_amdgpu *gpu = &fixture.gpu;
+  struct gpu_info *base = &gpu->base;
+  struct gpu_process process = {.pid = 42};
+  base->processes = &process;
+  base->processes_count = 1;
+  gpu->kfd_gpu_id = 10;
+  gpu->kfd_cu_count = 8;
+  pm_test_kfd_known = true;
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads;
+
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 5);
+  // KFD waves in flight
+  pm_test_occupancy = 4;
+  gpuinfo_amdgpu_get_running_processes(base);
+  CHECK(gpu->in_use && process.gpu_usage == 50 && process.type == gpu_process_compute);
+  pm_test_now.tv_nsec = 100000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 10);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&base->dynamic_info, gpu_util_rate));
+
+  // DRM video work
+  pm_test_occupancy = 0;
+  process = (struct gpu_process){.pid = 42};
+  SET_GPUINFO_PROCESS(&process, encode_usage, 2);
+  gpuinfo_amdgpu_get_running_processes(base);
+  CHECK(gpu->in_use);
+  pm_test_now.tv_nsec = 200000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 15);
+
+  // Idle again: still read for a minute after the last work, then quiet until the GPU could suspend
+  process = (struct gpu_process){.pid = 42};
+  gpuinfo_amdgpu_get_running_processes(base);
+  CHECK(!gpu->in_use && process.type == gpu_process_compute);
+  pm_test_now = (nvtop_time){60, 100000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 20 && gpu->pacing.busy_holds);
+  pm_test_now = (nvtop_time){60, 300000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 20 && !gpu->pacing.busy_holds);
+  pm_test_now = (nvtop_time){61, 800000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 25);
+  pm_test_finish(&fixture);
+  return true;
+}
+
+// The hardware sees the work of the processes nvtop cannot see (those of other
+// users, without root): a sample with GPU, encoder or decoder activity is work
+static bool runtime_pm_hardware_busy(void) {
+  struct pm_test_fixture fixture;
+  CHECK(pm_test_init(&fixture));
+  struct gpu_info_amdgpu *gpu = &fixture.gpu;
+  struct gpu_info *base = &gpu->base;
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads;
+  pm_test_gpu_load = 25;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpuinfo_amdgpu_get_running_processes(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 5 && !gpu->in_use);
+  pm_test_now.tv_nsec = 100000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 10 && base->dynamic_info.gpu_util_rate == 25);
+  // Idle again: held from the last busy sample, then quiet
+  pm_test_gpu_load = 0;
+  pm_test_now.tv_nsec = 200000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 15 && gpu->pacing.busy_holds);
+  pm_test_now = (nvtop_time){60, 100000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 20);
+  pm_test_now = (nvtop_time){60, 300000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 20 && !gpu->pacing.busy_holds);
+
+  // Video work only
+  pm_test_now = (nvtop_time){62, 0};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 25);
+  SET_GPUINFO_DYNAMIC(&gpu->hardware_sample, decoder_rate, 10);
+  pm_test_now.tv_nsec = 100000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 30 && gpu->pacing.busy_holds);
+  pm_test_finish(&fixture);
+  return true;
+}
+
+// A display that is on keeps the GPU awake. A connected display only counts once
+// the GPU stayed awake with it through a quiet period, as older kernels suspend
+// with a blanked display, and is checked again after a while.
+static bool runtime_pm_display(void) {
+  struct pm_test_fixture fixture;
+  CHECK(pm_test_init(&fixture));
+  struct gpu_info_amdgpu *gpu = &fixture.gpu;
+  struct gpu_info *base = &gpu->base;
+  int directory = gpu->sysfs_fd;
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads;
+  CHECK(pm_test_make_connector(directory, "connected\n", "enabled\n", "Off\n"));
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 5);
+
+  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "On\n"));
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 15);
+  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/enabled", "disabled\n"));
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 15);
+
+  // Blanked but connected, and still awake after a quiet period: read at each refresh
+  pm_test_now = (nvtop_time){1, 500000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 20 && gpu->pacing.display_holds);
+  pm_test_now = (nvtop_time){61, 400000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 25);
+  // A minute later, quiet again to check whether the GPU can suspend
+  pm_test_now = (nvtop_time){61, 600000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 25 && !gpu->pacing.display_holds);
+  pm_test_now = (nvtop_time){62, 900000000};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 30 && gpu->pacing.display_holds);
+
+  // Unplugged: the next refresh does not keep the GPU awake
+  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/status", "disconnected\n"));
+  pm_test_now = (nvtop_time){63, 0};
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 30 && !gpu->pacing.display_holds);
+  // The GPU suspended: the display is checked again from scratch
+  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/status", "connected\n"));
+  CHECK(pm_test_write(directory, "power/runtime_status", "suspended\n"));
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(!gpu->pacing.started && !gpu->pacing.display_holds);
+  pm_test_finish(&fixture);
+  return true;
+}
+
+// The processes are read whatever the state of the GPU, the hardware only while it is active
+static bool runtime_pm_suspend(void) {
   struct pm_test_fixture fixture;
   CHECK(pm_test_init(&fixture));
   struct gpu_info_amdgpu *gpu = &fixture.gpu;
   struct gpu_info *base = &gpu->base;
   struct gpuinfo_dynamic_info *dynamic = &base->dynamic_info;
   int directory = gpu->sysfs_fd;
-  CHECK(mkdirat(directory, "drm", 0700) == 0);
-  CHECK(mkdirat(directory, "drm/card3", 0700) == 0);
-  CHECK(mkdirat(directory, "drm/card3/card3-HDMI-A-1", 0700) == 0);
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/status", "connected\n"));
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/enabled", "enabled\n"));
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "Off\n"));
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 5);
-
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "On\n"));
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 15);
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/enabled", "disabled\n"));
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 15);
-
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "Off\n"));
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 15);
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/status", "disconnected\n"));
-  gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 15);
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "On\n"));
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/enabled", "enabled\n"));
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads, metrics_reads = pm_test_metrics_reads;
 
   struct amdgpu_process_info_cache *last = calloc(1, sizeof(*last)), *current = calloc(1, sizeof(*current));
   CHECK(last && current);
@@ -995,34 +1138,88 @@ static bool runtime_pm_display_and_suspend(void) {
   HASH_ADD_CLIENT(gpu->current_update_process_cache, current);
   CHECK(pm_test_write(directory, "power/runtime_status", "suspending\n"));
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 15 && pm_test_metrics_reads == 3 && pm_test_drm_memory_reads == 3);
-  CHECK(base->device_reads_skipped && base->runtime_state == gpu_runtime_state_suspending);
+  CHECK(pm_test_drm_sensor_reads == reads && pm_test_metrics_reads == metrics_reads);
+  CHECK(!base->device_reads_skipped && base->runtime_state == gpu_runtime_state_suspending);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate));
-  CHECK(!gpu->last_update_process_cache && !gpu->current_update_process_cache);
+  CHECK(gpu->last_update_process_cache && gpu->current_update_process_cache);
 
   CHECK(pm_test_write(directory, "power/runtime_status", "suspended\n"));
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(base->device_reads_skipped && base->runtime_state == gpu_runtime_state_suspended);
+  CHECK(!base->device_reads_skipped && base->runtime_state == gpu_runtime_state_suspended);
   CHECK(base->gpu_util_rate_measured && GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate) && !dynamic->gpu_util_rate);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_clock_speed) &&
         GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_clock_speed_max));
 
+  // A KFD process is compute while the GPU sleeps, without a read of its occupancy
+  struct gpu_process process = {.pid = 42};
+  base->processes = &process;
+  base->processes_count = 1;
+  gpu->kfd_gpu_id = 10;
+  gpu->kfd_cu_count = 8;
+  pm_test_kfd_known = true;
+  unsigned kfd_reads = pm_test_kfd_reads;
+  gpuinfo_amdgpu_get_running_processes(base);
+  CHECK(process.type == gpu_process_compute && pm_test_kfd_reads == kfd_reads);
+  base->processes_count = 0;
+
   CHECK(pm_test_write(directory, "power/runtime_status", "resuming\n"));
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(base->device_reads_skipped && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate));
-  CHECK(pm_test_drm_sensor_reads == 15 && pm_test_metrics_reads == 3 && pm_test_drm_memory_reads == 3);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_util_rate));
+  CHECK(pm_test_drm_sensor_reads == reads && pm_test_metrics_reads == metrics_reads);
 
-  CHECK(pm_test_write(directory, "drm/card3/card3-HDMI-A-1/dpms", "Off\n"));
+  // Awake again: read at once
   CHECK(pm_test_write(directory, "power/runtime_status", "active\n"));
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(!base->device_reads_skipped && base->runtime_state == gpu_runtime_state_running);
-  CHECK(pm_test_drm_sensor_reads == 20);
-  CHECK(pm_test_write(directory, "power/control", "on\n"));
+  CHECK(base->runtime_state == gpu_runtime_state_running && pm_test_drm_sensor_reads == reads + 5);
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 25);
-  CHECK(pm_test_write(directory, "power/runtime_status", "error\n"));
+  CHECK(pm_test_drm_sensor_reads == reads + 5);
+  pm_test_finish(&fixture);
+  return true;
+}
+
+// A GPU that cannot suspend, or whose runtime PM cannot be followed, is read at every refresh
+static bool runtime_pm_always_active(void) {
+  struct pm_test_fixture fixture;
+  CHECK(pm_test_init(&fixture));
+  struct gpu_info_amdgpu *gpu = &fixture.gpu;
+  struct gpu_info *base = &gpu->base;
+  int directory = gpu->sysfs_fd;
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads;
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(base->device_reads_skipped && pm_test_drm_sensor_reads == 25);
+  CHECK(pm_test_drm_sensor_reads == reads + 5);
+
+  const char *const settings[][2] = {{"power/control", "on\n"},
+                                     {"power/autosuspend_delay_ms", "-1\n"},
+                                     {"power/runtime_status", "error\n"},
+                                     {"power/runtime_status", "unsupported\n"}};
+  for (unsigned i = 0; i < sizeof(settings) / sizeof(*settings); ++i) {
+    CHECK(pm_test_write(directory, "power/control", "auto\n"));
+    CHECK(pm_test_write(directory, "power/autosuspend_delay_ms", "1000\n"));
+    CHECK(pm_test_write(directory, "power/runtime_status", "active\n"));
+    CHECK(pm_test_write(directory, settings[i][0], settings[i][1]));
+    reads = pm_test_drm_sensor_reads;
+    gpuinfo_amdgpu_refresh_dynamic_info(base);
+    gpuinfo_amdgpu_refresh_dynamic_info(base);
+    CHECK(pm_test_drm_sensor_reads == reads + 10);
+    CHECK(!base->device_reads_skipped && base->runtime_state == gpu_runtime_state_running);
+  }
+
+  // Unreadable runtime status
+  CHECK(unlinkat(directory, "power/runtime_status", 0) == 0);
+  reads = pm_test_drm_sensor_reads;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  CHECK(pm_test_drm_sensor_reads == reads + 10);
+
+  // No sysfs directory
+  int saved = gpu->sysfs_fd;
+  gpu->sysfs_fd = -1;
+  reads = pm_test_drm_sensor_reads;
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpuinfo_amdgpu_refresh_dynamic_info(base);
+  gpu->sysfs_fd = saved;
+  CHECK(pm_test_drm_sensor_reads == reads + 10);
   pm_test_finish(&fixture);
   return true;
 }
@@ -1031,14 +1228,16 @@ static bool runtime_pm_suspend_before_sample(void) {
   struct pm_test_fixture fixture;
   CHECK(pm_test_init(&fixture));
   struct gpu_info *base = &fixture.gpu.base;
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads, metrics_reads = pm_test_metrics_reads;
   gpuinfo_amdgpu_refresh_dynamic_info(base);
-  CHECK(pm_test_drm_sensor_reads == 5);
+  CHECK(pm_test_drm_sensor_reads == reads + 5);
 
   pm_test_now.tv_sec = 2;
   pm_test_suspend_on_clock = fixture.gpu.sysfs_fd;
   gpuinfo_amdgpu_refresh_dynamic_info(base);
   CHECK(pm_test_suspend_succeeded && base->runtime_state == gpu_runtime_state_suspended);
-  CHECK(base->device_reads_skipped && pm_test_drm_sensor_reads == 5 && pm_test_metrics_reads == 1);
+  CHECK(pm_test_drm_sensor_reads == reads + 5 && pm_test_metrics_reads == metrics_reads + 1);
   pm_test_finish(&fixture);
   return true;
 }
@@ -1053,7 +1252,11 @@ int main(int argc, char **argv) {
       {"pcie_bw_option", pcie_bw_option},
       {"reserved_memory_regions", reserved_memory_regions},
       {"runtime_pm_quiet_period", runtime_pm_quiet_period},
-      {"runtime_pm_display_and_suspend", runtime_pm_display_and_suspend},
+      {"runtime_pm_busy", runtime_pm_busy},
+      {"runtime_pm_hardware_busy", runtime_pm_hardware_busy},
+      {"runtime_pm_display", runtime_pm_display},
+      {"runtime_pm_suspend", runtime_pm_suspend},
+      {"runtime_pm_always_active", runtime_pm_always_active},
       {"runtime_pm_suspend_before_sample", runtime_pm_suspend_before_sample},
       {"metrics_navi31_passthrough", metrics_navi31_passthrough},
       {"metrics_speeds", metrics_speeds},

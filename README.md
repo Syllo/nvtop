@@ -461,11 +461,12 @@ can freeze the display for a second. Enable it with `--amdgpu-pcie-bw`.
 The fan percentage follows the speed the fan spins at, when the GPU reports it,
 and the fan speed in RPM is shown when no percentage is available.
 
-NVTOP gives a discrete AMD GPU time to enter runtime suspend between hardware
+NVTOP gives an idle AMD GPU time to enter runtime suspend between hardware
 samples and skips hardware reads while the driver reports it asleep. Sensor
-readings can lag during this pause; process accounting and software memory
-counters still update. A display that keeps the GPU awake allows the normal
-refresh rate. Starting NVTOP can wake the GPU once during discovery.
+readings can lag during this pause; process accounting and memory counters
+still update. A GPU kept awake anyway, by running work or by a display, is read
+at the normal refresh rate. Starting NVTOP can wake the GPU once during
+discovery.
 
 ### Intel
 
@@ -530,8 +531,9 @@ membership in the `render` group). The processes using it are listed with the
 NPU memory they hold. NPU utilization, per process and for the device, requires
 Linux 7.4 or newer; earlier kernels show `N/A`. On Strix, Krackan and Strix
 Halo, firmware also reports the device utilization on earlier kernels, with
-its busiest column, along with the NPU power and frequency. NVTOP only reads
-these firmware metrics when the APU graphics device cannot runtime-suspend.
+its busiest column, along with the NPU power and frequency. These firmware
+metrics are only shown while the APU graphics device is kept awake, for example
+by a display, or cannot runtime-suspend.
 Temperature is not reported.
 
 ### NVIDIA
