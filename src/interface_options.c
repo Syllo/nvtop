@@ -84,10 +84,14 @@ unsigned interface_check_and_fix_monitored_gpus(unsigned num_devices, struct lis
     }
   }
   unsigned numMonitored = idx;
+  // The devices that become monitored start being refreshed
+  nvtop_time now;
+  nvtop_get_current_time(&now);
   list_for_each_entry_safe(device, list_tmp, nonMonitoredGpu, list) {
     assert(idx <= num_devices);
     if (!options->gpu_specific_opts[idx].doNotMonitor) {
       list_move_tail(&device->list, monitoredGpu);
+      gpuinfo_start_device_pacing(device, now);
       nvtop_interface_gpu_opts saveInfo = options->gpu_specific_opts[idx];
       for (unsigned nonMonPred = idx; nonMonPred > numMonitored; --nonMonPred) {
         options->gpu_specific_opts[nonMonPred] = options->gpu_specific_opts[nonMonPred - 1];
@@ -101,7 +105,9 @@ unsigned interface_check_and_fix_monitored_gpus(unsigned num_devices, struct lis
   // We keep at least one monitored gpu at all times
   if (num_devices > 0 && numMonitored == 0) {
     assert(list_empty(monitoredGpu));
-    list_move(&list_first_entry(nonMonitoredGpu, struct gpu_info, list)->list, monitoredGpu);
+    struct gpu_info *first = list_first_entry(nonMonitoredGpu, struct gpu_info, list);
+    list_move(&first->list, monitoredGpu);
+    gpuinfo_start_device_pacing(first, now);
     options->gpu_specific_opts[0].doNotMonitor = false;
     numMonitored++;
   }

@@ -378,7 +378,9 @@ static int open_apu_gpu_metrics(void) {
     if (nread == (ssize_t)sizeof(header) && header.format_revision == 3) {
       found = fd;
       amd_npu_gpu_directory = gpu_directory;
+      // Read from now on: for the hold that follows, as the devices when nvtop starts
       amd_npu_gpu_metrics_pacing = (struct device_pm_pacing){0};
+      device_pm_start_hold(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
       device_pm_record_access(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
     } else {
       if (nread == (ssize_t)sizeof(header))

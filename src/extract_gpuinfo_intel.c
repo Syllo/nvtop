@@ -49,6 +49,7 @@ static void gpuinfo_intel_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_get_running_processes(struct gpu_info *_gpu_info);
 static void gpuinfo_intel_set_monitored(struct gpu_info *_gpu_info, bool monitored);
+static void gpuinfo_intel_start_pacing(struct gpu_info *_gpu_info, nvtop_time start);
 static void clear_process_cache(struct intel_process_info_cache **cache);
 
 // State of gpu_info_intel.perf_event_fd: a non-negative value is an open fd,
@@ -143,6 +144,7 @@ struct gpu_vendor gpu_vendor_intel = {
     .refresh_dynamic_info = gpuinfo_intel_refresh_dynamic_info,
     .refresh_running_processes = gpuinfo_intel_get_running_processes,
     .set_monitored = gpuinfo_intel_set_monitored,
+    .start_pacing = gpuinfo_intel_start_pacing,
     .name = "Intel",
 };
 
@@ -757,6 +759,11 @@ static void swap_process_cache_for_next_update(struct gpu_info_intel *gpu_info) 
   clear_process_cache(&gpu_info->last_update_process_cache);
   gpu_info->last_update_process_cache = gpu_info->current_update_process_cache;
   gpu_info->current_update_process_cache = NULL;
+}
+
+static void gpuinfo_intel_start_pacing(struct gpu_info *_gpu_info, nvtop_time start) {
+  struct gpu_info_intel *gpu_info = container_of(_gpu_info, struct gpu_info_intel, base);
+  device_pm_start_hold(&gpu_info->pacing, start);
 }
 
 void gpuinfo_intel_set_monitored(struct gpu_info *_gpu_info, bool monitored) {

@@ -61,7 +61,6 @@ struct device_pm_policy device_pm_get_policy(void);
 
 // The pacing of a device, zero-initialized
 struct device_pm_pacing {
-  bool past_start; // The device was paced since nvtop started
   bool started;
   nvtop_time last_read;
   bool busy_holds; // The device was in use less than the hold ago
@@ -94,5 +93,9 @@ enum device_pm_decision {
 enum device_pm_decision device_pm_pace(struct device_pm_pacing *pacing, int device_directory, nvtop_time now,
                                        unsigned hints, enum device_pm_state *state);
 void device_pm_record_access(struct device_pm_pacing *pacing, nvtop_time now);
+// When nvtop starts reading the device: it is read for the hold that follows, as
+// a busy one, so that the first refreshes and snapshots are complete. One asleep
+// at its first pacing is left asleep.
+void device_pm_start_hold(struct device_pm_pacing *pacing, nvtop_time start);
 
 #endif

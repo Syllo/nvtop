@@ -178,6 +178,7 @@ static bool gpuinfo_amdgpu_get_device_handles(struct list_head *devices, unsigne
 static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info);
+static void gpuinfo_amdgpu_start_pacing(struct gpu_info *_gpu_info, nvtop_time start);
 
 struct gpu_vendor gpu_vendor_amdgpu = {
     .init = gpuinfo_amdgpu_init,
@@ -187,6 +188,7 @@ struct gpu_vendor gpu_vendor_amdgpu = {
     .populate_static_info = gpuinfo_amdgpu_populate_static_info,
     .refresh_dynamic_info = gpuinfo_amdgpu_refresh_dynamic_info,
     .refresh_running_processes = gpuinfo_amdgpu_get_running_processes,
+    .start_pacing = gpuinfo_amdgpu_start_pacing,
     .name = "AMD",
 };
 
@@ -1674,6 +1676,11 @@ static void swap_process_cache_for_next_update(struct gpu_info_amdgpu *gpu_info)
 static enum gpu_process_type kfd_process_type(enum gpu_process_type drm_type) {
   unsigned drm_work = gpu_process_type_work(drm_type) & (gpu_process_graphical | gpu_process_video);
   return (enum gpu_process_type)(gpu_process_compute | drm_work);
+}
+
+static void gpuinfo_amdgpu_start_pacing(struct gpu_info *_gpu_info, nvtop_time start) {
+  struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
+  device_pm_start_hold(&gpu_info->pacing, start);
 }
 
 static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {

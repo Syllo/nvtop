@@ -52,6 +52,12 @@ static inline void gpuinfo_set_device_monitored(struct gpu_info *device, bool mo
     device->vendor->set_monitored(device, monitored);
 }
 
+// nvtop starts refreshing the device: at startup, or when it becomes monitored
+static inline void gpuinfo_start_device_pacing(struct gpu_info *device, nvtop_time start) {
+  if (device->vendor && device->vendor->start_pacing)
+    device->vendor->start_pacing(device, start);
+}
+
 bool gpuinfo_refresh_dynamic_info(struct list_head *devices);
 
 bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices);

@@ -118,6 +118,7 @@ static void gpuinfo_nouveau_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_get_running_processes(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_set_monitored(struct gpu_info *_gpu_info, bool monitored);
+static void gpuinfo_nouveau_start_pacing(struct gpu_info *_gpu_info, nvtop_time start);
 
 struct gpu_vendor gpu_vendor_nouveau = {
     .init = gpuinfo_nouveau_init,
@@ -128,6 +129,7 @@ struct gpu_vendor gpu_vendor_nouveau = {
     .refresh_dynamic_info = gpuinfo_nouveau_refresh_dynamic_info,
     .refresh_running_processes = gpuinfo_nouveau_get_running_processes,
     .set_monitored = gpuinfo_nouveau_set_monitored,
+    .start_pacing = gpuinfo_nouveau_start_pacing,
     .name = "NVIDIA",
 };
 
@@ -1001,6 +1003,11 @@ static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 static void gpuinfo_nouveau_get_running_processes(struct gpu_info *_gpu_info) {
   (void)_gpu_info;
   // The fdinfo callback fills the process list during the common /proc sweep.
+}
+
+static void gpuinfo_nouveau_start_pacing(struct gpu_info *_gpu_info, nvtop_time start) {
+  struct gpu_info_nouveau *gpu_info = container_of(_gpu_info, struct gpu_info_nouveau, base);
+  device_pm_start_hold(&gpu_info->pacing, start);
 }
 
 // An unmonitored GPU is not refreshed, so nothing would close its render node

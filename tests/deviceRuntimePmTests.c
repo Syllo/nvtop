@@ -75,8 +75,7 @@ static bool fixture_init(struct fixture *fixture) {
   CHECK(write_attribute(fixture->directory, "power/runtime_status", "active\n"));
   CHECK(write_attribute(fixture->directory, "power/control", "auto\n"));
   CHECK(write_attribute(fixture->directory, "power/autosuspend_delay_ms", "1000\n"));
-  // Past the hold at the start of nvtop (see startup_hold)
-  fixture->pacing = (struct device_pm_pacing){.past_start = true};
+  fixture->pacing = (struct device_pm_pacing){0};
   device_pm_set_policy((struct device_pm_policy){true, DEVICE_PM_DEFAULT_HOLD_S});
   return true;
 }
@@ -297,7 +296,7 @@ static bool suspended_after_quiet_period(void) {
 static bool startup_hold(void) {
   struct fixture fixture;
   CHECK(fixture_init(&fixture));
-  fixture.pacing = (struct device_pm_pacing){0};
+  device_pm_start_hold(&fixture.pacing, at(0, 0));
   CHECK(pace(&fixture, at(0, 0), 0) == device_pm_read);
   CHECK(fixture.pacing.busy_holds);
   CHECK(pace(&fixture, at(0, 100), 0) == device_pm_read);
@@ -305,6 +304,7 @@ static bool startup_hold(void) {
   CHECK(pace(&fixture, at(30, 100), 0) == device_pm_pause);
 
   fixture.pacing = (struct device_pm_pacing){0};
+  device_pm_start_hold(&fixture.pacing, at(40, 0));
   CHECK(write_attribute(fixture.directory, "power/runtime_status", "suspended\n"));
   CHECK(pace(&fixture, at(40, 0), 0) == device_pm_asleep);
   CHECK(write_attribute(fixture.directory, "power/runtime_status", "active\n"));

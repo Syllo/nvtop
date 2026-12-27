@@ -3125,6 +3125,50 @@ TEST(InterfaceOptions, UnmonitoredGpusDropStaleProcesses) {
   free(options.gpu_specific_opts);
 }
 
+static std::vector<struct gpu_info *> paced_devices;
+
+static void record_start_pacing(struct gpu_info *device, nvtop_time start) {
+  (void)start;
+  paced_devices.push_back(device);
+}
+
+TEST(InterfaceOptions, NewlyMonitoredGpusStartPacing) {
+  // A device starts being refreshed when it becomes monitored, not each time
+  // the monitored devices are checked
+  struct gpu_vendor vendor = {};
+  vendor.start_pacing = record_start_pacing;
+  struct gpu_info first = {}, second = {};
+  first.vendor = second.vendor = &vendor;
+
+  LIST_HEAD(monitored_gpus);
+  LIST_HEAD(non_monitored_gpus);
+  list_add_tail(&first.list, &monitored_gpus);
+  list_add_tail(&second.list, &non_monitored_gpus);
+
+  nvtop_interface_option options = {};
+  options.gpu_specific_opts = static_cast<nvtop_interface_gpu_opts *>(calloc(2, sizeof(*options.gpu_specific_opts)));
+  ASSERT_NE(options.gpu_specific_opts, nullptr);
+  options.gpu_specific_opts[1].doNotMonitor = true;
+  paced_devices.clear();
+  EXPECT_EQ(interface_check_and_fix_monitored_gpus(2, &monitored_gpus, &non_monitored_gpus, &options), 1u);
+  EXPECT_TRUE(paced_devices.empty());
+
+  options.gpu_specific_opts[1].doNotMonitor = false;
+  EXPECT_EQ(interface_check_and_fix_monitored_gpus(2, &monitored_gpus, &non_monitored_gpus, &options), 2u);
+  ASSERT_EQ(paced_devices.size(), 1u);
+  EXPECT_EQ(paced_devices[0], &second);
+  EXPECT_EQ(interface_check_and_fix_monitored_gpus(2, &monitored_gpus, &non_monitored_gpus, &options), 2u);
+  EXPECT_EQ(paced_devices.size(), 1u);
+
+  // Every device unmonitored: the first one is monitored anyway
+  options.gpu_specific_opts[0].doNotMonitor = options.gpu_specific_opts[1].doNotMonitor = true;
+  EXPECT_EQ(interface_check_and_fix_monitored_gpus(2, &monitored_gpus, &non_monitored_gpus, &options), 1u);
+  ASSERT_EQ(paced_devices.size(), 2u);
+  EXPECT_EQ(paced_devices[1], &first);
+
+  free(options.gpu_specific_opts);
+}
+
 #ifdef THOROUGH_TESTING
 
 TEST(InterfaceLayout, CheckManyTermSize) {

@@ -857,9 +857,7 @@ static bool pm_test_init(struct pm_test_fixture *fixture) {
   CHECK(directory >= 0);
   fixture->metrics = tmpfile();
   CHECK(fixture->metrics);
-  // Past the hold at the start of nvtop
-  fixture->gpu = (struct gpu_info_amdgpu){.pacing = {.past_start = true},
-                                          .sysfs_fd = directory,
+  fixture->gpu = (struct gpu_info_amdgpu){.sysfs_fd = directory,
                                           .fanHwmonFD = -1,
                                           .gpuMetricsFD = fileno(fixture->metrics),
                                           .have_max_clocks = true,
@@ -1245,8 +1243,8 @@ static bool runtime_pm_startup_hold(void) {
   struct pm_test_fixture fixture;
   CHECK(pm_test_init(&fixture));
   struct gpu_info_amdgpu *gpu = &fixture.gpu;
-  gpu->pacing = (struct device_pm_pacing){0};
   pm_test_now = (nvtop_time){0, 0};
+  gpu_vendor_amdgpu.start_pacing(&gpu->base, pm_test_now);
   unsigned reads = pm_test_drm_sensor_reads, metrics_reads = pm_test_metrics_reads;
   gpuinfo_amdgpu_refresh_dynamic_info(&gpu->base);
   pm_test_now.tv_nsec = 100000000;

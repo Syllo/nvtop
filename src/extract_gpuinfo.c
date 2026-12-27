@@ -120,6 +120,10 @@ bool gpuinfo_populate_static_infos(struct list_head *devices) {
   struct gpu_info *device;
 
   list_for_each_entry(device, devices, list) { device->vendor->populate_static_info(device); }
+  // The refreshes start now
+  nvtop_time start;
+  nvtop_get_current_time(&start);
+  list_for_each_entry(device, devices, list) { gpuinfo_start_device_pacing(device, start); }
   return true;
 }
 
