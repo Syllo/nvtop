@@ -250,8 +250,8 @@ static int remove_entry(const char *path, const struct stat *sb, int type, struc
 
 static void remove_tree(const char *root) { (void)nftw(root, remove_entry, 8, FTW_DEPTH | FTW_PHYS); }
 
-/* A fixture GPU: driver_path with power/, hwmon_path and card_path in a
-   temporary directory, without a render node or a pstate file. */
+/* A fixture GPU: driver_path with power/ and drm/card1/, hwmon_path and
+   card_path in a temporary directory, without a render node or a pstate file. */
 struct fixture {
   char root[64];
   struct gpu_info_nouveau gpu;
@@ -267,11 +267,21 @@ static bool fixture_setup(struct fixture *fixture) {
   snprintf(gpu->driver_path, sizeof(gpu->driver_path), "%s/pci", fixture->root);
   snprintf(gpu->hwmon_path, sizeof(gpu->hwmon_path), "%s/hwmon", fixture->root);
   snprintf(gpu->card_path, sizeof(gpu->card_path), "%s/card1", fixture->root);
-  char power[PATH_MAX];
-  if (!nouveau_make_path(power, sizeof(power), gpu->driver_path, "power"))
+  char power[PATH_MAX], drm[PATH_MAX], card[PATH_MAX];
+  if (!nouveau_make_path(power, sizeof(power), gpu->driver_path, "power") ||
+      !nouveau_make_path(drm, sizeof(drm), gpu->driver_path, "drm") ||
+      !nouveau_make_path(card, sizeof(card), drm, "card1"))
     return false;
-  return !mkdir(gpu->driver_path, 0700) && !mkdir(power, 0700) && !mkdir(gpu->hwmon_path, 0700) &&
-         !mkdir(gpu->card_path, 0700);
+  if (mkdir(gpu->driver_path, 0700) || mkdir(power, 0700) || mkdir(drm, 0700) || mkdir(card, 0700) ||
+      mkdir(gpu->hwmon_path, 0700) || mkdir(gpu->card_path, 0700))
+    return false;
+  gpu->sysfs_fd = open(gpu->driver_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  return gpu->sysfs_fd >= 0;
+}
+
+/* A connector of the card, in the sysfs directory of the GPU. */
+static bool make_connector(struct gpu_info_nouveau *gpu, char *connector, size_t size) {
+  return nouveau_make_path(connector, size, gpu->driver_path, "drm/card1/card1-HDMI-A-1") && !mkdir(connector, 0700);
 }
 
 static bool hwmon_sensors(void) {
@@ -391,14 +401,14 @@ static bool runtime_pm_pause(void) {
   CHECK(write_attr(gpu->hwmon_path, "temp1_input", "50000\n"));
   /* Without a render node, nothing wakes the GPU: no pause. */
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(!gpu->have_device_read);
+  CHECK(!gpu->pacing.started);
   CHECK(DYNAMIC_IS(&gpu->base, used_memory, 1073741824ULL));
 
   /* Opening the render node wakes it (a regular file stands in for it). */
   CHECK(write_attr(fixture.root, "renderD128", ""));
   snprintf(gpu->render_node, sizeof(gpu->render_node), "%s/renderD128", fixture.root);
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(gpu->have_device_read);
+  CHECK(gpu->pacing.started);
   /* Runtime PM can suspend it: the node is closed after each read. */
   CHECK(gpu->drm_fd < 0);
 
@@ -424,9 +434,9 @@ static bool runtime_pm_pause(void) {
 
   /* Back to runtime PM: a read starts a new pause. */
   CHECK(write_attr(gpu->driver_path, "power/control", "auto\n"));
-  gpu->have_device_read = false;
+  gpu->pacing.started = false;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(gpu->have_device_read);
+  CHECK(gpu->pacing.started);
   CHECK(gpu->drm_fd < 0);
 
   CHECK(write_attr(gpu->driver_path, "mem_info_vram_used", "2147483648\n"));
@@ -437,15 +447,16 @@ static bool runtime_pm_pause(void) {
   CHECK(DYNAMIC_IS(&gpu->base, free_memory, 3221225472ULL));
   CHECK(DYNAMIC_IS(&gpu->base, gpu_temp, 60));
 
-  /* After the delay and its slack, the GPU is read again. */
-  gpu->last_device_read.tv_sec -= 7;
+  /* After the delay and its slack, the GPU is read again, and on every refresh
+     while it stays awake: something else holds it. */
+  gpu->pacing.last_read.tv_sec -= 7;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(DYNAMIC_IS(&gpu->base, used_memory, 2147483648ULL));
+  CHECK(gpu->pacing.awake_holds);
 
   /* A lit output keeps the GPU awake: no pause. */
   char connector[PATH_MAX];
-  CHECK(nouveau_make_path(connector, sizeof(connector), gpu->card_path, "card1-HDMI-A-1"));
-  CHECK(!mkdir(connector, 0700));
+  CHECK(make_connector(gpu, connector, sizeof(connector)));
   CHECK(write_attr(connector, "enabled", "enabled\n"));
   CHECK(write_attr(connector, "dpms", "On\n"));
   CHECK(write_attr(gpu->driver_path, "mem_info_vram_used", "3221225472\n"));
@@ -456,21 +467,22 @@ static bool runtime_pm_pause(void) {
   int lit_fd = gpu->drm_fd;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(gpu->drm_fd == lit_fd);
-  /* The output goes dark: the reads pause, and the node is closed while the
-     GPU is still active. The close restarts the autosuspend delay: the pause
-     restarts with it. */
+  /* The output goes dark once the hold of the read after the pause ended: the
+     reads pause, and the node is closed while the GPU is still active. The
+     close restarts the autosuspend delay: the pause restarts with it. */
   CHECK(write_attr(connector, "dpms", "Off\n"));
-  gpu->last_device_read.tv_sec -= 4;
-  nvtop_time before_close = gpu->last_device_read;
+  gpu->pacing.awake_holds = false;
+  gpu->pacing.last_read.tv_sec -= 4;
+  nvtop_time before_close = gpu->pacing.last_read;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(gpu->drm_fd < 0);
   CHECK(fcntl(lit_fd, F_GETFD) < 0);
   CHECK(DYNAMIC_IS(&gpu->base, used_memory, 3221225472ULL));
-  CHECK(nvtop_difftime_u64(before_close, gpu->last_device_read) >= UINT64_C(4000000000));
+  CHECK(nvtop_difftime_u64(before_close, gpu->pacing.last_read) >= UINT64_C(4000000000));
   /* 7 s after the read before the close, past its pause, but 3 s after the
      close: the GPU is still left alone. */
   CHECK(write_attr(gpu->driver_path, "mem_info_vram_used", "1073741824\n"));
-  gpu->last_device_read.tv_sec -= 3;
+  gpu->pacing.last_read.tv_sec -= 3;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(DYNAMIC_IS(&gpu->base, used_memory, 3221225472ULL));
 
@@ -500,18 +512,17 @@ static bool unmonitor_restarts_pause(void) {
   CHECK(write_attr(fixture.root, "renderD128", ""));
   snprintf(gpu->render_node, sizeof(gpu->render_node), "%s/renderD128", fixture.root);
   char connector[PATH_MAX];
-  CHECK(nouveau_make_path(connector, sizeof(connector), gpu->card_path, "card1-HDMI-A-1"));
-  CHECK(!mkdir(connector, 0700));
+  CHECK(make_connector(gpu, connector, sizeof(connector)));
   CHECK(write_attr(connector, "enabled", "enabled\n"));
   CHECK(write_attr(connector, "dpms", "On\n"));
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(gpu->have_device_read);
+  CHECK(gpu->pacing.started);
   CHECK(gpu->drm_fd >= 0);
 
   /* The output goes dark and the GPU is unmonitored 7 s after the last read,
      past its pause: the close starts a new one. */
   CHECK(write_attr(connector, "dpms", "Off\n"));
-  gpu->last_device_read.tv_sec -= 7;
+  gpu->pacing.last_read.tv_sec -= 7;
   gpuinfo_nouveau_set_monitored(&gpu->base, false);
   CHECK(gpu->drm_fd < 0);
   gpuinfo_nouveau_set_monitored(&gpu->base, true);
@@ -521,7 +532,7 @@ static bool unmonitor_restarts_pause(void) {
   CHECK(gpu->drm_fd < 0);
 
   /* After the delay and its slack from the close, the GPU is read again. */
-  gpu->last_device_read.tv_sec -= 7;
+  gpu->pacing.last_read.tv_sec -= 7;
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(DYNAMIC_IS(&gpu->base, used_memory, 2147483648ULL));
   remove_tree(fixture.root);
@@ -555,9 +566,7 @@ static bool render_node_from_sysfs(void) {
   CHECK(nouveau_make_path(path, sizeof(path), fixture.gpu.driver_path, "drm"));
   nouveau_find_render_node(fixture.gpu.driver_path, node, sizeof(node));
   CHECK(!node[0]);
-  CHECK(!mkdir(path, 0700));
-  CHECK(nouveau_make_path(node, sizeof(node), path, "card1"));
-  CHECK(!mkdir(node, 0700));
+  /* The fixture has drm/card1, without a render node */
   CHECK(nouveau_make_path(node, sizeof(node), path, "renderD129"));
   CHECK(!mkdir(node, 0700));
   nouveau_find_render_node(fixture.gpu.driver_path, node, sizeof(node));
@@ -676,22 +685,17 @@ static bool runtime_pm_disabled(void) {
   struct fixture fixture;
   CHECK(fixture_setup(&fixture));
   struct gpu_info_nouveau *gpu = &fixture.gpu;
-  unsigned delay_ms;
+  CHECK(write_attr(gpu->driver_path, "power/runtime_status", "active\n"));
   CHECK(write_attr(gpu->driver_path, "power/control", "auto\n"));
   CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "-1\n"));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_off);
-  CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "-2147483648\n"));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_off);
+  CHECK(!device_pm_read_status(gpu->sysfs_fd).can_suspend);
   CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "2000\n"));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_on);
-  CHECK(delay_ms == 2000);
+  CHECK(device_pm_read_status(gpu->sysfs_fd).can_suspend);
 
-  /* Runtime PM disabled for the device (e.g. a Tegra platform device) */
-  CHECK(write_attr(gpu->driver_path, "power/runtime_status", "unsupported\n"));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_off);
-  /* After a runtime PM error, the state of the GPU is unknown. */
+  /* Runtime PM disabled for the device (e.g. a Tegra platform device), or
+     stopped by an error */
   CHECK(write_attr(gpu->driver_path, "power/runtime_status", "error\n"));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_unknown);
+  CHECK(!device_pm_read_status(gpu->sysfs_fd).can_suspend);
   CHECK(write_attr(gpu->driver_path, "power/runtime_status", "unsupported\n"));
   CHECK(write_attr(fixture.root, "pstate", "AC: core 500 MHz memory 1000 MHz\n"));
   snprintf(gpu->pstate_path, sizeof(gpu->pstate_path), "%s/pstate", fixture.root);
@@ -702,29 +706,43 @@ static bool runtime_pm_disabled(void) {
   return true;
 }
 
-/* Clocks are not read while the runtime PM state is unknown. */
+/* Clocks are not read without an ioctl while runtime PM may suspend the GPU:
+   unless NVTOP can tell it cannot. The reads are still made at every refresh. */
 static bool pstate_unknown_runtime_pm(void) {
   struct fixture fixture;
   CHECK(fixture_setup(&fixture));
   struct gpu_info_nouveau *gpu = &fixture.gpu;
   CHECK(write_attr(fixture.root, "pstate", "AC: core 500 MHz memory 1000 MHz\n"));
   snprintf(gpu->pstate_path, sizeof(gpu->pstate_path), "%s/pstate", fixture.root);
+  /* No autosuspend delay, or one that cannot be read */
+  CHECK(write_attr(gpu->driver_path, "power/runtime_status", "active\n"));
   CHECK(write_attr(gpu->driver_path, "power/control", "auto\n"));
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(DYNAMIC_UNSET(&gpu->base, gpu_clock_speed));
-
-  /* An unknown delay still pauses the reads that wake the GPU. */
-  unsigned delay_ms = 0;
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_unknown);
-  CHECK(delay_ms == NOUVEAU_DEFAULT_AUTOSUSPEND_MS);
-
-  /* Without a power directory, the kernel has no runtime PM. */
+  CHECK(!device_pm_read_status(gpu->sysfs_fd).can_suspend);
+  CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "soon\n"));
+  gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
+  CHECK(DYNAMIC_UNSET(&gpu->base, gpu_clock_speed));
+  /* A negative delay prevents runtime suspend */
+  CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "-1\n"));
+  gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
+  CHECK(DYNAMIC_IS(&gpu->base, gpu_clock_speed, 500));
+  /* A power directory without control */
   char power[PATH_MAX];
   CHECK(nouveau_make_path(power, sizeof(power), gpu->driver_path, "power/control"));
   CHECK(!remove(power));
+  memset(&gpu->base.dynamic_info, 0, sizeof(gpu->base.dynamic_info));
+  gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
+  CHECK(DYNAMIC_UNSET(&gpu->base, gpu_clock_speed));
+
+  /* Without a power directory, the kernel has no runtime PM. */
+  const char *files[] = {"power/runtime_status", "power/autosuspend_delay_ms"};
+  for (unsigned i = 0; i < sizeof(files) / sizeof(*files); ++i) {
+    CHECK(nouveau_make_path(power, sizeof(power), gpu->driver_path, files[i]));
+    CHECK(!remove(power));
+  }
   CHECK(nouveau_make_path(power, sizeof(power), gpu->driver_path, "power"));
   CHECK(!rmdir(power));
-  CHECK(nouveau_runtime_pm(gpu, &delay_ms) == nouveau_runtime_pm_off);
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
   CHECK(DYNAMIC_IS(&gpu->base, gpu_clock_speed, 500));
   remove_tree(fixture.root);
@@ -746,7 +764,7 @@ static bool integrated_pause(void) {
   CHECK(write_attr(fixture.root, "pstate", "AC: core 500 MHz memory 1000 MHz\n"));
   snprintf(gpu->pstate_path, sizeof(gpu->pstate_path), "%s/pstate", fixture.root);
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(gpu->have_device_read);
+  CHECK(gpu->pacing.started);
   /* As the common code sets them from the processes */
   SET_GPUINFO_DYNAMIC(&gpu->base.dynamic_info, used_memory, 0);
   SET_GPUINFO_DYNAMIC(&gpu->base.dynamic_info, total_memory, 1024);
@@ -780,7 +798,7 @@ static bool node_open_only_when_needed(void) {
   gpu->vram_used_unsupported = true;
   /* A regular file stands in for the node: a successful open would be a read */
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(!gpu->have_device_read);
+  CHECK(!gpu->pacing.started);
   CHECK(gpu->drm_fd < 0);
   /* pstate without runtime PM needs no ioctl either. */
   CHECK(write_attr(fixture.root, "pstate", "AC: core 500 MHz memory 1000 MHz\n"));
@@ -794,16 +812,16 @@ static bool node_open_only_when_needed(void) {
   CHECK(write_attr(gpu->driver_path, "power/control", "auto\n"));
   CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "500\n"));
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(!gpu->have_device_read);
+  CHECK(!gpu->pacing.started);
   CHECK(DYNAMIC_UNSET(&gpu->base, gpu_clock_speed));
   CHECK(write_attr(gpu->driver_path, "power/autosuspend_delay_ms", "5000\n"));
   CHECK(write_attr(gpu->driver_path, "power_state", "D3hot\n"));
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(!gpu->have_device_read);
+  CHECK(!gpu->pacing.started);
   /* Otherwise an ioctl holds the GPU awake for pstate: the node is opened. */
   CHECK(write_attr(gpu->driver_path, "power_state", "D0\n"));
   gpuinfo_nouveau_refresh_dynamic_info(&gpu->base);
-  CHECK(gpu->have_device_read);
+  CHECK(gpu->pacing.started);
   CHECK(gpu->drm_fd < 0);
   remove_tree(fixture.root);
   return true;

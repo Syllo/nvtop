@@ -658,6 +658,7 @@ if(BUILD_TESTING AND NOUVEAU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(nouveauTests
     nouveauTests.c
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
