@@ -75,6 +75,14 @@ enum gpuinfo_static_info_valid {
 };
 
 #define MAX_DEVICE_NAME 128
+#define MAX_RESERVED_MEMORY_REGIONS 16
+#define MAX_RESERVED_MEMORY_REGION_NAME 32
+
+struct gpuinfo_reserved_memory_region {
+  unsigned id;
+  char name[MAX_RESERVED_MEMORY_REGION_NAME];
+  unsigned long long size;
+};
 
 // Metrics shown in the two auxiliary utilization bars. Zero preserves the
 // encode/decode display for backends that leave this field unset.
@@ -109,6 +117,8 @@ struct gpuinfo_static_info {
   bool encode_decode_shared; // Applies to the encode/decode auxiliary bars only
   bool memory_shared_with_host; // True if device memory is shared with the host (e.g. UMA)
   char memory_type[8];
+  unsigned reserved_memory_region_count;
+  struct gpuinfo_reserved_memory_region reserved_memory_regions[MAX_RESERVED_MEMORY_REGIONS];
   // Apple chassis metadata, populated by the macOS backend from the GPU's
   // IOPCIDevice. Other backends leave these invalid; do not read them unless
   // the matching *_valid bit is set. The PCI address itself goes through the
@@ -143,6 +153,7 @@ enum gpuinfo_dynamic_info_valid {
   gpuinfo_total_memory_valid,
   gpuinfo_free_memory_valid,
   gpuinfo_used_memory_valid,
+  gpuinfo_reserved_memory_valid,
   gpuinfo_system_total_memory_valid,
   gpuinfo_system_free_memory_valid,
   gpuinfo_pcie_link_gen_valid,
@@ -205,6 +216,7 @@ struct gpuinfo_dynamic_info {
   unsigned long long total_memory;    // Total memory (bytes)
   unsigned long long free_memory;     // Unallocated memory (bytes)
   unsigned long long used_memory;     // Allocated memory (bytes)
+  unsigned long long reserved_memory; // Memory kept by the driver or firmware (bytes), can be part of used_memory
   unsigned long long system_total_memory; // Total system memory (bytes)
   unsigned long long system_free_memory;  // System memory available for allocation (bytes)
   unsigned long long ecc_corrected;   // Total correctable ECC errors

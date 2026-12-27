@@ -743,6 +743,37 @@ static bool kfd_types(void) {
   return true;
 }
 
+static bool reserved_memory_regions(void) {
+  char valid[] = "list_num=2\n[0] id=1 (PRE_OS_DISP_FW) size=0x12000000 start=0x10000000\n"
+                 "[1] id=4294967295 (UNKNOWN) size=0x100000000 start=0x200000000\n";
+  struct gpuinfo_static_info info = {0};
+  FILE *file = fmemopen(valid, strlen(valid), "r");
+  CHECK(file);
+  amdgpu_read_reserved_memory_regions(file, &info);
+  fclose(file);
+  CHECK(info.reserved_memory_region_count == 2);
+  CHECK(info.reserved_memory_regions[0].id == 1 && info.reserved_memory_regions[0].size == 0x12000000);
+  CHECK(strcmp(info.reserved_memory_regions[0].name, "PRE_OS_DISP_FW") == 0);
+  CHECK(info.reserved_memory_regions[1].id == UINT32_MAX && info.reserved_memory_regions[1].size == 0x100000000ULL);
+  const char *invalid[] = {
+      "MEM_RESERVED_INFO table not available\n",
+      "list_num=0\n",
+      "list_num=17\n",
+      "list_num=2\n[0] id=1 (UNKNOWN) size=0x0 start=0x0\n",
+      "list_num=1\n[1] id=1 (UNKNOWN) size=0x0 start=0x0\n",
+      "list_num=1\n[0] id=4294967296 (UNKNOWN) size=0x0 start=0x0\n",
+      "list_num=1\n[0] id=1 (UNKNOWN) size=0x10000000000000000 start=0x0\n",
+  };
+  for (unsigned index = 0; index < sizeof(invalid) / sizeof(*invalid); ++index) {
+    file = fmemopen((void *)invalid[index], strlen(invalid[index]), "r");
+    CHECK(file);
+    amdgpu_read_reserved_memory_regions(file, &info);
+    fclose(file);
+    CHECK(info.reserved_memory_region_count == 0);
+  }
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -751,6 +782,7 @@ int main(int argc, char **argv) {
       {"fdinfo_types", fdinfo_types},
       {"kfd_types", kfd_types},
       {"pcie_bw_option", pcie_bw_option},
+      {"reserved_memory_regions", reserved_memory_regions},
       {"metrics_navi31_passthrough", metrics_navi31_passthrough},
       {"metrics_speeds", metrics_speeds},
       {"metrics_v1_0_layout", metrics_v1_0_layout},

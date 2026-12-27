@@ -173,6 +173,8 @@ All in bytes.
 | Key | Value |
 | --- | --- |
 | `mem_total`, `mem_used`, `mem_free` | the device memory. For devices sharing the system memory, `mem_used` is what processes allocated for the device, and `mem_total` that plus the system memory still available |
+| `mem_reserved` | the memory the driver or firmware keeps for itself, when the device reports it. It can already be part of `mem_used`, so do not add the two |
+| `mem_reserved_regions` | the memory areas the firmware reserves, when the device reports them: a list of objects with an `id`, a `name` and a `size`. The areas can overlap, so do not add them up |
 | `system_total_memory`, `system_free_memory` | the system memory, for the devices sharing it |
 
 ### PCIe
