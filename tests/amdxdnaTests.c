@@ -540,6 +540,43 @@ static bool firmware_utilization_retry_limit(void) {
   return true;
 }
 
+static bool firmware_respects_gpu_runtime_pm(void) {
+  static char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char power_dir[PATH_MAX];
+  CHECK(mkdtemp(root));
+  amd_npu_amdgpu_root = root;
+  const uint16_t activity = 42;
+  CHECK(add_gpu_metrics(root, "0000:03:00.0", 264, 3, 0, (const unsigned char *)&activity, 46, sizeof(activity)));
+  snprintf(power_dir, sizeof(power_dir), "%s/0000:03:00.0/power", root);
+  CHECK(mkdir(power_dir, 0755) == 0);
+  CHECK(write_file(power_dir, "runtime_status", "suspended\n"));
+  CHECK(write_file(power_dir, "control", "auto\n"));
+  amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry);
+  CHECK(write_file(power_dir, "runtime_status", "active\n"));
+  struct gpu_info_amd_npu npu = {0};
+  amd_npu_gpu_metrics_last_probe.tv_sec -= 5;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry && !amd_npu_gpu_metrics_retry);
+
+  CHECK(write_file(power_dir, "control", "on\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(amd_npu_gpu_metrics_fd == -1);
+  amd_npu_gpu_metrics_last_probe.tv_sec -= 5;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(amd_npu_gpu_metrics_fd >= 0 && amd_npu_gpu_directory >= 0);
+  CHECK(npu.base.gpu_util_rate_measured && npu.base.dynamic_info.gpu_util_rate == 42);
+  CHECK(write_file(power_dir, "control", "auto\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(!npu.base.gpu_util_rate_measured);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&npu.base.dynamic_info, gpu_util_rate));
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_directory == -1);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -557,6 +594,7 @@ int main(int argc, char **argv) {
       {"firmware_utilization_absent", firmware_utilization_absent},
       {"firmware_utilization_retry", firmware_utilization_retry},
       {"firmware_utilization_retry_limit", firmware_utilization_retry_limit},
+      {"firmware_respects_gpu_runtime_pm", firmware_respects_gpu_runtime_pm},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))

@@ -461,6 +461,12 @@ can freeze the display for a second. Enable it with `--amdgpu-pcie-bw`.
 The fan percentage follows the speed the fan spins at, when the GPU reports it,
 and the fan speed in RPM is shown when no percentage is available.
 
+NVTOP gives a discrete AMD GPU time to enter runtime suspend between hardware
+samples and skips hardware reads while the driver reports it asleep. Sensor
+readings can lag during this pause; process accounting and software memory
+counters still update. A display that keeps the GPU awake allows the normal
+refresh rate. Starting NVTOP can wake the GPU once during discovery.
+
 ### Intel
 
 Intel GPUs are supported through the `i915` and `xe` drivers. Process monitoring
@@ -523,9 +529,10 @@ The NPU only appears when `/dev/accel/accelN` can be opened (usually through
 membership in the `render` group). The processes using it are listed with the
 NPU memory they hold. NPU utilization, per process and for the device, requires
 Linux 7.4 or newer; earlier kernels show `N/A`. On Strix, Krackan and Strix
-Halo, the utilization of the device is also reported on earlier kernels, with
-its busiest column, along with the NPU power and frequency. Temperature is not
-reported.
+Halo, firmware also reports the device utilization on earlier kernels, with
+its busiest column, along with the NPU power and frequency. NVTOP only reads
+these firmware metrics when the APU graphics device cannot runtime-suspend.
+Temperature is not reported.
 
 ### NVIDIA
 

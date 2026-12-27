@@ -26,6 +26,7 @@
 #include "nvtop/device_discovery.h"
 #include "nvtop/extract_gpuinfo.h"
 #include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
+#include "nvtop/extract_gpuinfo_amdgpu_pm.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/time.h"
@@ -125,6 +126,14 @@ struct gpu_info_amdgpu {
   // identifies the GPU and matches the KFD node's drm_render_minor even with multiple GPUs.
   int render_minor;
   amdgpu_device_handle amdgpu_device;
+  int sysfs_fd;
+  bool have_max_clocks;
+  unsigned max_gpu_clock;
+  unsigned max_mem_clock;
+  bool have_hardware_sample;
+  bool sampled_hardware;
+  nvtop_time last_hardware_read;
+  struct gpuinfo_dynamic_info hardware_sample;
 
   // We poll the fan frequently enough and want to avoid the open/close overhead of the sysfs file
   FILE *fanSpeedFILE;   // FILE* for this device current fan speed
@@ -266,6 +275,14 @@ init_error_clean_exit:
   return false;
 }
 
+static void clear_amdgpu_process_cache(struct amdgpu_process_info_cache **cache) {
+  struct amdgpu_process_info_cache *entry, *tmp;
+  HASH_ITER(hh, *cache, entry, tmp) {
+    HASH_DEL(*cache, entry);
+    free(entry);
+  }
+}
+
 static void gpuinfo_amdgpu_shutdown(void) {
   for (unsigned i = 0; i < amdgpu_count; ++i) {
     struct gpu_info_amdgpu *gpu_info = &gpu_infos[i];
@@ -291,16 +308,15 @@ static void gpuinfo_amdgpu_shutdown(void) {
       fclose(gpu_info->powerCap);
     if (gpu_info->powerCapDefault)
       fclose(gpu_info->powerCapDefault);
+    if (gpu_info->sysfs_fd >= 0)
+      close(gpu_info->sysfs_fd);
     nvtop_device_unref(gpu_info->amdgpuDevice);
     nvtop_device_unref(gpu_info->hwmonDevice);
     _drmFreeVersion(gpu_info->drmVersion);
     _amdgpu_device_deinitialize(gpu_info->amdgpu_device);
-    // Clean the process cache
-    struct amdgpu_process_info_cache *cache_entry, *cache_tmp;
-    HASH_ITER(hh, gpu_info->last_update_process_cache, cache_entry, cache_tmp) {
-      HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
-      free(cache_entry);
-    }
+    close(gpu_info->fd);
+    clear_amdgpu_process_cache(&gpu_info->last_update_process_cache);
+    clear_amdgpu_process_cache(&gpu_info->current_update_process_cache);
   }
   free(gpu_infos);
   gpu_infos = NULL;
@@ -513,7 +529,8 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
     close(hwmonFD);
   }
 
-  int sysfsFD = open(devicePath, O_RDONLY);
+  int sysfsFD = open(devicePath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  gpu_info->sysfs_fd = sysfsFD;
   // Reading pcie_bw blocks for about a second in the amdgpu driver on older
   // GCN, Polaris, Vega and CDNA GPUs, so only open it when requested.
   gpu_info->PCIeBW = NULL;
@@ -544,8 +561,6 @@ static void initDeviceSysfsPaths(struct gpu_info_amdgpu *gpu_info) {
       close(reservedMemoryFD);
     }
   }
-
-  close(sysfsFD);
 }
 
 #define VENDOR_AMD 0x1002
@@ -679,12 +694,16 @@ static int readAttributeFromDevice(nvtop_device *dev, const char *sysAttr, const
 // The kernel bounds the table to a page; v1.8 takes 3872 bytes
 #define AMDGPU_GPU_METRICS_MAX_SIZE 4096
 
+#ifndef AMDGPU_READ_METRICS
+#define AMDGPU_READ_METRICS pread
+#endif
+
 // Reads the gpu_metrics table, returns its size, 0 if it is unavailable
 static size_t amdgpuReadGpuMetrics(struct gpu_info_amdgpu *gpu_info,
                                    unsigned char metrics[AMDGPU_GPU_METRICS_MAX_SIZE]) {
   if (gpu_info->gpuMetricsFD < 0)
     return 0;
-  ssize_t nread = pread(gpu_info->gpuMetricsFD, metrics, AMDGPU_GPU_METRICS_MAX_SIZE, 0);
+  ssize_t nread = AMDGPU_READ_METRICS(gpu_info->gpuMetricsFD, metrics, AMDGPU_GPU_METRICS_MAX_SIZE, 0);
   return nread > 0 ? (size_t)nread : 0;
 }
 
@@ -877,10 +896,14 @@ static bool gpuinfo_amdgpu_kfd_usage_info(const char *node_path, unsigned int *g
   return *cu_count > 0;
 }
 
+#ifndef AMDGPU_READ_KFD_OCCUPANCY
+#define AMDGPU_READ_KFD_OCCUPANCY readUnsignedFromFile
+#endif
+
 static bool gpuinfo_amdgpu_kfd_cu_occupancy(unsigned int gpu_id, pid_t pid, unsigned int *cu_occupancy) {
   char path[PATH_MAX];
   snprintf(path, sizeof(path), "/sys/class/kfd/kfd/proc/%d/stats_%u/cu_occupancy", (int)pid, gpu_id);
-  return readUnsignedFromFile(path, cu_occupancy);
+  return AMDGPU_READ_KFD_OCCUPANCY(path, cu_occupancy);
 }
 
 static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
@@ -899,6 +922,12 @@ static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
 
   if (libdrm_amdgpu_handle && _amdgpu_query_gpu_info)
     info_query_success = !_amdgpu_query_gpu_info(gpu_info->amdgpu_device, &info);
+
+  if (info_query_success) {
+    gpu_info->have_max_clocks = true;
+    gpu_info->max_gpu_clock = info.max_engine_clk / 1000;
+    gpu_info->max_mem_clock = info.max_memory_clk / 1000;
+  }
 
   /* check name again.
    * the previous name is from libdrm, which may not be the latest version.
@@ -1070,90 +1099,83 @@ static void gpuinfo_amdgpu_populate_static_info(struct gpu_info *_gpu_info) {
   }
 }
 
-static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
-  struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
-  struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
-  bool info_query_success = false;
-  struct amdgpu_gpu_info info;
+struct amdgpu_memory {
+  uint64_t total;
+  uint64_t used;
+};
+
+static bool amdgpu_read_memory_counter(int directory, const char *attribute, uint64_t *number) {
+  char value[32], *end;
+  if (!amdgpu_read_sysfs_line(directory, attribute, value, sizeof(value)) || value[0] < '0' || value[0] > '9')
+    return false;
+  errno = 0;
+  uintmax_t parsed = strtoumax(value, &end, 10);
+  if (errno || *end || parsed > UINT64_MAX)
+    return false;
+  *number = parsed;
+  return true;
+}
+
+static bool amdgpu_read_sysfs_memory(const struct gpu_info_amdgpu *gpu_info, struct amdgpu_memory *memory) {
+  int directory = gpu_info->sysfs_fd;
+  if (!amdgpu_read_memory_counter(directory, "mem_info_vram_total", &memory->total) ||
+      !amdgpu_read_memory_counter(directory, "mem_info_vram_used", &memory->used))
+    return false;
+  if (gpu_info->base.static_info.integrated_graphics) {
+    struct amdgpu_memory gtt;
+    if (!amdgpu_read_memory_counter(directory, "mem_info_gtt_total", &gtt.total) ||
+        !amdgpu_read_memory_counter(directory, "mem_info_gtt_used", &gtt.used) ||
+        gtt.total > UINT64_MAX - memory->total || gtt.used > UINT64_MAX - memory->used)
+      return false;
+    memory->total += gtt.total;
+    memory->used += gtt.used;
+  }
+  return true;
+}
+
+static void amdgpu_set_memory(struct gpuinfo_dynamic_info *dynamic_info, const struct amdgpu_memory *memory) {
+  uint64_t used = memory->used < memory->total ? memory->used : memory->total;
+  SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, memory->total);
+  SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, used);
+  SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, memory->total - used);
+  if (memory->total)
+    SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, (unsigned)(100.L * used / memory->total));
+  else
+    RESET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate);
+}
+
+static void amdgpu_read_drm_memory(struct gpu_info_amdgpu *gpu_info, struct gpuinfo_dynamic_info *dynamic_info) {
+  struct drm_amdgpu_memory_info info;
+  if (!libdrm_amdgpu_handle || !_amdgpu_query_info ||
+      _amdgpu_query_info(gpu_info->amdgpu_device, AMDGPU_INFO_MEMORY, sizeof(info), &info))
+    return;
+  struct amdgpu_memory memory = {info.vram.total_heap_size, info.vram.heap_usage};
+  if (gpu_info->base.static_info.integrated_graphics) {
+    memory.total += info.gtt.total_heap_size;
+    memory.used += info.gtt.heap_usage;
+  }
+  amdgpu_set_memory(dynamic_info, &memory);
+}
+
+static bool amdgpu_read_sensor(struct gpu_info_amdgpu *gpu_info, unsigned sensor, uint32_t *value) {
+  return libdrm_amdgpu_handle && _amdgpu_query_sensor_info &&
+         !_amdgpu_query_sensor_info(gpu_info->amdgpu_device, sensor, sizeof(*value), value);
+}
+
+static void amdgpu_read_hardware(struct gpu_info_amdgpu *gpu_info, struct gpuinfo_dynamic_info *dynamic_info,
+                                 bool have_sysfs_memory) {
   uint32_t out32;
-
-  RESET_ALL(dynamic_info->valid);
-
-  if (libdrm_amdgpu_handle && _amdgpu_query_gpu_info)
-    info_query_success = !_amdgpu_query_gpu_info(gpu_info->amdgpu_device, &info);
-
-  // GPU current speed
-  if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
-    last_libdrm_return_status =
-        _amdgpu_query_sensor_info(gpu_info->amdgpu_device, AMDGPU_INFO_SENSOR_GFX_SCLK, sizeof(out32), &out32);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
+  if (amdgpu_read_sensor(gpu_info, AMDGPU_INFO_SENSOR_GFX_SCLK, &out32))
     SET_GPUINFO_DYNAMIC(dynamic_info, gpu_clock_speed, out32);
-  }
-
-  // GPU max speed
-  if (info_query_success) {
-    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_clock_speed_max, info.max_engine_clk / 1000);
-  }
-
-  // Memory current speed
-  if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
-    last_libdrm_return_status =
-        _amdgpu_query_sensor_info(gpu_info->amdgpu_device, AMDGPU_INFO_SENSOR_GFX_MCLK, sizeof(out32), &out32);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
+  if (amdgpu_read_sensor(gpu_info, AMDGPU_INFO_SENSOR_GFX_MCLK, &out32))
     SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed, out32);
-  }
-
-  // Memory max speed
-  if (info_query_success) {
-    SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, info.max_memory_clk / 1000);
-  }
-
-  // Load
-  if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
-    last_libdrm_return_status =
-        _amdgpu_query_sensor_info(gpu_info->amdgpu_device, AMDGPU_INFO_SENSOR_GPU_LOAD, sizeof(out32), &out32);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
+  if (amdgpu_read_sensor(gpu_info, AMDGPU_INFO_SENSOR_GPU_LOAD, &out32))
     SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, out32);
-  }
-
-  // Memory usage
-  struct drm_amdgpu_memory_info memory_info;
-  if (libdrm_amdgpu_handle && _amdgpu_query_info)
-    last_libdrm_return_status =
-        _amdgpu_query_info(gpu_info->amdgpu_device, AMDGPU_INFO_MEMORY, sizeof(memory_info), &memory_info);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
-    if (gpu_info->base.static_info.integrated_graphics) {
-      SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, memory_info.vram.total_heap_size + memory_info.gtt.total_heap_size);
-      SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, memory_info.vram.heap_usage + memory_info.gtt.heap_usage);
-      SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, memory_info.vram.total_heap_size + memory_info.gtt.total_heap_size - dynamic_info->used_memory);
-    } else {
-      SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, memory_info.vram.total_heap_size);
-      SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, memory_info.vram.heap_usage);
-      SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, memory_info.vram.total_heap_size - memory_info.vram.heap_usage);
-    }
-    SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate,
-                        (dynamic_info->total_memory - dynamic_info->free_memory) * 100 / dynamic_info->total_memory);
-  }
-
-  // GPU temperature
-  if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
-    last_libdrm_return_status =
-        _amdgpu_query_sensor_info(gpu_info->amdgpu_device, AMDGPU_INFO_SENSOR_GPU_TEMP, sizeof(out32), &out32);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
+  if (!have_sysfs_memory)
+    amdgpu_read_drm_memory(gpu_info, dynamic_info);
+  if (amdgpu_read_sensor(gpu_info, AMDGPU_INFO_SENSOR_GPU_TEMP, &out32) ||
+      rewindAndReadPattern(gpu_info->tempSensorFILE, "%u", &out32) == 1)
     SET_GPUINFO_DYNAMIC(dynamic_info, gpu_temp, out32 / 1000);
-  } else if (rewindAndReadPattern(gpu_info->tempSensorFILE, "%u", &out32) == 1) {
-    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_temp, out32 / 1000);
-  }
 
   // Hotspot temperature, only available through hwmon
   if (rewindAndReadPattern(gpu_info->hotspotTempFILE, "%u", &out32) == 1)
@@ -1182,14 +1204,8 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fanRPM);
 
   // Device power usage
-  if (libdrm_amdgpu_handle && _amdgpu_query_sensor_info)
-    last_libdrm_return_status =
-        _amdgpu_query_sensor_info(gpu_info->amdgpu_device, AMDGPU_INFO_SENSOR_GPU_AVG_POWER, sizeof(out32), &out32);
-  else
-    last_libdrm_return_status = 1;
-  if (!last_libdrm_return_status) {
+  if (amdgpu_read_sensor(gpu_info, AMDGPU_INFO_SENSOR_GPU_AVG_POWER, &out32))
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, out32 * 1000);
-  }
 
   unsigned char gpu_metrics[AMDGPU_GPU_METRICS_MAX_SIZE];
   size_t gpu_metrics_size = amdgpuReadGpuMetrics(gpu_info, gpu_metrics);
@@ -1197,7 +1213,8 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   // The PCI tree of a virtual machine does not contain the link of the card to the host, only emulated ports, but the
   // firmware reports it: it bounds the link as well.
   nvtop_pcie_link curr_link_characteristics, firmware_link;
-  bool link_valid = nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics) >= 0;
+  bool link_valid =
+      gpu_info->amdgpuDevice && nvtop_device_current_pcie_link(gpu_info->amdgpuDevice, &curr_link_characteristics) >= 0;
   if (amdgpu_gpu_metrics_pcie_link(gpu_metrics, gpu_metrics_size, &firmware_link)) {
     if (!link_valid || firmware_link.speed < curr_link_characteristics.speed)
       curr_link_characteristics.speed = firmware_link.speed;
@@ -1314,6 +1331,117 @@ static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 
   if (havePowerCap && !gfx_power_shown) {
     SET_GPUINFO_DYNAMIC(dynamic_info, power_draw_max, powerCap / 1000);
+  }
+}
+
+static DIR *amdgpu_open_sysfs_directory(int directory, const char *name) {
+  int fd = openat(directory, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0)
+    return NULL;
+  DIR *dir = fdopendir(fd);
+  if (!dir)
+    close(fd);
+  return dir;
+}
+
+static bool amdgpu_card_has_active_display(int drm_fd, const char *card_name) {
+  DIR *card = amdgpu_open_sysfs_directory(drm_fd, card_name);
+  if (!card)
+    return false;
+  int card_fd = dirfd(card);
+
+  size_t card_name_len = strlen(card_name);
+  bool active = false;
+  struct dirent *entry;
+  while (!active && (entry = readdir(card))) {
+    if (strncmp(entry->d_name, card_name, card_name_len) || entry->d_name[card_name_len] != '-')
+      continue;
+    int connector = openat(card_fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (connector < 0)
+      continue;
+    char value[16];
+    active = amdgpu_read_sysfs_line(connector, "enabled", value, sizeof(value)) && !strcmp(value, "enabled") &&
+             amdgpu_read_sysfs_line(connector, "dpms", value, sizeof(value)) && !strcmp(value, "On");
+    close(connector);
+  }
+  closedir(card);
+  return active;
+}
+
+static bool amdgpu_display_blocks_suspend(const struct gpu_info_amdgpu *gpu_info) {
+  DIR *drm = amdgpu_open_sysfs_directory(gpu_info->sysfs_fd, "drm");
+  if (!drm)
+    return false;
+  bool active = false;
+  struct dirent *entry;
+  while (!active && (entry = readdir(drm))) {
+    const char *name = entry->d_name;
+    if (!strncmp(name, "card", 4) && name[4] && !name[4 + strspn(name + 4, "0123456789")])
+      active = amdgpu_card_has_active_display(dirfd(drm), name);
+  }
+  closedir(drm);
+  return active;
+}
+
+#ifndef AMDGPU_GET_TIME
+#define AMDGPU_GET_TIME nvtop_get_current_time
+#endif
+
+static bool amdgpu_sample_due(const struct gpu_info_amdgpu *gpu_info, struct amdgpu_pm_status pm) {
+  if (!pm.can_suspend || !gpu_info->have_hardware_sample)
+    return true;
+  nvtop_time now;
+  AMDGPU_GET_TIME(&now);
+  uint64_t quiet_ns = ((uint64_t)pm.delay_ms + pm.delay_ms / 4 + 200) * UINT64_C(1000000);
+  return nvtop_difftime_u64(gpu_info->last_hardware_read, now) >= quiet_ns || amdgpu_display_blocks_suspend(gpu_info);
+}
+
+static void gpuinfo_amdgpu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
+  struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
+  struct gpuinfo_dynamic_info *dynamic_info = &_gpu_info->dynamic_info;
+  struct amdgpu_memory memory;
+  bool have_sysfs_memory = amdgpu_read_sysfs_memory(gpu_info, &memory);
+  struct amdgpu_pm_status pm = amdgpu_read_runtime_pm(gpu_info->sysfs_fd);
+  bool sample_due = pm.state == amdgpu_pm_active && amdgpu_sample_due(gpu_info, pm);
+  if (sample_due)
+    pm.state = amdgpu_read_pm_state(gpu_info->sysfs_fd);
+
+  _gpu_info->runtime_state = gpu_runtime_state_running;
+  if (pm.state == amdgpu_pm_suspended)
+    _gpu_info->runtime_state = gpu_runtime_state_suspended;
+  else if (pm.state == amdgpu_pm_suspending)
+    _gpu_info->runtime_state = gpu_runtime_state_suspending;
+  _gpu_info->device_reads_skipped = pm.state != amdgpu_pm_active;
+  _gpu_info->gpu_util_rate_measured = pm.state == amdgpu_pm_suspended;
+  gpu_info->sampled_hardware = false;
+  *dynamic_info = (struct gpuinfo_dynamic_info){0};
+
+  if (pm.state != amdgpu_pm_active) {
+    gpu_info->have_hardware_sample = false;
+    clear_amdgpu_process_cache(&gpu_info->last_update_process_cache);
+    clear_amdgpu_process_cache(&gpu_info->current_update_process_cache);
+    if (pm.state == amdgpu_pm_suspended)
+      SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, 0);
+  } else if (sample_due) {
+    amdgpu_read_hardware(gpu_info, dynamic_info, have_sysfs_memory);
+    AMDGPU_GET_TIME(&gpu_info->last_hardware_read);
+    gpu_info->hardware_sample = *dynamic_info;
+    gpu_info->have_hardware_sample = true;
+    gpu_info->sampled_hardware = true;
+  } else {
+    *dynamic_info = gpu_info->hardware_sample;
+    RESET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, encoder_rate);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, encoder_busiest_engine_rate);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, decoder_rate);
+    RESET_GPUINFO_DYNAMIC(dynamic_info, decoder_busiest_engine_rate);
+  }
+
+  if (have_sysfs_memory)
+    amdgpu_set_memory(dynamic_info, &memory);
+  if (gpu_info->have_max_clocks) {
+    SET_GPUINFO_DYNAMIC(dynamic_info, gpu_clock_speed_max, gpu_info->max_gpu_clock);
+    SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, gpu_info->max_mem_clock);
   }
 }
 
@@ -1571,14 +1699,7 @@ parse_fdinfo_exit:
 }
 
 static void swap_process_cache_for_next_update(struct gpu_info_amdgpu *gpu_info) {
-  // Free old cache data and set the cache for the next update
-  if (gpu_info->last_update_process_cache) {
-    struct amdgpu_process_info_cache *cache_entry, *tmp;
-    HASH_ITER(hh, gpu_info->last_update_process_cache, cache_entry, tmp) {
-      HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
-      free(cache_entry);
-    }
-  }
+  clear_amdgpu_process_cache(&gpu_info->last_update_process_cache);
   gpu_info->last_update_process_cache = gpu_info->current_update_process_cache;
   gpu_info->current_update_process_cache = NULL;
 }
@@ -1595,13 +1716,16 @@ static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {
   // for us. This avoids going through /proc multiple times per update for multiple GPUs.
   struct gpu_info_amdgpu *gpu_info = container_of(_gpu_info, struct gpu_info_amdgpu, base);
   swap_process_cache_for_next_update(gpu_info);
+  bool sampled_hardware = gpu_info->sampled_hardware;
+  gpu_info->sampled_hardware = false;
 
   // DRM contexts (OpenGL, Vulkan, OpenCL) are already accounted for by the
   // fdinfo engine counters above. KFD (HSA/ROCm) queues are the AMD compute
   // queues and are not tracked by the amdgpu context manager, so their work
   // never shows up there; use the per-process KFD compute unit occupancy to
   // account for it.
-  if (gpu_info->kfd_gpu_id == 0 || gpu_info->kfd_cu_count == 0)
+  if (!sampled_hardware || gpu_info->kfd_gpu_id == 0 || gpu_info->kfd_cu_count == 0 || !_gpu_info->processes_count ||
+      amdgpu_read_pm_state(gpu_info->sysfs_fd) != amdgpu_pm_active)
     return;
 
   for (unsigned i = 0; i < _gpu_info->processes_count; ++i) {
@@ -1623,4 +1747,5 @@ static void gpuinfo_amdgpu_get_running_processes(struct gpu_info *_gpu_info) {
 
     process->type = kfd_process_type(process->type);
   }
+  AMDGPU_GET_TIME(&gpu_info->last_hardware_read);
 }
