@@ -654,6 +654,16 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
       unsigned val = strtoul(hwmon_fan, NULL, 10);
       SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, val);
     }
+    const char *hwmon_pwm;
+    if (nvtop_device_get_sysattr_value(hwmon_dev_noncached, "pwm1", &hwmon_pwm) >= 0) {
+      char *end = NULL;
+      unsigned long val = strtoul(hwmon_pwm, &end, 10);
+      if (end != hwmon_pwm) {
+        if (val > 255)
+          val = 255;
+        SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, (unsigned)((val * 100 + 127) / 255));
+      }
+    }
 
     unsigned temp;
     if (read_hwmon_temp(hwmon_dev_noncached, gpu_info->gpu_temp_sensor, "input", &temp))
