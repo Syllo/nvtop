@@ -264,6 +264,8 @@ static bool fixture_setup(struct fixture *fixture) {
     return false;
   struct gpu_info_nouveau *gpu = &fixture->gpu;
   gpu->drm_fd = -1;
+  /* Past the hold at the start of nvtop */
+  gpu->pacing.past_start = true;
   snprintf(gpu->driver_path, sizeof(gpu->driver_path), "%s/pci", fixture->root);
   snprintf(gpu->hwmon_path, sizeof(gpu->hwmon_path), "%s/hwmon", fixture->root);
   snprintf(gpu->card_path, sizeof(gpu->card_path), "%s/card1", fixture->root);

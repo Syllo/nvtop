@@ -258,6 +258,8 @@ static void init_gpu(void) {
   gpu.card_fd = 17;
   make_pci_root();
   gpu.sysfs_fd = pci_fd;
+  // Past the hold at the start of nvtop
+  gpu.pacing.past_start = true;
   for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++)
     connectors[i].enabled = connectors[i].dpms = NULL;
   sample_time = (nvtop_time){100, 0};

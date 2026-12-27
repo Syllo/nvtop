@@ -75,7 +75,8 @@ static bool fixture_init(struct fixture *fixture) {
   CHECK(write_attribute(fixture->directory, "power/runtime_status", "active\n"));
   CHECK(write_attribute(fixture->directory, "power/control", "auto\n"));
   CHECK(write_attribute(fixture->directory, "power/autosuspend_delay_ms", "1000\n"));
-  fixture->pacing = (struct device_pm_pacing){0};
+  // Past the hold at the start of nvtop (see startup_hold)
+  fixture->pacing = (struct device_pm_pacing){.past_start = true};
   device_pm_set_policy((struct device_pm_policy){true, DEVICE_PM_DEFAULT_HOLD_S});
   return true;
 }
@@ -291,6 +292,28 @@ static bool suspended_after_quiet_period(void) {
   return true;
 }
 
+// Discovery woke the devices when nvtop started: an awake one is read for the
+// hold, then paced. One asleep is left asleep, and paced from its first read.
+static bool startup_hold(void) {
+  struct fixture fixture;
+  CHECK(fixture_init(&fixture));
+  fixture.pacing = (struct device_pm_pacing){0};
+  CHECK(pace(&fixture, at(0, 0), 0) == device_pm_read);
+  CHECK(fixture.pacing.busy_holds);
+  CHECK(pace(&fixture, at(0, 100), 0) == device_pm_read);
+  CHECK(pace(&fixture, at(29, 900), 0) == device_pm_read);
+  CHECK(pace(&fixture, at(30, 100), 0) == device_pm_pause);
+
+  fixture.pacing = (struct device_pm_pacing){0};
+  CHECK(write_attribute(fixture.directory, "power/runtime_status", "suspended\n"));
+  CHECK(pace(&fixture, at(40, 0), 0) == device_pm_asleep);
+  CHECK(write_attribute(fixture.directory, "power/runtime_status", "active\n"));
+  CHECK(pace(&fixture, at(50, 0), 0) == device_pm_read);
+  CHECK(pace(&fixture, at(50, 100), 0) == device_pm_pause && !fixture.pacing.busy_holds);
+  fixture_finish(&fixture);
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -301,6 +324,7 @@ int main(int argc, char **argv) {
       {"need_sample", need_sample},       {"display_on", display_on},
       {"cannot_suspend", cannot_suspend}, {"sleep_disabled", sleep_disabled},
       {"hold_policy", hold_policy},       {"suspended_after_quiet_period", suspended_after_quiet_period},
+      {"startup_hold", startup_hold},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))

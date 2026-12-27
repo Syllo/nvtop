@@ -183,11 +183,16 @@ enum device_pm_decision device_pm_pace(struct device_pm_pacing *pacing, int devi
                                        unsigned hints, enum device_pm_state *state) {
   struct device_pm_status pm = device_pm_read_status(device_directory);
   *state = pm.state;
+  // Discovery woke the device when nvtop started: it is read for the hold, as
+  // a busy one, so that the first refreshes and snapshots are complete. One
+  // asleep then is left asleep.
+  bool starting = !pacing->past_start;
+  pacing->past_start = true;
   if (pm.state != device_pm_active) {
     device_pm_reset(pacing);
     return device_pm_asleep;
   }
-  if (hints & device_pm_busy) {
+  if ((hints & device_pm_busy) || starting) {
     pacing->busy_holds = true;
     pacing->last_busy = now;
   }

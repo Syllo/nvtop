@@ -282,7 +282,7 @@ if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_property(TARGET deviceRuntimePmTests PROPERTY C_STANDARD 11)
   add_sanitizers(deviceRuntimePmTests)
   foreach(test_case default_policy idle_pause busy_hold awake_hold need_sample display_on cannot_suspend
-                    sleep_disabled hold_policy suspended_after_quiet_period)
+                    sleep_disabled hold_policy suspended_after_quiet_period startup_hold)
     add_test(NAME DeviceRuntimePm.${test_case} COMMAND deviceRuntimePmTests ${test_case})
   endforeach()
 
@@ -726,7 +726,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     metrics_clocks_dgpu metrics_clocks_mi300 metrics_clocks_apu metrics_gfx_power
                     metrics_dram_throughput metrics_npu fdinfo_types kfd_types pcie_bw_option reserved_memory_regions
                     runtime_pm_quiet_period runtime_pm_busy runtime_pm_hardware_busy runtime_pm_held_awake runtime_pm_suspend
-                    runtime_pm_always_active runtime_pm_suspend_before_sample)
+                    runtime_pm_always_active runtime_pm_suspend_before_sample runtime_pm_startup_hold)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()

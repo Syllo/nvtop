@@ -557,12 +557,17 @@ static bool firmware_respects_gpu_runtime_pm(void) {
   amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
   CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry);
 
-  // Found once the device is awake, and not read again while nothing keeps it awake
+  // Found once the device is awake, and read for the hold that follows, as the
+  // devices are when nvtop starts
   CHECK(write_file(power_dir, "runtime_status", "active\n"));
   struct gpu_info_amd_npu npu = {0};
   amd_npu_gpu_metrics_last_probe.tv_sec -= 5;
   gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
   CHECK(amd_npu_gpu_metrics_fd >= 0 && amd_npu_gpu_directory >= 0);
+  CHECK(npu.base.gpu_util_rate_measured && amd_npu_gpu_metrics_pacing.busy_holds);
+  // Then not read again while nothing keeps it awake
+  amd_npu_gpu_metrics_pacing.busy_holds = false;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
   CHECK(!npu.base.gpu_util_rate_measured);
 
   // Cannot suspend

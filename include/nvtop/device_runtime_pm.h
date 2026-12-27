@@ -61,6 +61,7 @@ struct device_pm_policy device_pm_get_policy(void);
 
 // The pacing of a device, zero-initialized
 struct device_pm_pacing {
+  bool past_start; // The device was paced since nvtop started
   bool started;
   nvtop_time last_read;
   bool busy_holds; // The device was in use less than the hold ago

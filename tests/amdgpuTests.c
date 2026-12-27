@@ -857,7 +857,9 @@ static bool pm_test_init(struct pm_test_fixture *fixture) {
   CHECK(directory >= 0);
   fixture->metrics = tmpfile();
   CHECK(fixture->metrics);
-  fixture->gpu = (struct gpu_info_amdgpu){.sysfs_fd = directory,
+  // Past the hold at the start of nvtop
+  fixture->gpu = (struct gpu_info_amdgpu){.pacing = {.past_start = true},
+                                          .sysfs_fd = directory,
                                           .fanHwmonFD = -1,
                                           .gpuMetricsFD = fileno(fixture->metrics),
                                           .have_max_clocks = true,
@@ -1237,6 +1239,24 @@ static bool runtime_pm_always_active(void) {
   return true;
 }
 
+// nvtop -s reads the GPU twice, 100 ms apart, and shows the second read: right
+// after nvtop starts, it is a hardware sample too
+static bool runtime_pm_startup_hold(void) {
+  struct pm_test_fixture fixture;
+  CHECK(pm_test_init(&fixture));
+  struct gpu_info_amdgpu *gpu = &fixture.gpu;
+  gpu->pacing = (struct device_pm_pacing){0};
+  pm_test_now = (nvtop_time){0, 0};
+  unsigned reads = pm_test_drm_sensor_reads, metrics_reads = pm_test_metrics_reads;
+  gpuinfo_amdgpu_refresh_dynamic_info(&gpu->base);
+  pm_test_now.tv_nsec = 100000000;
+  gpuinfo_amdgpu_refresh_dynamic_info(&gpu->base);
+  CHECK(pm_test_drm_sensor_reads == reads + 10 && pm_test_metrics_reads == metrics_reads + 2);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu->base.dynamic_info, gpu_util_rate));
+  pm_test_finish(&fixture);
+  return true;
+}
+
 // The GPU suspended since the last refresh: it is not read. The check of a
 // device suspending right after its quiet period is in deviceRuntimePmTests.
 static bool runtime_pm_suspend_before_sample(void) {
@@ -1273,6 +1293,7 @@ int main(int argc, char **argv) {
       {"runtime_pm_suspend", runtime_pm_suspend},
       {"runtime_pm_always_active", runtime_pm_always_active},
       {"runtime_pm_suspend_before_sample", runtime_pm_suspend_before_sample},
+      {"runtime_pm_startup_hold", runtime_pm_startup_hold},
       {"metrics_navi31_passthrough", metrics_navi31_passthrough},
       {"metrics_speeds", metrics_speeds},
       {"metrics_v1_0_layout", metrics_v1_0_layout},
