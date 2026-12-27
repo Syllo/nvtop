@@ -20,11 +20,13 @@
  */
 
 #include "nvtop/interface_setup_win.h"
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/interface.h"
 #include "nvtop/interface_internal_common.h"
 #include "nvtop/interface_options.h"
 #include "nvtop/interface_ring_buffer.h"
 #include "nvtop/plot.h"
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +56,8 @@ enum setup_general_options {
   setup_general_show_hostname,
   setup_general_mouse_support,
   setup_general_hide_function_bar,
+  setup_general_let_devices_sleep,
+  setup_general_sleep_after,
   setup_general_options_count
 };
 
@@ -65,7 +69,9 @@ static const char *setup_general_option_description[setup_general_options_count]
     "Hide plots",
     "Show the hostname",
     "Mouse support (Shift and drag to select text)",
-    "Hide main function bar"};
+    "Hide main function bar",
+    "Let idle devices sleep",
+    "Sleep after inactivity (seconds)"};
 
 // Header Options
 
@@ -539,6 +545,67 @@ static void draw_setup_general_checkbox(struct nvtop_interface *interface, enum 
     mvwchgat(interface->setup_win.single, row, 0, 3, A_STANDOUT, cyan_color, NULL);
 }
 
+// The values + and - step through for the seconds before an idle device sleeps
+static const unsigned setup_sleep_after_steps[] = {10, 30, 60, 120, 300};
+
+// The next value of the steps above seconds (up) or below it, seconds itself
+// past the last one: a value typed between two steps goes to one of them
+static unsigned setup_sleep_after_step(unsigned seconds, bool up) {
+  for (size_t i = 0; i < ARRAY_SIZE(setup_sleep_after_steps); ++i) {
+    unsigned step = setup_sleep_after_steps[up ? i : ARRAY_SIZE(setup_sleep_after_steps) - 1 - i];
+    if (up ? step > seconds : step < seconds)
+      return step;
+  }
+  return seconds;
+}
+
+static bool setup_editing_sleep_after(const struct setup_window *setup) {
+  return setup->editing_text && setup->selected_section == setup_general_selected;
+}
+
+// "[  30] Sleep after inactivity (seconds)", the value typed in while edited,
+// and a dimmed "[ off]" while idle devices are not let to sleep
+static void draw_setup_sleep_after(struct nvtop_interface *interface) {
+  struct setup_window *setup = &interface->setup_win;
+  WINDOW *window = setup->single;
+  int row = setup_option_row(interface, setup_general_sleep_after);
+  if (!setup_row_shown(window, 1, row) || !setup_move_to_option(interface, window, row, 0, setup_general_sleep_after))
+    return;
+  int value_width = 6;
+  if (setup_editing_sleep_after(setup)) {
+    // Up to four digits and the cursor
+    waddch(window, '[');
+    interface_draw_text_entry(window, setup->text_edit, &setup->text_position, 5);
+    waddch(window, ']');
+    value_width = 7;
+  } else if (interface->options.let_devices_sleep) {
+    wprintw(window, "[%4u]", interface->options.sleep_after);
+  } else {
+    wattr_set(window, A_DIM, 0, NULL);
+    waddstr(window, "[ off]");
+    wstandend(window);
+  }
+  int available = getmaxx(window) - getcurx(window);
+  if (available > 1) {
+    waddch(window, ' ');
+    waddnstr(window, setup_general_option_description[setup_general_sleep_after], available - 1);
+  }
+  if (setup->indentation_level == 1 && setup->options_selected[0] == setup_general_sleep_after &&
+      !setup_editing_sleep_after(setup))
+    mvwchgat(window, row, 0, value_width, interface->options.let_devices_sleep ? A_STANDOUT : A_STANDOUT | A_DIM,
+             cyan_color, NULL);
+  int hint_row = setup_general_options_count + 2;
+  if (setup_editing_sleep_after(setup) && getmaxy(window) > hint_row) {
+    if (setup->text_invalid)
+      wattr_set(window, A_NORMAL, red_color, NULL);
+    char hint[64];
+    snprintf(hint, sizeof(hint), "%s%u to %u seconds.", setup->text_invalid ? "Invalid value: use " : "From ",
+             DEVICE_PM_MIN_HOLD_S, DEVICE_PM_MAX_HOLD_S);
+    mvwaddnstr(window, hint_row, 0, hint, getmaxx(window) - 1);
+    wstandend(window);
+  }
+}
+
 static void draw_setup_window_general(struct nvtop_interface *interface) {
   if (interface->setup_win.indentation_level > 1)
     interface->setup_win.indentation_level = 1;
@@ -596,6 +663,8 @@ static void draw_setup_window_general(struct nvtop_interface *interface) {
   draw_setup_general_checkbox(interface, setup_general_show_hostname, interface->options.show_hostname);
   draw_setup_general_checkbox(interface, setup_general_mouse_support, interface->options.mouse_support);
   draw_setup_general_checkbox(interface, setup_general_hide_function_bar, interface->options.hide_function_bar);
+  draw_setup_general_checkbox(interface, setup_general_let_devices_sleep, interface->options.let_devices_sleep);
+  draw_setup_sleep_after(interface);
 
   wnoutrefresh(interface->setup_win.single);
 }
@@ -1316,7 +1385,10 @@ void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
   if (interface->setup_win.editing_text) {
     if (interface->setup_win.text_invalid) {
       wattr_set(window, A_NORMAL, red_color, NULL);
-      waddnstr(window, interface->setup_win.text_option == setup_proc_list_hide_users ? "Invalid list. " : "Invalid name. ",
+      waddnstr(window,
+               setup_editing_sleep_after(&interface->setup_win)                 ? "Invalid value. "
+               : interface->setup_win.text_option == setup_proc_list_hide_users ? "Invalid list. "
+                                                                                : "Invalid name. ",
                getmaxx(window) - 1);
       wstandend(window);
     }
@@ -1337,13 +1409,18 @@ void draw_setup_window_shortcuts(struct nvtop_interface *interface) {
     int start = getcurx(window);
     wprintw(window, "%s: ", setup_window_shortcuts[i]);
     wattr_set(window, A_NORMAL, cyan_color, NULL);
-    bool edit_users = i == 0 && interface->setup_win.selected_section == setup_process_list_selected &&
-                      interface->setup_win.indentation_level == 1 &&
-                      proc_list_is_text_option(interface->setup_win.options_selected[0]);
+    unsigned selected = interface->setup_win.options_selected[0];
+    bool edit_text =
+        i == 0 && interface->setup_win.indentation_level == 1 &&
+        ((interface->setup_win.selected_section == setup_process_list_selected && proc_list_is_text_option(selected)) ||
+         (interface->setup_win.selected_section == setup_general_selected && selected == setup_general_sleep_after &&
+          interface->options.let_devices_sleep));
     enum process_field sort_field;
     bool sort_priority = i == 3 && selected_sort_by_field(interface, &sort_field);
     wprintw(window, "%s ",
-            edit_users ? "Edit" : sort_priority ? "Raise/Lower Priority" : setup_window_shortcut_description[i]);
+            edit_text       ? "Edit"
+            : sort_priority ? "Raise/Lower Priority"
+                            : setup_window_shortcut_description[i]);
     wstandend(window);
     // Up to the description, without the space after it
     if (setup_window_shortcut_keys[i] != ERR)
@@ -1378,8 +1455,38 @@ void draw_setup_window(unsigned devices_count, struct list_head *devices, struct
   }
 }
 
+// The seconds typed in for the inactivity before an idle device sleeps
+static void handle_sleep_after_input(int key, struct nvtop_interface *interface) {
+  struct setup_window *setup = &interface->setup_win;
+  switch (key) {
+  case '\n':
+  case KEY_ENTER:
+  case 27: {
+    char *end;
+    unsigned long seconds = strtoul(setup->text_edit, &end, 10);
+    setup->text_invalid = !isdigit((unsigned char)setup->text_edit[0]) || *end || seconds < DEVICE_PM_MIN_HOLD_S ||
+                          seconds > DEVICE_PM_MAX_HOLD_S;
+    if (setup->text_invalid)
+      break;
+    interface->options.sleep_after = (unsigned)seconds;
+    setup->editing_text = false;
+  } break;
+  default:
+    // Digits only, as many as the largest value has
+    if (key >= ' ' && key < 127 && !isdigit(key))
+      break;
+    if (interface_edit_text(setup->text_edit, 5, &setup->text_position, key))
+      setup->text_invalid = false;
+    break;
+  }
+}
+
 static void handle_text_option_input(int key, struct nvtop_interface *interface) {
   struct setup_window *setup = &interface->setup_win;
+  if (setup_editing_sleep_after(setup)) {
+    handle_sleep_after_input(key, interface);
+    return;
+  }
   switch (key) {
   case '\n':
   case KEY_ENTER:
@@ -1492,6 +1599,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.update_interval_edited = true;
           }
         }
+        if (interface->setup_win.options_selected[0] == setup_general_sleep_after &&
+            interface->options.let_devices_sleep)
+          interface->options.sleep_after = setup_sleep_after_step(interface->options.sleep_after, true);
       }
       // Header options
       if (interface->setup_win.selected_section == setup_header_selected) {
@@ -1519,6 +1629,9 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
             interface->options.update_interval_edited = true;
           }
         }
+        if (interface->setup_win.options_selected[0] == setup_general_sleep_after &&
+            interface->options.let_devices_sleep)
+          interface->options.sleep_after = setup_sleep_after_step(interface->options.sleep_after, false);
       }
       // Header options
       if (interface->setup_win.selected_section == setup_header_selected) {
@@ -1551,7 +1664,15 @@ void handle_setup_win_keypress(int keyId, struct nvtop_interface *interface) {
         if (interface->setup_win.options_selected[0] == setup_general_color) {
           interface->options.use_color = !interface->options.use_color;
         }
-        if (interface->setup_win.options_selected[0] == setup_general_update_interval) {
+        if (interface->setup_win.options_selected[0] == setup_general_let_devices_sleep)
+          interface->options.let_devices_sleep = !interface->options.let_devices_sleep;
+        if (interface->setup_win.options_selected[0] == setup_general_sleep_after &&
+            interface->options.let_devices_sleep) {
+          struct setup_window *setup = &interface->setup_win;
+          snprintf(setup->text_edit, sizeof(setup->text_edit), "%u", interface->options.sleep_after);
+          setup->text_invalid = false;
+          setup->text_position = (struct text_entry_position){.cursor = strlen(setup->text_edit)};
+          setup->editing_text = true;
         }
         if (interface->setup_win.options_selected[0] == setup_general_group_headers_with_plots)
           interface->options.group_headers_with_plots = !interface->options.group_headers_with_plots;
@@ -1799,7 +1920,9 @@ static bool setup_value_selected(const struct nvtop_interface *interface) {
   const struct setup_window *setup = &interface->setup_win;
   unsigned option = setup->options_selected[0];
   if (setup->selected_section == setup_general_selected)
-    return setup->indentation_level == 1 && option == setup_general_update_interval;
+    return setup->indentation_level == 1 &&
+           (option == setup_general_update_interval ||
+            (option == setup_general_sleep_after && interface->options.let_devices_sleep));
   if (setup->selected_section == setup_header_selected)
     return (setup->indentation_level == 1 && option == setup_header_enc_dec_timer) ||
            (setup->indentation_level == 2 && setup_header_is_meter_level(option));

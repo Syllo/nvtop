@@ -4289,6 +4289,10 @@ bool interface_update_interval_edited(const struct nvtop_interface *interface) {
   return interface->options.update_interval_edited;
 }
 
+struct device_pm_policy interface_device_sleep_policy(const struct nvtop_interface *interface) {
+  return (struct device_pm_policy){interface->options.let_devices_sleep, interface->options.sleep_after};
+}
+
 unsigned interface_largest_gpu_name(struct list_head *devices) {
   struct gpu_info *gpuinfo;
   unsigned max_size = 4;

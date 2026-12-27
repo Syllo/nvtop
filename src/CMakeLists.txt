@@ -240,6 +240,7 @@ endif()
 # The runtime PM pacing of the devices that a read can keep awake
 if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT OR INTEL_SUPPORT OR NOUVEAU_SUPPORT)
   target_sources(nvtop PRIVATE device_runtime_pm.c)
+  target_compile_definitions(nvtop PRIVATE NVTOP_DEVICE_RUNTIME_PM)
 endif()
 
 if(AMD_NPU_SUPPORT)

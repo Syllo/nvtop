@@ -2144,6 +2144,123 @@ cleanup:
   return failure == NULL;
 }
 
+// The General rows letting idle devices sleep: + and - step through the usual
+// values, Enter types one in, and the seconds do nothing while sleep is off
+static bool check_setup_sleep_rows(void) {
+  struct nvtop_interface *interface = NULL;
+  char config_path[] = "/tmp/nvtop-sleep-after-XXXXXX";
+  int config_fd = mkstemp(config_path);
+  CHECK(config_fd >= 0);
+  close(config_fd);
+  CHECK(resize_terminal(52, 180));
+  struct gpu_info gpu = {0};
+  initialize_gpu(&gpu, 0, 0);
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.list, &devices);
+  nvtop_interface_option options = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &options);
+  options.process_fields_displayed = process_default_displayed_field();
+  options.gpu_specific_opts[0].to_draw = plot_default_draw_info();
+  CHECK(options.let_devices_sleep && options.sleep_after == 30);
+  interface = initialize_curses(1, 1, 0, options);
+  struct device_pm_policy policy = interface_device_sleep_policy(interface);
+  CHECK(policy.let_sleep && policy.hold_s == 30);
+  interface_key(KEY_F(2), interface);
+  interface_key(KEY_RIGHT, interface);
+  // The last option of General
+  for (unsigned i = 0; i < 20; ++i)
+    interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  WINDOW *general = interface->setup_win.single;
+  CHECK(window_has_text(general, "[*] Let idle devices sleep"));
+  CHECK(window_has_text(general, "[  30] Sleep after inactivity (seconds)"));
+  CHECK(setup_win_wheel_key(interface, true) == '+');
+
+  const struct {
+    int key;
+    unsigned seconds;
+  } steps[] = {{'+', 60}, {'+', 120}, {'+', 300}, {'+', 300}, {'-', 120}, {'-', 60}, {'-', 30}, {'-', 10}, {'-', 10}};
+  for (unsigned i = 0; i < ARRAY_SIZE(steps); ++i) {
+    interface_key(steps[i].key, interface);
+    CHECK(interface->options.sleep_after == steps[i].seconds);
+  }
+
+  // Typed in: only digits, from 10 to 3600, a value between two steps going
+  // to one of them
+  interface_key('\n', interface);
+  CHECK(interface->setup_win.editing_text);
+  interface_key(21, interface); // Ctrl+U
+  for (const char *key = "4x5"; *key; ++key)
+    interface_key(*key, interface);
+  CHECK(strcmp(interface->setup_win.text_edit, "45") == 0);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(general, "From 10 to 3600 seconds."));
+  interface_key('\n', interface);
+  CHECK(!interface->setup_win.editing_text);
+  CHECK(interface->options.sleep_after == 45);
+  interface_key('+', interface);
+  CHECK(interface->options.sleep_after == 60);
+  const char *invalid[] = {"5", "3601", ""};
+  for (unsigned i = 0; i < ARRAY_SIZE(invalid); ++i) {
+    interface_key('\n', interface);
+    interface_key(21, interface);
+    for (const char *key = invalid[i]; *key; ++key)
+      interface_key(*key, interface);
+    interface_key(27, interface);
+    CHECK(interface->setup_win.editing_text && interface->setup_win.text_invalid);
+    draw_gpu_info_ncurses(1, &devices, interface);
+    CHECK(window_has_text(general, "Invalid value: use 10 to 3600 seconds."));
+    interface_key(21, interface);
+    for (const char *key = "3600"; *key; ++key)
+      interface_key(*key, interface);
+    interface_key(27, interface);
+    CHECK(!interface->setup_win.editing_text);
+    CHECK(interface->options.sleep_after == 3600);
+  }
+  interface_key('-', interface);
+  CHECK(interface->options.sleep_after == 300);
+
+  // Sleep off: the seconds are shown off, and their keys do nothing
+  interface_key(KEY_UP, interface);
+  interface_key('\n', interface);
+  CHECK(!interface->options.let_devices_sleep);
+  interface_key(KEY_DOWN, interface);
+  draw_gpu_info_ncurses(1, &devices, interface);
+  CHECK(window_has_text(general, "[ ] Let idle devices sleep"));
+  CHECK(window_has_text(general, "[ off] Sleep after inactivity (seconds)"));
+  CHECK(setup_win_wheel_key(interface, true) == ERR);
+  interface_key('+', interface);
+  interface_key('\n', interface);
+  CHECK(!interface->setup_win.editing_text);
+  CHECK(interface->options.sleep_after == 300);
+  policy = interface_device_sleep_policy(interface);
+  CHECK(!policy.let_sleep && policy.hold_s == 300);
+
+  // Saved, and read back within the limits
+  CHECK(save_interface_options_to_config_file(1, &interface->options));
+  nvtop_interface_option loaded = {0};
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  CHECK(load_interface_options_from_config_file(1, &loaded));
+  bool loaded_ok = !loaded.let_devices_sleep && loaded.sleep_after == 300;
+  free_interface_options_internals(&loaded);
+  CHECK(loaded_ok);
+  FILE *config = fopen(config_path, "w");
+  CHECK(config);
+  fprintf(config, "[GeneralOption]\nLetIdleDevicesSleep = true\nSleepAfterInactivity = 5\n");
+  fclose(config);
+  loaded = (nvtop_interface_option){0};
+  alloc_interface_options_internals(config_path, 1, &devices, &loaded);
+  CHECK(load_interface_options_from_config_file(1, &loaded));
+  loaded_ok = loaded.let_devices_sleep && loaded.sleep_after == 10;
+  free_interface_options_internals(&loaded);
+  CHECK(loaded_ok);
+cleanup:
+  if (interface)
+    clean_ncurses(interface, false);
+  unlink(config_path);
+  return failure == NULL;
+}
+
 // The row of a window, as drawn
 static void window_row(WINDOW *window, int row, char *line, size_t size) {
   memset(line, 0, size);
@@ -2370,6 +2487,10 @@ int main(void) {
     return EXIT_FAILURE;
   }
 #endif
+  if (!check_setup_sleep_rows()) {
+    fprintf(stderr, "Setup sleep rows check failed: %s\n", failure);
+    return EXIT_FAILURE;
+  }
   if (!check_mouse_support_saved()) {
     fprintf(stderr, "Mouse support check failed: %s\n", failure);
     return EXIT_FAILURE;

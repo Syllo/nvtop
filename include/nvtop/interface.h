@@ -22,6 +22,7 @@
 #ifndef INTERFACE_H_
 #define INTERFACE_H_
 
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/interface_options.h"
 
 #include <stdbool.h>
@@ -112,6 +113,9 @@ void interface_set_update_interval(struct nvtop_interface *interface, int interv
 bool interface_update_interval_edited(const struct nvtop_interface *interface);
 // In replay mode, the interval of the stream replayed, 0 for unknown
 void interface_set_stream_update_interval(struct nvtop_interface *interface, int interval);
+
+// Whether to let idle devices sleep, and after how long, as chosen
+struct device_pm_policy interface_device_sleep_policy(const struct nvtop_interface *interface);
 
 // Replaces the hostname shown at the right end of the shortcut bar; an empty
 // label shows nothing there

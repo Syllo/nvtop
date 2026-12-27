@@ -28,7 +28,10 @@
 #include "nvtop/process_filter.h"
 #include "nvtop/version.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <ncurses.h>
@@ -79,6 +82,9 @@ static const char helpstring[] = "Usage: nvtop [options]\n"
                                  "  -L, --legacy-plot           Use legacy line-drawing charts\n"
                                  "  -B, --legacy-bars           Use bracketed utilization meters\n"
                                  "      --amdgpu-pcie-bw        Read AMDGPU PCIe bandwidth (slow on older GPUs)\n"
+                                 "      --sleep-after=SECONDS   Let idle devices sleep after SECONDS of inactivity\n"
+                                 "                              (default 30); 'never' always reads them at the\n"
+                                 "                              refresh rate\n"
                                  "\n"
                                  "Process filters:\n"
                                  "  -t, --type=TYPES            Show only these process types (comma separated):\n"
@@ -102,7 +108,7 @@ static const char helpstring[] = "Usage: nvtop [options]\n"
 static const char versionString[] = "nvtop version " NVTOP_VERSION_STRING;
 
 // Long-only options take a value past any short option character
-enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW, OPT_NO_FUNCTION_BAR };
+enum { OPT_USER = 256, OPT_NO_MOUSE, OPT_AMDGPU_PCIE_BW, OPT_NO_FUNCTION_BAR, OPT_SLEEP_AFTER };
 
 static const struct option long_opts[] = {
     {.name = "delay", .has_arg = required_argument, .flag = NULL, .val = 'd'},
@@ -131,6 +137,7 @@ static const struct option long_opts[] = {
     {.name = "user", .has_arg = required_argument, .flag = NULL, .val = OPT_USER},
     {.name = "no-mouse", .has_arg = no_argument, .flag = NULL, .val = OPT_NO_MOUSE},
     {.name = "amdgpu-pcie-bw", .has_arg = no_argument, .flag = NULL, .val = OPT_AMDGPU_PCIE_BW},
+    {.name = "sleep-after", .has_arg = required_argument, .flag = NULL, .val = OPT_SLEEP_AFTER},
     {.name = "hide-user", .has_arg = required_argument, .flag = NULL, .val = 'U'},
     {0, 0, 0, 0},
 };
@@ -189,6 +196,20 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
     case OPT_AMDGPU_PCIE_BW:
       cli->enable_amdgpu_pcie_bw = true;
       break;
+    case OPT_SLEEP_AFTER: {
+      cli->sleep_after_set = true;
+      cli->let_devices_sleep = strcmp(optarg, "never") != 0;
+      if (!cli->let_devices_sleep)
+        break;
+      char *endptr;
+      errno = 0;
+      unsigned long seconds = strtoul(optarg, &endptr, 10);
+      if (!isdigit((unsigned char)optarg[0]) || *endptr != '\0') {
+        fprintf(stderr, "nvtop: --sleep-after requires a number of seconds or never\n");
+        exit(EXIT_FAILURE);
+      }
+      cli->sleep_after = interface_clamp_sleep_after(errno || seconds > UINT_MAX ? UINT_MAX : (unsigned)seconds);
+    } break;
     case 'f':
       cli->use_fahrenheit = true;
       break;
@@ -280,6 +301,9 @@ static void parse_command_line(int argc, char **argv, struct nvtop_cli_options *
         break;
       case OPT_USER:
         fprintf(stderr, "nvtop: --user requires a user name\n");
+        break;
+      case OPT_SLEEP_AFTER:
+        fprintf(stderr, "nvtop: --sleep-after requires a number of seconds or never\n");
         break;
       case 'U':
         fprintf(stderr, "nvtop: --hide-user requires a comma separated list of user names\n");
@@ -416,6 +440,11 @@ void setup_interface_options(const struct nvtop_cli_options *cli, unsigned allDe
     allDevicesOptions->temperature_in_fahrenheit = true;
   if (cli->update_interval_set)
     allDevicesOptions->update_interval = cli->update_interval;
+  if (cli->sleep_after_set) {
+    allDevicesOptions->let_devices_sleep = cli->let_devices_sleep;
+    if (cli->let_devices_sleep)
+      allDevicesOptions->sleep_after = cli->sleep_after;
+  }
   allDevicesOptions->has_gpu_info_bar = allDevicesOptions->has_gpu_info_bar || cli->show_gpu_info_bar;
   allDevicesOptions->has_all_info_bar = allDevicesOptions->has_all_info_bar || cli->show_all_info_bar;
   allDevicesOptions->dynamic_memory_units = allDevicesOptions->dynamic_memory_units || cli->dynamic_memory_units;

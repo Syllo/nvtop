@@ -428,6 +428,13 @@ so per-process data and device memory computed from it only cover that user.
 When several processes share one device client (for example after `fork()`),
 its usage is shown on one of them; the others are listed without metrics.
 
+NVTOP lets idle devices sleep to save power: once a device has shown no
+activity for a while (30 seconds by default), NVTOP briefly pauses its readings
+so the device can go to sleep. NVTOP can wake devices when it starts, but after
+that it does not wake a device that is asleep. While a device is in use, it is
+read at the normal refresh rate. Turn this off in the setup window (F2) or with
+`--sleep-after=never` to always read at the refresh rate.
+
 ### AMD
 
 AMD GPUs are supported through the `amdgpu` driver. Older GPUs using `radeon`
@@ -460,13 +467,6 @@ can freeze the display for a second. Enable it with `--amdgpu-pcie-bw`.
 
 The fan percentage follows the speed the fan spins at, when the GPU reports it,
 and the fan speed in RPM is shown when no percentage is available.
-
-NVTOP gives an idle AMD GPU time to enter runtime suspend between hardware
-samples and skips hardware reads while the driver reports it asleep. Sensor
-readings can lag during this pause; process accounting and memory counters
-still update. A GPU kept awake anyway, by running work, a display or anything
-else, is read at the normal refresh rate. Starting NVTOP can wake the GPU once
-during discovery.
 
 ### Intel
 
@@ -532,8 +532,7 @@ NPU memory they hold. NPU utilization, per process and for the device, requires
 Linux 7.4 or newer; earlier kernels show `N/A`. On Strix, Krackan and Strix
 Halo, firmware also reports the device utilization on earlier kernels, with
 its busiest column, along with the NPU power and frequency. These firmware
-metrics are only shown while the APU graphics device is kept awake, for example
-by a display, or cannot runtime-suspend.
+metrics come from the APU graphics device, and are not shown while it sleeps.
 Temperature is not reported.
 
 ### NVIDIA
@@ -553,9 +552,6 @@ that report it.
 - Clocks are shown only when NVTOP runs as root, and only on some cards.
 - GPU utilization and per-process GPU usage show `N/A`: nouveau does not report
   them. Processes using the GPU are still listed.
-
-On laptops with hybrid graphics, NVTOP lets an idle NVIDIA GPU sleep. While the
-GPU is awake, memory usage and clocks update every few seconds.
 
 Jetson TK1, TX1 and TX2 boards running nouveau show their GPU as integrated,
 using system memory.

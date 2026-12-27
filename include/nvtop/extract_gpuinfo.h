@@ -22,6 +22,7 @@
 #ifndef EXTRACT_GPUINFO_H_
 #define EXTRACT_GPUINFO_H_
 
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 
@@ -33,6 +34,11 @@ bool gpuinfo_init_info_extraction(unsigned *total_dev_count, struct list_head *d
 // and CDNA GPUs, each read blocks for about one second in the driver.
 void gpuinfo_set_amdgpu_pcie_bw_enabled(bool enabled);
 bool gpuinfo_amdgpu_pcie_bw_enabled(void);
+
+// Whether the reads of an idle device pause to let it sleep, and after how
+// long without activity (see device_pm_pace). No effect without a backend
+// that follows runtime PM.
+void gpuinfo_set_device_sleep_policy(struct device_pm_policy policy);
 
 bool gpuinfo_shutdown_info_extraction(struct list_head *devices);
 

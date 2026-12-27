@@ -142,6 +142,8 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
   options->hide_function_bar = false;
   options->show_hostname = false;
   options->mouse_support = true;
+  options->let_devices_sleep = true;
+  options->sleep_after = DEVICE_PM_DEFAULT_HOLD_S;
   options->filter_nvtop_pid = true;
   options->imported_processes = false;
   options->hide_processes_list = false;
@@ -191,6 +193,12 @@ void alloc_interface_options_internals(char *config_location, unsigned num_devic
 int interface_effective_update_interval(const nvtop_interface_option *options) {
   return options->update_interval > options->stream_update_interval ? options->update_interval
                                                                     : options->stream_update_interval;
+}
+
+unsigned interface_clamp_sleep_after(unsigned seconds) {
+  if (seconds < DEVICE_PM_MIN_HOLD_S)
+    return DEVICE_PM_MIN_HOLD_S;
+  return seconds > DEVICE_PM_MAX_HOLD_S ? DEVICE_PM_MAX_HOLD_S : seconds;
 }
 
 bool interface_set_hidden_users(nvtop_interface_option *options, const char *input) {
@@ -438,6 +446,8 @@ static const char general_hide_plots[] = "HidePlots";
 static const char general_hide_function_bar[] = "HideFunctionBar";
 static const char general_show_hostname[] = "ShowHostname";
 static const char general_mouse_support[] = "MouseSupport";
+static const char general_let_devices_sleep[] = "LetIdleDevicesSleep";
+static const char general_sleep_after[] = "SleepAfterInactivity";
 
 static const char header_section[] = "HeaderOption";
 static const char header_value_use_fahrenheit[] = "UseFahrenheit";
@@ -703,6 +713,14 @@ static int nvtop_option_ini_handler(void *user, const char *section, const char 
     }
     if (strcmp(name, general_mouse_support) == 0) {
       parse_boolean_value(value, &ini_data->options->mouse_support);
+    }
+    if (strcmp(name, general_let_devices_sleep) == 0) {
+      parse_boolean_value(value, &ini_data->options->let_devices_sleep);
+    }
+    if (strcmp(name, general_sleep_after) == 0) {
+      unsigned seconds;
+      if (sscanf(value, "%u", &seconds) == 1)
+        ini_data->options->sleep_after = interface_clamp_sleep_after(seconds);
     }
     if (strcmp(name, general_group_headers_with_plots) == 0) {
       parse_boolean_value(value, &ini_data->options->group_headers_with_plots);
@@ -1001,6 +1019,8 @@ static void write_interface_options(FILE *config_file, unsigned dev_count, const
   fprintf(config_file, "%s = %s\n", general_hide_function_bar, boolean_string(options->hide_function_bar));
   fprintf(config_file, "%s = %s\n", general_show_hostname, boolean_string(options->show_hostname));
   fprintf(config_file, "%s = %s\n", general_mouse_support, boolean_string(options->mouse_support));
+  fprintf(config_file, "%s = %s\n", general_let_devices_sleep, boolean_string(options->let_devices_sleep));
+  fprintf(config_file, "%s = %u\n", general_sleep_after, options->sleep_after);
 
   // Header Options
   fprintf(config_file, "\n[%s]\n", header_section);
@@ -1134,6 +1154,8 @@ void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_o
 #define RUN_ONLY_OPTIONS(SCALAR, STRING)                                                                               \
   SCALAR(use_color)                                                                                                    \
   SCALAR(mouse_support)                                                                                                \
+  SCALAR(let_devices_sleep)                                                                                            \
+  SCALAR(sleep_after)                                                                                                  \
   SCALAR(hide_plots)                                                                                                   \
   SCALAR(hide_device_headers)                                                                                          \
   SCALAR(hide_function_bar)                                                                                            \

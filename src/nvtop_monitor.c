@@ -122,6 +122,10 @@ int run_snapshot_mode(const struct nvtop_cli_options *cli) {
   struct gpu_info *device;
   list_for_each_entry(device, &monitoredGpus, list) gpuinfo_set_device_monitored(device, true);
   gpuinfo_populate_static_infos(&monitoredGpus);
+  struct device_pm_policy sleep_policy = {true, DEVICE_PM_DEFAULT_HOLD_S};
+  if (cli->sleep_after_set)
+    sleep_policy = (struct device_pm_policy){cli->let_devices_sleep, cli->sleep_after};
+  gpuinfo_set_device_sleep_policy(sleep_policy);
 
   // Always do a refresh followed by a short sleep to have valid cycle based
   // metrics
@@ -195,6 +199,8 @@ int run_interactive_mode(const struct nvtop_cli_options *cli) {
     handle_pending_resize(interface);
     interface_check_monitored_gpu_change(&interface, allDevCount, &numMonitoredGpus, &monitoredGpus, &nonMonitoredGpus);
     if (time_slept >= interface_update_interval(interface)) {
+      // As last chosen in the setup window
+      gpuinfo_set_device_sleep_policy(interface_device_sleep_policy(interface));
       gpuinfo_refresh_dynamic_info(&monitoredGpus);
       if (gpuinfo_exit_request())
         break;
