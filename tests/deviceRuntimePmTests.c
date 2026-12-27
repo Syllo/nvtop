@@ -213,6 +213,9 @@ static bool display_on(void) {
 static bool cannot_suspend(void) {
   const char *const settings[][2] = {{"power/control", "on\n"},
                                      {"power/autosuspend_delay_ms", "-1\n"},
+                                     {"power/autosuspend_delay_ms", "1000tail\n"},
+                                     {"power/autosuspend_delay_ms", "4294967296\n"},
+                                     {"power/control", "invalid\n"},
                                      {"power/runtime_status", "error\n"},
                                      {"power/runtime_status", "unsupported\n"}};
   for (unsigned i = 0; i < sizeof(settings) / sizeof(*settings); ++i) {
@@ -223,12 +226,15 @@ static bool cannot_suspend(void) {
     CHECK(pace(&fixture, at(0, 100), 0) == device_pm_read);
     fixture_finish(&fixture);
   }
-  struct fixture fixture;
-  CHECK(fixture_init(&fixture));
-  CHECK(unlinkat(fixture.directory, "power/runtime_status", 0) == 0);
-  CHECK(pace(&fixture, at(0, 0), 0) == device_pm_read);
-  CHECK(pace(&fixture, at(0, 100), 0) == device_pm_read);
-  fixture_finish(&fixture);
+  const char *const files[] = {"power/runtime_status", "power/control", "power/autosuspend_delay_ms"};
+  for (unsigned i = 0; i < sizeof(files) / sizeof(*files); ++i) {
+    struct fixture fixture;
+    CHECK(fixture_init(&fixture));
+    CHECK(unlinkat(fixture.directory, files[i], 0) == 0);
+    CHECK(pace(&fixture, at(0, 0), 0) == device_pm_read);
+    CHECK(pace(&fixture, at(0, 100), 0) == device_pm_read);
+    fixture_finish(&fixture);
+  }
   struct device_pm_pacing pacing = {0};
   enum device_pm_state state;
   CHECK(device_pm_pace(&pacing, -1, at(0, 0), 0, &state) == device_pm_read && state == device_pm_active);

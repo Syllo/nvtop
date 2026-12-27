@@ -1,3 +1,5 @@
+#include "nvtop/device_runtime_pm.h"
+
 #include <stdint.h>
 #include <uthash.h>
 
@@ -64,6 +66,9 @@ struct gpu_info_intel {
 
   struct nvtop_device *card_device;
   int card_fd;
+  // The sysfs directory of the PCI device, for its runtime PM
+  int sysfs_fd;
+  struct device_pm_pacing pacing;
   // SR-IOV PF: whether the device supports VFs, and the VFs enabled when nvtop
   // started. nvtop does not follow a change of the VFs and exits instead. A PF
   // with VFs enabled lists them in base.sriov_functions.
@@ -86,6 +91,10 @@ struct gpu_info_intel {
   // while reads pause for a grace period
   struct gpu_process *retained_processes;
   unsigned retained_processes_count, retained_processes_size;
+  // The last refresh paused the reads of an idle device that is awake. Reads
+  // skipped for any other reason (a device suspending, suspended or resuming)
+  // leave nothing valid to show.
+  bool reads_paused;
 
   struct nvtop_device *bridge_device;
 
@@ -102,10 +111,11 @@ struct gpu_info_intel {
     struct timespec time;
   } energy;
 
-  // When the device was last read while awake, and whether its GT was idle then
+  // Whether the GT was idle at the last read of the awake device
   struct {
-    struct timespec last_read;
     bool idle_at_last_read;
+    // The last read had an earlier sample to compare with: it could tell whether the device was idle
+    bool last_read_complete;
     // The last read had an earlier sample to compare with. A grace period after a
     // read without one would hold values that need two samples (power, usage) unknown.
     bool have_baseline;

@@ -51,7 +51,7 @@ static struct device_pm_status device_pm_read_basic_status(int device_directory)
   char value[32];
   if (!device_sysfs_read_line(device_directory, "power/runtime_status", value, sizeof(value)))
     return always_active;
-  struct device_pm_status status = {device_pm_active, true, 5000};
+  struct device_pm_status status = {device_pm_active, true, 0};
   if (!strcmp(value, "suspended"))
     status.state = device_pm_suspended;
   else if (!strcmp(value, "suspending"))
@@ -67,25 +67,29 @@ enum device_pm_state device_pm_read_state(int device_directory) {
   return device_pm_read_basic_status(device_directory).state;
 }
 
+// The device can suspend when runtime PM is allowed (control "auto") after a
+// delay that can be read. Anything else is read as a device that cannot suspend.
+// The delay only fails to read while the driver does not use autosuspend, and
+// the drivers that let their device runtime suspend all use it: a device with
+// control "auto" but no delay stays awake (nouveau even forbids runtime PM
+// again when its own is off), so pausing its reads would only lose samples.
 struct device_pm_status device_pm_read_status(int device_directory) {
   struct device_pm_status status = device_pm_read_basic_status(device_directory);
   if (status.state != device_pm_active || !status.can_suspend)
     return status;
 
+  status.can_suspend = false;
   char value[32];
-  if (device_sysfs_read_line(device_directory, "power/control", value, sizeof(value)) && !strcmp(value, "on"))
-    status.can_suspend = false;
-  else if (device_sysfs_read_line(device_directory, "power/autosuspend_delay_ms", value, sizeof(value))) {
-    char *end;
-    errno = 0;
-    long delay = strtol(value, &end, 10);
-    if (!errno && end != value && !*end) {
-      if (delay < 0)
-        status.can_suspend = false;
-      else if ((unsigned long)delay <= UINT_MAX)
-        status.delay_ms = (unsigned)delay;
-    }
-  }
+  if (!device_sysfs_read_line(device_directory, "power/control", value, sizeof(value)) || strcmp(value, "auto") ||
+      !device_sysfs_read_line(device_directory, "power/autosuspend_delay_ms", value, sizeof(value)))
+    return status;
+  char *end;
+  errno = 0;
+  long delay = strtol(value, &end, 10);
+  if (errno || end == value || *end || delay < 0 || (unsigned long)delay > UINT_MAX)
+    return status;
+  status.can_suspend = true;
+  status.delay_ms = (unsigned)delay;
   return status;
 }
 

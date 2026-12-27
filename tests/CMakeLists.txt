@@ -40,6 +40,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     intelTests.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_i915.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_xe.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
@@ -58,7 +59,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelTests)
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
-                    baseline_required busy_clients grace_process_values energy_long_pause display_active
+                    baseline_required busy_clients grace_process_values grace_process_values_resuming
+                    energy_long_pause display_active busy_hold
                     sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes
                     fdinfo_types)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})

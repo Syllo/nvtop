@@ -234,7 +234,12 @@ endif()
 
 # The gpu_metrics table of amdgpu, which also has the NPU of the APUs
 if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT)
-  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c device_runtime_pm.c)
+  target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c)
+endif()
+
+# The runtime PM pacing of the devices that a read can keep awake
+if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT OR INTEL_SUPPORT OR NOUVEAU_SUPPORT)
+  target_sources(nvtop PRIVATE device_runtime_pm.c)
 endif()
 
 if(AMD_NPU_SUPPORT)
