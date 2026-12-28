@@ -115,9 +115,24 @@ class ProcessFilterCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--amdgpu-pcie-bw", result.stdout)
 
+    def test_sleep_after_takes_seconds_or_never(self):
+        for value in ("abc", "-5", "+30", "30s", ""):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [NVTOP, "--sleep-after=" + value, "--version"], capture_output=True, text=True, timeout=5
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("nvtop: --sleep-after requires a number of seconds or never", result.stderr)
+        for value in ("never", "1", "30", "99999999999999999999"):
+            with self.subTest(value=value):
+                self.assertEqual(len(self.snapshot("--sleep-after", value)), 2)
+        result = subprocess.run([NVTOP, "--help"], capture_output=True, text=True, timeout=5)
+        self.assertIn("--sleep-after=SECONDS", result.stdout)
+
     def test_missing_filter_values_name_the_option(self):
         for argument, message in (("-t", "nvtop: --type requires"), ("--type", "nvtop: --type requires"),
-                                  ("--user", "nvtop: --user requires"), ("-U", "nvtop: --hide-user requires")):
+                                  ("--user", "nvtop: --user requires"), ("-U", "nvtop: --hide-user requires"),
+                                  ("--sleep-after", "nvtop: --sleep-after requires")):
             with self.subTest(argument=argument):
                 result = subprocess.run(
                     [NVTOP, argument], capture_output=True, text=True,
@@ -322,6 +337,11 @@ class InteractiveTests(unittest.TestCase):
         stopped, output = self.run_interface(["--no-mouse"], [b"q"])
         self.assertTrue(stopped)
         self.assertNotIn(MOUSE_ON, output)
+        self.assert_unsaved()
+
+    def test_sleep_after_is_not_saved(self):
+        stopped, _ = self.run_interface(["--sleep-after=never"], [b"q"])
+        self.assertTrue(stopped)
         self.assert_unsaved()
 
     def test_no_function_bar_is_not_saved(self):

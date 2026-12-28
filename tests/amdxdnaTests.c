@@ -540,6 +540,107 @@ static bool firmware_utilization_retry_limit(void) {
   return true;
 }
 
+/* Reading the table restarts the autosuspend delay of the APU graphics device: the table is only read while something
+ * keeps the device awake, and never while it is suspended */
+static bool firmware_respects_gpu_runtime_pm(void) {
+  static char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char power_dir[PATH_MAX], connector_dir[PATH_MAX];
+  CHECK(mkdtemp(root));
+  amd_npu_amdgpu_root = root;
+  const uint16_t activity = 42;
+  CHECK(add_gpu_metrics(root, "0000:03:00.0", 264, 3, 0, (const unsigned char *)&activity, 46, sizeof(activity)));
+  snprintf(power_dir, sizeof(power_dir), "%s/0000:03:00.0/power", root);
+  CHECK(mkdir(power_dir, 0755) == 0);
+  CHECK(write_file(power_dir, "runtime_status", "suspended\n"));
+  CHECK(write_file(power_dir, "control", "auto\n"));
+  CHECK(write_file(power_dir, "autosuspend_delay_ms", "0\n"));
+  amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry);
+
+  // Found once the device is awake, and read for the hold that follows, as the
+  // devices are when nvtop starts
+  CHECK(write_file(power_dir, "runtime_status", "active\n"));
+  struct gpu_info_amd_npu npu = {0};
+  amd_npu_gpu_metrics_last_probe.tv_sec -= 5;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(amd_npu_gpu_metrics_fd >= 0 && amd_npu_gpu_directory >= 0);
+  CHECK(npu.base.gpu_util_rate_measured && amd_npu_gpu_metrics_pacing.busy_holds);
+  // Then not read again while nothing keeps it awake
+  amd_npu_gpu_metrics_pacing.busy_holds = false;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(!npu.base.gpu_util_rate_measured);
+
+  // Cannot suspend
+  CHECK(write_file(power_dir, "control", "on\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(npu.base.gpu_util_rate_measured && npu.base.dynamic_info.gpu_util_rate == 42);
+  CHECK(write_file(power_dir, "control", "auto\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(!npu.base.gpu_util_rate_measured && !GPUINFO_DYNAMIC_FIELD_VALID(&npu.base.dynamic_info, gpu_util_rate));
+
+  // A display on keeps the device awake
+  snprintf(connector_dir, sizeof(connector_dir), "%s/0000:03:00.0/drm", root);
+  CHECK(mkdir(connector_dir, 0755) == 0);
+  snprintf(connector_dir, sizeof(connector_dir), "%s/0000:03:00.0/drm/card0", root);
+  CHECK(mkdir(connector_dir, 0755) == 0);
+  snprintf(connector_dir, sizeof(connector_dir), "%s/0000:03:00.0/drm/card0/card0-eDP-1", root);
+  CHECK(mkdir(connector_dir, 0755) == 0);
+  CHECK(write_file(connector_dir, "status", "connected\n"));
+  CHECK(write_file(connector_dir, "enabled", "enabled\n"));
+  CHECK(write_file(connector_dir, "dpms", "On\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(npu.base.gpu_util_rate_measured);
+
+  // Blanked: only once the device stayed awake through a quiet period
+  CHECK(write_file(connector_dir, "dpms", "Off\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(!npu.base.gpu_util_rate_measured);
+  amd_npu_gpu_metrics_pacing.last_read.tv_sec -= 1;
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(npu.base.gpu_util_rate_measured && amd_npu_gpu_metrics_pacing.awake_holds);
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(npu.base.gpu_util_rate_measured);
+
+  // Suspended
+  CHECK(write_file(power_dir, "runtime_status", "suspended\n"));
+  gpuinfo_amd_npu_refresh_dynamic_info(&npu.base);
+  CHECK(!npu.base.gpu_util_rate_measured && !amd_npu_gpu_metrics_pacing.awake_holds);
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_directory == -1);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
+/* While a GPU is suspended the lookup goes on, but a table seen in another format is not read again */
+static bool firmware_lookup_skips_rejected(void) {
+  static char root[] = "/tmp/nvtop-amdxdna-XXXXXX";
+  char power_dir[PATH_MAX];
+  CHECK(mkdtemp(root));
+  amd_npu_amdgpu_root = root;
+  const unsigned char dgpu_fields[2] = {0x10, 0x00};
+  CHECK(add_gpu_metrics(root, "0000:03:00.0", 120, 1, 3, dgpu_fields, 46, sizeof(dgpu_fields)));
+  const uint16_t activity = 42;
+  CHECK(add_gpu_metrics(root, "0000:c4:00.0", 264, 3, 0, (const unsigned char *)&activity, 46, sizeof(activity)));
+  snprintf(power_dir, sizeof(power_dir), "%s/0000:c4:00.0/power", root);
+  CHECK(mkdir(power_dir, 0755) == 0);
+  CHECK(write_file(power_dir, "runtime_status", "suspended\n"));
+  CHECK(write_file(power_dir, "control", "auto\n"));
+
+  amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry && amd_npu_rejected_gpus_count == 1);
+  amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  CHECK(amd_npu_gpu_metrics_fd == -1 && amd_npu_gpu_metrics_pm_retry && amd_npu_rejected_gpus_count == 1);
+  CHECK(write_file(power_dir, "runtime_status", "active\n"));
+  amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
+  CHECK(amd_npu_gpu_metrics_fd >= 0 && !amd_npu_gpu_metrics_pm_retry);
+
+  gpuinfo_amd_npu_shutdown();
+  CHECK(amd_npu_rejected_gpus_count == 0);
+  nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+  return true;
+}
+
 int main(int argc, char **argv) {
   const struct {
     const char *name;
@@ -557,6 +658,8 @@ int main(int argc, char **argv) {
       {"firmware_utilization_absent", firmware_utilization_absent},
       {"firmware_utilization_retry", firmware_utilization_retry},
       {"firmware_utilization_retry_limit", firmware_utilization_retry_limit},
+      {"firmware_respects_gpu_runtime_pm", firmware_respects_gpu_runtime_pm},
+      {"firmware_lookup_skips_rejected", firmware_lookup_skips_rejected},
   };
   for (unsigned i = 0; argc == 2 && i < sizeof(tests) / sizeof(*tests); ++i)
     if (!strcmp(argv[1], tests[i].name))

@@ -29,6 +29,7 @@
 
 #include "list.h"
 #include "nvtop/plot_information.h"
+#include "nvtop/time.h"
 
 #define STRINGIFY(x) STRINGIFY_HELPER_(x)
 #define STRINGIFY_HELPER_(x) #x
@@ -385,6 +386,11 @@ struct gpu_vendor {
   // backend can release what it only needs while refreshing the device (e.g.
   // perf counters that keep the device awake).
   void (*set_monitored)(struct gpu_info *gpu_info, bool monitored);
+  // Optional: called when nvtop is about to start refreshing the device: for
+  // all the devices once they are set up, with the same time, then for a device
+  // when it becomes monitored. Discovery may have woken the device: a backend
+  // pacing its reads to let the device sleep reads it for the hold that follows.
+  void (*start_pacing)(struct gpu_info *gpu_info, nvtop_time start);
   char *name;
   enum gpu_processing_unit processing_unit; // defaults to gpu_processing_unit_gpu
   // Optional: the metrics the charts of a device show by default, at most 4

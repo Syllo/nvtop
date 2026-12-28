@@ -89,6 +89,10 @@ typedef struct nvtop_interface_option_struct {
   // Clicks and the wheel act on the interface. Capturing the mouse leaves the
   // terminal's own text selection to Shift and drag.
   bool mouse_support;
+  // The reads of an idle device pause to let it sleep, once it showed no
+  // activity for sleep_after seconds (see device_pm_pace)
+  bool let_devices_sleep;
+  unsigned sleep_after;
   bool filter_nvtop_pid;                            // Do not show nvtop pid in the processes list
   // The processes come from another system (replay): their PIDs are not those
   // of local processes, so nothing may signal them or compare them with the
@@ -194,6 +198,10 @@ void interface_options_keep_configuration(unsigned num_devices, nvtop_interface_
 // saving, an option still at the value the command line gave gets that of
 // the configuration back: only the changes made during the run are saved.
 void interface_options_keep_command_line(unsigned num_devices, nvtop_interface_option *options);
+
+// The seconds of inactivity before an idle device is let to sleep, within the
+// limits the setup window and the command line accept
+unsigned interface_clamp_sleep_after(unsigned seconds);
 
 // Normalize a comma separated list of nonempty names without internal whitespace.
 // Empty input clears the list. Invalid or overlong input leaves it unchanged.

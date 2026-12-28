@@ -24,6 +24,7 @@
  */
 
 #include "nvtop/common.h"
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/extract_gpuinfo_amdgpu_metrics.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
@@ -89,12 +90,23 @@ static const char *amd_npu_amdgpu_root = "/sys/bus/pci/drivers/amdgpu";
 // block, from v3.0 (Strix Point, Krackan and Strix Halo). A system has a single APU, and the dGPU tables have another
 // format, so the table in format 3 is the one of the NPU. -1 if there is none.
 static int amd_npu_gpu_metrics_fd = -1;
-// A table could not be read, e.g. while its GPU was runtime suspended: look for the table again at the next refresh,
-// for a number of failed lookups. The table that could not be read may be the one of a dGPU, on a system whose APU
-// has no table with its NPU.
+static int amd_npu_gpu_directory = -1;
+// Look again for a table that could not be read, up to the failed-lookup limit.
 static bool amd_npu_gpu_metrics_retry = false;
 static unsigned amd_npu_gpu_metrics_failed_lookups = 0;
 #define AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS 10
+// Reading a table restarts the autosuspend delay of its GPU, and the table of a suspended GPU cannot be read without
+// waking it: the lookup skips the GPUs that are not active, and looks again for them every few seconds for as long as
+// one stays suspended, which only costs the read of its runtime status. The format of a table does not change, so a
+// table seen in another format is not read again.
+static bool amd_npu_gpu_metrics_pm_retry = false;
+static nvtop_time amd_npu_gpu_metrics_last_probe;
+#define AMD_NPU_GPU_METRICS_PM_RETRY_NS UINT64_C(5000000000)
+#define AMD_NPU_MAX_REJECTED_GPUS 16
+static char amd_npu_rejected_gpus[AMD_NPU_MAX_REJECTED_GPUS][NAME_MAX + 1];
+static unsigned amd_npu_rejected_gpus_count = 0;
+// The table is read while something keeps the APU awake anyway
+static struct device_pm_pacing amd_npu_gpu_metrics_pacing;
 
 static struct gpu_info_amd_npu *amd_npu_info = NULL;
 static unsigned amd_npu_count = 0;
@@ -311,36 +323,71 @@ static void gpuinfo_amd_npu_shutdown(void) {
   if (amd_npu_gpu_metrics_fd >= 0)
     close(amd_npu_gpu_metrics_fd);
   amd_npu_gpu_metrics_fd = -1;
+  if (amd_npu_gpu_directory >= 0)
+    close(amd_npu_gpu_directory);
+  amd_npu_gpu_directory = -1;
   amd_npu_gpu_metrics_retry = false;
+  amd_npu_gpu_metrics_pm_retry = false;
   amd_npu_gpu_metrics_failed_lookups = 0;
+  amd_npu_rejected_gpus_count = 0;
+  amd_npu_gpu_metrics_pacing = (struct device_pm_pacing){0};
+}
+
+static bool amd_npu_gpu_rejected(const char *name) {
+  for (unsigned i = 0; i < amd_npu_rejected_gpus_count; ++i)
+    if (!strcmp(amd_npu_rejected_gpus[i], name))
+      return true;
+  return false;
+}
+
+static void amd_npu_reject_gpu(const char *name) {
+  if (amd_npu_rejected_gpus_count < AMD_NPU_MAX_REJECTED_GPUS)
+    snprintf(amd_npu_rejected_gpus[amd_npu_rejected_gpus_count++], sizeof(*amd_npu_rejected_gpus), "%s", name);
 }
 
 // Opens the gpu_metrics table of the APU, -1 if there is none. Sets amd_npu_gpu_metrics_retry when a table could not
 // be read, as it may be the one.
 static int open_apu_gpu_metrics(void) {
   amd_npu_gpu_metrics_retry = false;
+  amd_npu_gpu_metrics_pm_retry = false;
+  nvtop_get_current_time(&amd_npu_gpu_metrics_last_probe);
   DIR *dir = opendir(amd_npu_amdgpu_root);
   if (!dir)
     return -1;
   int found = -1;
   struct dirent *entry;
   while (found < 0 && (entry = readdir(dir)) != NULL) {
-    if (entry->d_name[0] == '.')
+    if (entry->d_name[0] == '.' || amd_npu_gpu_rejected(entry->d_name))
       continue;
-    char path[PATH_MAX];
-    int length = snprintf(path, sizeof(path), "%s/%s/gpu_metrics", amd_npu_amdgpu_root, entry->d_name);
-    if (length < 0 || (size_t)length >= sizeof(path))
+    int gpu_directory = openat(dirfd(dir), entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (gpu_directory < 0)
       continue;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
+    // A single read does not keep an active GPU from suspending
+    if (device_pm_read_state(gpu_directory) != device_pm_active) {
+      amd_npu_gpu_metrics_pm_retry = true;
+      close(gpu_directory);
       continue;
+    }
+    int fd = openat(gpu_directory, "gpu_metrics", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      close(gpu_directory);
+      continue;
+    }
     struct amdgpu_metrics_table_header header;
     ssize_t nread = pread(fd, &header, sizeof(header), 0);
     if (nread == (ssize_t)sizeof(header) && header.format_revision == 3) {
       found = fd;
+      amd_npu_gpu_directory = gpu_directory;
+      // Read from now on: for the hold that follows, as the devices when nvtop starts
+      amd_npu_gpu_metrics_pacing = (struct device_pm_pacing){0};
+      device_pm_start_hold(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
+      device_pm_record_access(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_metrics_last_probe);
     } else {
+      if (nread == (ssize_t)sizeof(header))
+        amd_npu_reject_gpu(entry->d_name);
       amd_npu_gpu_metrics_retry |= nread < 0;
       close(fd);
+      close(gpu_directory);
     }
   }
   closedir(dir);
@@ -348,6 +395,16 @@ static int open_apu_gpu_metrics(void) {
       ++amd_npu_gpu_metrics_failed_lookups >= AMD_NPU_GPU_METRICS_MAX_FAILED_LOOKUPS)
     amd_npu_gpu_metrics_retry = false;
   return found;
+}
+
+static bool amd_npu_gpu_metrics_probe_due(void) {
+  if (amd_npu_gpu_metrics_retry)
+    return true;
+  if (!amd_npu_gpu_metrics_pm_retry)
+    return false;
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  return nvtop_difftime_u64(amd_npu_gpu_metrics_last_probe, now) >= AMD_NPU_GPU_METRICS_PM_RETRY_NS;
 }
 
 static const char *gpuinfo_amd_npu_last_error_string(void) { return "AMD NPU error"; }
@@ -455,12 +512,25 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   gpuinfo_refresh_system_memory(dynamic_info);
 
   // The firmware measures the utilization of the whole NPU, which also counts the processes nvtop cannot see
-  if (amd_npu_gpu_metrics_fd < 0 && amd_npu_gpu_metrics_retry)
+  if (amd_npu_gpu_metrics_fd < 0 && amd_npu_gpu_metrics_probe_due())
     amd_npu_gpu_metrics_fd = open_apu_gpu_metrics();
   if (amd_npu_gpu_metrics_fd < 0)
     return;
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  enum device_pm_state state;
+  // The amdgpu backend also reads this graphics device, with its own pacing: each
+  // backend would take the reads of the other for something keeping the device
+  // awake through a quiet period, so the device would never suspend. The pacing
+  // would have to be shared per device to avoid it. Left as is: amdgpu only
+  // runtime suspends dGPUs (PX, BOCO, BACO), and keeps the runtime PM of APUs
+  // forbidden, so the APU graphics device never suspends.
+  if (device_pm_pace(&amd_npu_gpu_metrics_pacing, amd_npu_gpu_directory, now, 0, &state) != device_pm_read)
+    return;
   unsigned char metrics[512]; // v3.0 takes 264 bytes
   ssize_t nread = pread(amd_npu_gpu_metrics_fd, metrics, sizeof(metrics), 0);
+  nvtop_get_current_time(&now);
+  device_pm_record_access(&amd_npu_gpu_metrics_pacing, now);
   struct amdgpu_metrics_npu firmware;
   if (nread <= 0 || !amdgpu_gpu_metrics_npu(metrics, nread, &firmware))
     return;

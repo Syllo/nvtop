@@ -51,6 +51,7 @@
 // clients its usage is unknown and the host memory usage is shown instead.
 
 #include "nvtop/device_discovery.h"
+#include "nvtop/device_runtime_pm.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/time.h"
@@ -90,10 +91,11 @@ struct gpu_info_nouveau {
   nvtop_device *driver_device;
   nvtop_device *hwmon_device;
   char render_node[PATH_MAX]; // /dev/dri/renderDN from sysfs, empty if there is none
-  char card_path[PATH_MAX]; // sysfs directory of the card node, parent of its connectors
+  char card_path[PATH_MAX];   // sysfs directory of the card node
   char driver_path[PATH_MAX];
   char hwmon_path[PATH_MAX];
   char pstate_path[PATH_MAX];
+  int sysfs_fd; // driver_path, for the runtime PM state; -1 if it cannot be opened
   // The render node, opened by the first read of the GPU and kept open, as each
   // open() creates a nouveau client; -1 until then (see nouveau_read_device)
   int drm_fd;
@@ -104,9 +106,8 @@ struct gpu_info_nouveau {
   bool vram_total_valid;
   bool vram_used_unsupported; // Before Linux 6.8
   unsigned long long vram_total;
-  // Time of the last read that keeps the GPU awake (see nouveau_device_reads_paused)
-  bool have_device_read;
-  nvtop_time last_device_read;
+  // When the reads that wake the GPU are made (see gpuinfo_nouveau_refresh_dynamic_info)
+  struct device_pm_pacing pacing;
 };
 
 static bool gpuinfo_nouveau_init(void);
@@ -117,6 +118,7 @@ static void gpuinfo_nouveau_populate_static_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_get_running_processes(struct gpu_info *_gpu_info);
 static void gpuinfo_nouveau_set_monitored(struct gpu_info *_gpu_info, bool monitored);
+static void gpuinfo_nouveau_start_pacing(struct gpu_info *_gpu_info, nvtop_time start);
 
 struct gpu_vendor gpu_vendor_nouveau = {
     .init = gpuinfo_nouveau_init,
@@ -127,6 +129,7 @@ struct gpu_vendor gpu_vendor_nouveau = {
     .refresh_dynamic_info = gpuinfo_nouveau_refresh_dynamic_info,
     .refresh_running_processes = gpuinfo_nouveau_get_running_processes,
     .set_monitored = gpuinfo_nouveau_set_monitored,
+    .start_pacing = gpuinfo_nouveau_start_pacing,
     .name = "NVIDIA",
 };
 
@@ -452,6 +455,7 @@ static void add_nouveau_card(struct nvtop_device *dev, const char *card_devname,
     snprintf(gpu_info->card_path, sizeof(gpu_info->card_path), "%s", path);
   if (nvtop_device_get_syspath(parent, &path) >= 0)
     snprintf(gpu_info->driver_path, sizeof(gpu_info->driver_path), "%s", path);
+  gpu_info->sysfs_fd = gpu_info->driver_path[0] ? open(gpu_info->driver_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
   if (gpu_info->hwmon_device && nvtop_device_get_syspath(gpu_info->hwmon_device, &path) >= 0)
     snprintf(gpu_info->hwmon_path, sizeof(gpu_info->hwmon_path), "%s", path);
 
@@ -535,6 +539,8 @@ static void gpuinfo_nouveau_shutdown(void) {
     struct gpu_info_nouveau *current = &gpu_infos[i];
     if (current->drm_fd >= 0)
       close(current->drm_fd);
+    if (current->sysfs_fd >= 0)
+      close(current->sysfs_fd);
     nvtop_device_unref(current->card_device);
     nvtop_device_unref(current->driver_device);
     nvtop_device_unref(current->hwmon_device);
@@ -581,114 +587,6 @@ static void gpuinfo_nouveau_populate_static_info(struct gpu_info *_gpu_info) {
     if (nouveau_read_uint(gpu_info->hwmon_path, "temp1_emergency", &millidegrees) && millidegrees)
       SET_GPUINFO_STATIC(static_info, temperature_shutdown_threshold, millidegrees / 1000);
   }
-}
-
-// Reading the runtime PM state does not wake the GPU up.
-static void nouveau_refresh_runtime_status(struct gpu_info_nouveau *gpu_info) {
-  char value[32];
-  gpu_info->base.runtime_state = gpu_runtime_state_running;
-  if (!nouveau_read_line(gpu_info->driver_path, "power/runtime_status", value, sizeof(value)))
-    return;
-  if (!strcmp(value, "suspending"))
-    gpu_info->base.runtime_state = gpu_runtime_state_suspending;
-  else if (!strcmp(value, "suspended"))
-    gpu_info->base.runtime_state = gpu_runtime_state_suspended;
-}
-
-enum nouveau_runtime_pm {
-  nouveau_runtime_pm_off,     // Runtime PM cannot suspend the GPU
-  nouveau_runtime_pm_on,      // It can, after the delay given
-  nouveau_runtime_pm_unknown, // It can, but its delay is unknown
-};
-
-// nouveau's autosuspend delay (nouveau_drm.c), assumed when it cannot be read
-#define NOUVEAU_DEFAULT_AUTOSUSPEND_MS 5000
-
-// nouveau only enables runtime PM on hybrid graphics (Optimus) by default and
-// forbids it otherwise, which sets control to "on". Without runtime PM support
-// in the kernel, the GPU has no power directory. runtime_status reads
-// "unsupported" while runtime PM is disabled for the device, and a negative
-// autosuspend delay prevents runtime suspend: the GPU then stays awake.
-// "unsupported" is shown whatever the actual state, so a GPU disabled while
-// runtime suspended would be taken as awake; nouveau never disables runtime PM
-// that way (only the PM core does, during system sleep, with user space frozen).
-static enum nouveau_runtime_pm nouveau_runtime_pm(struct gpu_info_nouveau *gpu_info, unsigned *delay_ms) {
-  char value[32];
-  *delay_ms = NOUVEAU_DEFAULT_AUTOSUSPEND_MS;
-  if (nouveau_read_line(gpu_info->driver_path, "power/runtime_status", value, sizeof(value))) {
-    if (!strcmp(value, "unsupported"))
-      return nouveau_runtime_pm_off;
-    // A failed runtime suspend or resume stops runtime PM where it was: the
-    // GPU may be partly powered down
-    if (!strcmp(value, "error"))
-      return nouveau_runtime_pm_unknown;
-  }
-  if (!nouveau_read_line(gpu_info->driver_path, "power/control", value, sizeof(value))) {
-    char power[PATH_MAX];
-    struct stat power_stat;
-    bool has_power = nouveau_make_path(power, sizeof(power), gpu_info->driver_path, "power") &&
-                     stat(power, &power_stat) == 0;
-    return has_power ? nouveau_runtime_pm_unknown : nouveau_runtime_pm_off;
-  }
-  if (strcmp(value, "auto"))
-    return nouveau_runtime_pm_off;
-  if (!nouveau_read_line(gpu_info->driver_path, "power/autosuspend_delay_ms", value, sizeof(value)))
-    return nouveau_runtime_pm_unknown;
-  char *end;
-  errno = 0;
-  long delay = strtol(value, &end, 10);
-  if (errno || end == value || *end)
-    return nouveau_runtime_pm_unknown;
-  if (delay < 0)
-    return nouveau_runtime_pm_off;
-  if ((unsigned long)delay > UINT_MAX)
-    return nouveau_runtime_pm_unknown;
-  *delay_ms = (unsigned)delay;
-  return nouveau_runtime_pm_on;
-}
-
-// A lit output keeps the GPU out of runtime suspend (the display code holds a
-// runtime PM reference while a CRTC is active). The connectors of the card are
-// its cardN-<connector> children in sysfs; their enabled and dpms attributes
-// return fields the kernel keeps, so reading them does not wake the GPU.
-static bool nouveau_display_active(struct gpu_info_nouveau *gpu_info) {
-  if (!gpu_info->card_path[0])
-    return false;
-  const char *card = strrchr(gpu_info->card_path, '/');
-  card = card ? card + 1 : gpu_info->card_path;
-  size_t card_len = strlen(card);
-  DIR *dir = opendir(gpu_info->card_path);
-  if (!dir)
-    return false;
-  bool active = false;
-  struct dirent *entry;
-  while (!active && (entry = readdir(dir)) != NULL) {
-    if (strncmp(entry->d_name, card, card_len) || entry->d_name[card_len] != '-')
-      continue;
-    char connector[PATH_MAX], value[16];
-    if (!nouveau_make_path(connector, sizeof(connector), gpu_info->card_path, entry->d_name))
-      continue;
-    active = nouveau_read_line(connector, "enabled", value, sizeof(value)) && !strcmp(value, "enabled") &&
-             nouveau_read_line(connector, "dpms", value, sizeof(value)) && !strcmp(value, "On");
-  }
-  closedir(dir);
-  return active;
-}
-
-// Every read that wakes the GPU or marks it busy restarts its autosuspend
-// delay, and NVTOP refreshes more often than that: reading each time would
-// keep an idle GPU awake for good. nouveau tells nothing of its activity, so
-// after such a read, leave the GPU alone until it had the time to suspend: the
-// delay, the up to 25% slack the PM core gives its timer, and the suspend
-// itself. A GPU in use stays awake and is read again then. One that cannot
-// suspend (runtime PM forbidden, or driving a display) is read on every refresh.
-// With an unknown delay, nouveau's default is assumed.
-static bool nouveau_device_reads_paused(struct gpu_info_nouveau *gpu_info, nvtop_time now) {
-  unsigned delay_ms;
-  return gpu_info->have_device_read && nouveau_runtime_pm(gpu_info, &delay_ms) != nouveau_runtime_pm_off &&
-         nvtop_difftime_u64(gpu_info->last_device_read, now) <
-             ((uint64_t)delay_ms + delay_ms / 4 + 200) * UINT64_C(1000000) &&
-         !nouveau_display_active(gpu_info);
 }
 
 // nouveau resumes the GPU and marks it busy for every ioctl on its nodes,
@@ -836,8 +734,9 @@ static bool nouveau_powered_on(struct gpu_info_nouveau *gpu_info) {
 // GPUs: closing the node wherever there are two DRM cards would also make every
 // ordinary multi-GPU desktop reopen it on each refresh. To switch, stop
 // monitoring that GPU in NVTOP first, which closes the node.
-// A lit output also keeps the GPU awake, and its reads are not paused: the node
-// stays open rather than being reopened on each refresh. It is closed by the
+// A lit output also keeps the GPU awake, and its reads are not paused (see
+// device_pm_display_on): the node stays open rather than being reopened on
+// each refresh. It is closed by the
 // first refresh after the output goes dark, when runtime PM still reports the
 // GPU active. On a muxed laptop with runtime PM (v1 DSM), seen by a user other
 // than root, this refuses a switch while the NVIDIA GPU drives a lit output.
@@ -848,33 +747,62 @@ static bool nouveau_powered_on(struct gpu_info_nouveau *gpu_info) {
 // refresh interval, the GPU can suspend first; the node is then closed by the
 // next read after it resumes, or wakes the GPU once when NVTOP stops monitoring
 // it or exits.
-static bool nouveau_keep_node_open(struct gpu_info_nouveau *gpu_info, enum nouveau_runtime_pm runtime_pm) {
-  return !gpu_info->switcher_visible && (runtime_pm == nouveau_runtime_pm_off || nouveau_display_active(gpu_info));
+static bool nouveau_keep_node_open(struct gpu_info_nouveau *gpu_info, struct device_pm_status pm) {
+  return !gpu_info->switcher_visible && (!pm.can_suspend || device_pm_display_on(gpu_info->sysfs_fd));
 }
 
 // Returns whether the node was closed. Closing it restarts the autosuspend
 // delay (nouveau_drm_postclose marks the GPU busy), as an ioctl does.
-static bool nouveau_release_node(struct gpu_info_nouveau *gpu_info, enum nouveau_runtime_pm runtime_pm) {
-  if (gpu_info->drm_fd < 0 || nouveau_keep_node_open(gpu_info, runtime_pm))
+static bool nouveau_release_node(struct gpu_info_nouveau *gpu_info, struct device_pm_status pm) {
+  if (gpu_info->drm_fd < 0 || nouveau_keep_node_open(gpu_info, pm))
     return false;
   close(gpu_info->drm_fd);
   gpu_info->drm_fd = -1;
   return true;
 }
 
+// Runtime PM can never suspend the GPU: pstate can be read without an ioctl to
+// hold it awake. Not when NVTOP cannot tell (a runtime PM error, a power
+// directory without control, a delay it cannot read): device_pm_read_status
+// takes those for a GPU that cannot suspend, which is right for pacing the
+// reads (see there), but pstate reads the hardware unguarded: a GPU in such a
+// state is not read without an ioctl to be sure it is awake.
+static bool nouveau_runtime_pm_off(struct gpu_info_nouveau *gpu_info) {
+  char value[32];
+  if (device_sysfs_read_line(gpu_info->sysfs_fd, "power/runtime_status", value, sizeof(value))) {
+    if (!strcmp(value, "unsupported"))
+      return true;
+    if (!strcmp(value, "error"))
+      return false;
+  }
+  if (!device_sysfs_read_line(gpu_info->sysfs_fd, "power/control", value, sizeof(value))) {
+    // Without runtime PM support in the kernel, the GPU has no power directory
+    struct stat power;
+    return fstatat(gpu_info->sysfs_fd, "power", &power, 0) != 0;
+  }
+  if (strcmp(value, "auto"))
+    return true;
+  if (!device_sysfs_read_line(gpu_info->sysfs_fd, "power/autosuspend_delay_ms", value, sizeof(value)))
+    return false;
+  char *end;
+  errno = 0;
+  long delay = strtol(value, &end, 10);
+  // A negative delay prevents runtime suspend
+  return !errno && end != value && !*end && delay < 0;
+}
+
 // The reads that wake the GPU (open, ioctls, close) and the pstate clocks.
 // Returns whether the GPU was woken up.
 static bool nouveau_read_device(struct gpu_info_nouveau *gpu_info, struct gpuinfo_dynamic_info *dynamic_info) {
-  unsigned delay_ms;
-  enum nouveau_runtime_pm runtime_pm = nouveau_runtime_pm(gpu_info, &delay_ms);
+  struct device_pm_status pm = device_pm_read_status(gpu_info->sysfs_fd);
   // The effective IDs decide whether NVTOP can read debugfs
   bool pstate_wanted =
       gpu_info->pstate_path[0] && faccessat(AT_FDCWD, gpu_info->pstate_path, R_OK, AT_EACCESS) == 0;
   // With runtime PM, pstate is only read right after an ioctl, and only when
   // the delay is long enough and the GPU is powered on: otherwise no ioctl is
   // sent for it
-  bool pstate_needs_ioctl = pstate_wanted && runtime_pm == nouveau_runtime_pm_on &&
-                            delay_ms >= NOUVEAU_PSTATE_MIN_AUTOSUSPEND_MS && nouveau_powered_on(gpu_info);
+  bool pstate_needs_ioctl = pstate_wanted && pm.can_suspend && pm.delay_ms >= NOUVEAU_PSTATE_MIN_AUTOSUSPEND_MS &&
+                            nouveau_powered_on(gpu_info);
   // Opening the node wakes the GPU: only when an ioctl is to follow, for the
   // VRAM or to hold the GPU awake for pstate
   bool vram_wanted = !gpu_info->integrated && (!gpu_info->vram_total_valid || !gpu_info->vram_used_unsupported);
@@ -897,8 +825,8 @@ static bool nouveau_read_device(struct gpu_info_nouveau *gpu_info, struct gpuinf
   woken = woken || reached;
 
   if (pstate_wanted && nouveau_powered_on(gpu_info) &&
-      (runtime_pm == nouveau_runtime_pm_off ||
-       (runtime_pm == nouveau_runtime_pm_on && resumed && delay_ms >= NOUVEAU_PSTATE_MIN_AUTOSUSPEND_MS))) {
+      (nouveau_runtime_pm_off(gpu_info) ||
+       (pm.can_suspend && resumed && pm.delay_ms >= NOUVEAU_PSTATE_MIN_AUTOSUSPEND_MS))) {
     FILE *pstate = fopen(gpu_info->pstate_path, "r");
     if (pstate) {
       struct gpuinfo_dynamic_info clocks;
@@ -909,7 +837,7 @@ static bool nouveau_read_device(struct gpu_info_nouveau *gpu_info, struct gpuinf
         nouveau_copy_clocks(&clocks, dynamic_info);
     }
   }
-  return nouveau_release_node(gpu_info, runtime_pm) || woken;
+  return nouveau_release_node(gpu_info, pm) || woken;
 }
 
 static void nouveau_read_pcie_link(struct gpu_info_nouveau *gpu_info, struct gpuinfo_dynamic_info *dynamic_info) {
@@ -1015,8 +943,8 @@ static void nouveau_read_sensors(struct gpu_info_nouveau *gpu_info, struct gpuin
 
 // The reads of a refresh, by what they cost:
 // - Device reads (nouveau_read_device): the render node, its ioctls and
-//   pstate. They wake the GPU and are paced (nouveau_device_reads_paused); a
-//   pause keeps the values of the last read (nouveau_keep_device_values).
+//   pstate. They wake the GPU and are paced (device_pm_pace); a pause keeps
+//   the values of the last read (nouveau_keep_device_values).
 // - Wake-free reads (nouveau_read_wake_free): fields the kernel keeps, read on
 //   every refresh, the GPU asleep or not.
 // - Sensors (nouveau_read_sensors): read on every refresh while the GPU is
@@ -1030,12 +958,23 @@ static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
   struct gpuinfo_dynamic_info last = *dynamic_info;
 
-  // Monitoring must not keep a sleeping GPU awake
-  nouveau_refresh_runtime_status(gpu_info);
-  if (gpu_info->base.runtime_state != gpu_runtime_state_running) {
+  // Monitoring must not keep a sleeping GPU awake. nouveau tells nothing of
+  // the work of its clients: gpu_busy_percent, when there is one, is the only
+  // activity seen.
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  unsigned hints = 0;
+  if (GPUINFO_DYNAMIC_FIELD_VALID(&last, gpu_util_rate) && last.gpu_util_rate > 0)
+    hints |= device_pm_busy;
+  enum device_pm_state state;
+  enum device_pm_decision decision = device_pm_pace(&gpu_info->pacing, gpu_info->sysfs_fd, now, hints, &state);
+  gpu_info->base.runtime_state = gpu_runtime_state_running;
+  if (state == device_pm_suspended)
+    gpu_info->base.runtime_state = gpu_runtime_state_suspended;
+  else if (state == device_pm_suspending)
+    gpu_info->base.runtime_state = gpu_runtime_state_suspending;
+  if (decision == device_pm_asleep) {
     gpu_info->base.device_reads_skipped = true;
-    // Read it as soon as it resumes
-    gpu_info->have_device_read = false;
     nouveau_refresh_sleeping(gpu_info, &last);
     return;
   }
@@ -1044,18 +983,18 @@ static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 
   RESET_ALL(dynamic_info->valid);
 
-  nvtop_time now;
-  nvtop_get_current_time(&now);
-  if (nouveau_device_reads_paused(gpu_info, now)) {
+  if (decision == device_pm_pause) {
     nouveau_keep_device_values(gpu_info, &last, dynamic_info);
     // A node kept open for a lit output that went dark: the close restarts
-    // the delay, and the pause with it
-    unsigned delay_ms;
-    if (nouveau_release_node(gpu_info, nouveau_runtime_pm(gpu_info, &delay_ms)))
-      gpu_info->last_device_read = now;
+    // the delay, and the pause with it. Not once the GPU suspends: the close
+    // would wake it.
+    struct device_pm_status pm = device_pm_read_status(gpu_info->sysfs_fd);
+    if (pm.state == device_pm_active && nouveau_release_node(gpu_info, pm))
+      device_pm_record_access(&gpu_info->pacing, now);
   } else if (nouveau_read_device(gpu_info, dynamic_info)) {
-    gpu_info->have_device_read = true;
-    gpu_info->last_device_read = now;
+    // The delay restarts when the reads end
+    nvtop_get_current_time(&now);
+    device_pm_record_access(&gpu_info->pacing, now);
   }
   nouveau_read_wake_free(gpu_info, dynamic_info);
   nouveau_read_sensors(gpu_info, dynamic_info);
@@ -1064,6 +1003,11 @@ static void gpuinfo_nouveau_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 static void gpuinfo_nouveau_get_running_processes(struct gpu_info *_gpu_info) {
   (void)_gpu_info;
   // The fdinfo callback fills the process list during the common /proc sweep.
+}
+
+static void gpuinfo_nouveau_start_pacing(struct gpu_info *_gpu_info, nvtop_time start) {
+  struct gpu_info_nouveau *gpu_info = container_of(_gpu_info, struct gpu_info_nouveau, base);
+  device_pm_start_hold(&gpu_info->pacing, start);
 }
 
 // An unmonitored GPU is not refreshed, so nothing would close its render node
@@ -1075,7 +1019,8 @@ static void gpuinfo_nouveau_set_monitored(struct gpu_info *_gpu_info, bool monit
   if (!monitored && gpu_info->drm_fd >= 0) {
     close(gpu_info->drm_fd);
     gpu_info->drm_fd = -1;
-    gpu_info->have_device_read = true;
-    nvtop_get_current_time(&gpu_info->last_device_read);
+    nvtop_time now;
+    nvtop_get_current_time(&now);
+    device_pm_record_access(&gpu_info->pacing, now);
   }
 }

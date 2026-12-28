@@ -59,6 +59,14 @@ void gpuinfo_set_amdgpu_pcie_bw_enabled(bool enabled) { amdgpu_pcie_bw_enabled =
 
 bool gpuinfo_amdgpu_pcie_bw_enabled(void) { return amdgpu_pcie_bw_enabled; }
 
+void gpuinfo_set_device_sleep_policy(struct device_pm_policy policy) {
+#ifdef NVTOP_DEVICE_RUNTIME_PM
+  device_pm_set_policy(policy);
+#else
+  (void)policy;
+#endif
+}
+
 void register_gpu_vendor(struct gpu_vendor *vendor) { list_add(&vendor->list, &gpu_vendors); }
 
 bool gpuinfo_init_info_extraction(unsigned *monitored_dev_count, struct list_head *devices) {
@@ -112,6 +120,10 @@ bool gpuinfo_populate_static_infos(struct list_head *devices) {
   struct gpu_info *device;
 
   list_for_each_entry(device, devices, list) { device->vendor->populate_static_info(device); }
+  // The refreshes start now
+  nvtop_time start;
+  nvtop_get_current_time(&start);
+  list_for_each_entry(device, devices, list) { gpuinfo_start_device_pacing(device, start); }
   return true;
 }
 

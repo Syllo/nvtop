@@ -17,6 +17,7 @@
 #undef nvtop_device_current_pcie_link
 
 #include "nvtop/extract_gpuinfo.h"
+#include <ftw.h>
 #include <libdrm/drm.h>
 #include <libdrm/xe_drm.h>
 #include <stdarg.h>
@@ -44,12 +45,71 @@ static bool vram_region = true;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
-// The card directory: a missing path has no connectors. The display test
-// points it to a real directory, as the connectors are listed with readdir.
-static char card_syspath[PATH_MAX] = "/nvtop-test-card";
+static const char *card_syspath = "/nvtop-test-card";
+// The connectors of the card, in the drm/card1 directory of the PCI device
 static struct {
   const char *name, *enabled, *dpms;
 } connectors[] = {{"card1-DP-1", NULL, NULL}, {"card1-HDMI-A-1", NULL, NULL}, {"card10-DP-1", NULL, NULL}};
+
+// The runtime PM of the PCI device is read from a real directory, written from
+// runtime_status, pm_control, pm_delay and the connectors (NULL for a missing
+// file) each time the backend reads the clock, which it does before reading them
+static char pci_root[] = "/tmp/nvtop-intel-pci-XXXXXX";
+static int pci_fd = -1;
+
+static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+  (void)st;
+  (void)flag;
+  (void)ftw;
+  return remove(path);
+}
+
+static void remove_pci_root(void) { nftw(pci_root, remove_entry, 16, FTW_DEPTH | FTW_PHYS); }
+
+static void write_pci_attribute(const char *attribute, const char *value) {
+  if (!value) {
+    unlinkat(pci_fd, attribute, 0);
+    return;
+  }
+  int fd = openat(pci_fd, attribute, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0)
+    return;
+  ssize_t written = write(fd, value, strlen(value));
+  (void)written;
+  close(fd);
+}
+
+static void sync_pci_root(void) {
+  if (pci_fd < 0)
+    return;
+  write_pci_attribute("power/runtime_status", runtime_status);
+  write_pci_attribute("power/control", pm_control);
+  write_pci_attribute("power/autosuspend_delay_ms", pm_delay);
+  for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++) {
+    char path[64];
+    snprintf(path, sizeof(path), "drm/card1/%s/enabled", connectors[i].name);
+    write_pci_attribute(path, connectors[i].enabled);
+    snprintf(path, sizeof(path), "drm/card1/%s/dpms", connectors[i].name);
+    write_pci_attribute(path, connectors[i].dpms);
+  }
+}
+
+static void make_pci_root(void) {
+  if (pci_fd >= 0)
+    return;
+  if (!mkdtemp(pci_root))
+    return;
+  atexit(remove_pci_root);
+  pci_fd = open(pci_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  mkdirat(pci_fd, "power", 0700);
+  mkdirat(pci_fd, "drm", 0700);
+  mkdirat(pci_fd, "drm/card1", 0700);
+  for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++) {
+    char path[64];
+    snprintf(path, sizeof(path), "drm/card1/%s", connectors[i].name);
+    mkdirat(pci_fd, path, 0700);
+  }
+}
 
 // SR-IOV sysfs attributes and links of the PCI devices, by path
 static struct {
@@ -74,19 +134,14 @@ ssize_t intel_test_readlink(const char *path, char *buf, size_t size) {
 int intel_test_clock_gettime(clockid_t clock_id, struct timespec *out) {
   (void)clock_id;
   *out = sample_time;
+  sync_pci_root();
   return 0;
 }
 
 FILE *intel_test_fopen(const char *path, const char *mode) {
   (void)mode;
   const char *value = NULL;
-  if (!strcmp(path, "/nvtop-test-pci/power/runtime_status"))
-    value = runtime_status;
-  else if (!strcmp(path, "/nvtop-test-pci/power/control"))
-    value = pm_control;
-  else if (!strcmp(path, "/nvtop-test-pci/power/autosuspend_delay_ms"))
-    value = pm_delay;
-  else if (!strcmp(path, "/nvtop-test-pci/power/runtime_suspended_time"))
+  if (!strcmp(path, "/nvtop-test-pci/power/runtime_suspended_time"))
     ++accounting_reads;
   else if (!strcmp(path, "/proc/meminfo")) {
     ++meminfo_reads;
@@ -95,16 +150,6 @@ FILE *intel_test_fopen(const char *path, const char *mode) {
   for (unsigned i = 0; i < sysfs_file_count; i++)
     if (!strcmp(path, sysfs_files[i].path))
       value = sysfs_files[i].value;
-  size_t card_len = strlen(card_syspath);
-  if (!strncmp(path, card_syspath, card_len) && path[card_len] == '/') {
-    for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++) {
-      size_t name_len = strlen(connectors[i].name);
-      const char *attr = path + card_len + 1 + name_len;
-      if (strncmp(path + card_len + 1, connectors[i].name, name_len) || *attr != '/')
-        continue;
-      value = !strcmp(attr, "/enabled") ? connectors[i].enabled : !strcmp(attr, "/dpms") ? connectors[i].dpms : NULL;
-    }
-  }
   if (!value) {
     errno = ENOENT;
     return NULL;
@@ -211,6 +256,10 @@ static void init_gpu(void) {
   gpu.gpu_temp_sensor = 2;
   gpu.perf_event_fd = PERF_EVENT_FD_UNAVAILABLE;
   gpu.card_fd = 17;
+  make_pci_root();
+  gpu.sysfs_fd = pci_fd;
+  for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++)
+    connectors[i].enabled = connectors[i].dpms = NULL;
   sample_time = (nvtop_time){100, 0};
   runtime_status = "active\n";
   pm_control = "auto\n";
@@ -502,12 +551,12 @@ static bool cooldown_sampling(void) {
   sample_time.tv_sec++;
   sensor_delay_ms = 100;
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
-  CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100100000000));
+  CHECK(nvtop_time_u64(gpu.pacing.last_read) == UINT64_C(100100000000));
   CHECK(parse_cycles(7, 100, 1000, &process));
   // fdinfo was last read later than the sensors.
   sample_time = (nvtop_time){100, 500000000};
   gpuinfo_intel_get_running_processes(&gpu.base);
-  CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100500000000));
+  CHECK(nvtop_time_u64(gpu.pacing.last_read) == UINT64_C(100500000000));
   struct intel_process_info_cache *previous = gpu.last_update_process_cache;
   unsigned reads = sensor_reads, queries = ioctl_reads;
   const nvtop_time waiting[] = {{101, 800000000}, {101, 949999999}};
@@ -518,7 +567,7 @@ static bool cooldown_sampling(void) {
     CHECK(gpu.base.device_reads_skipped);
     CHECK(sensor_reads == reads && ioctl_reads == queries);
     CHECK(gpu.last_update_process_cache == previous);
-    CHECK(nvtop_time_u64(gpu.runtime_pm.last_read) == UINT64_C(100500000000));
+    CHECK(nvtop_time_u64(gpu.pacing.last_read) == UINT64_C(100500000000));
   }
   // The grace period expires exactly 1450 ms after the last fdinfo read.
   sample_time = (nvtop_time){101, 950000000};
@@ -655,8 +704,9 @@ static void set_processes(struct gpu_process *processes, const pid_t *pids, unsi
 }
 
 // The process list keeps the values of the last read during a grace period, as
-// the device does, rather than turning to N/A every other refresh.
-static bool grace_process_values(void) {
+// the device does, rather than turning to N/A every other refresh. Not once the
+// device slept: the next refresh may find it suspended, or already resuming.
+static bool grace_process_values_until(const char *sleep_status) {
   init_gpu();
   gpu.base.static_info.integrated_graphics = gpu.base.static_info.memory_shared_with_host = true;
   clock_mhz = 0;
@@ -696,8 +746,8 @@ static bool grace_process_values(void) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, used_memory));
   CHECK(gpu.base.dynamic_info.used_memory == MiB(7));
   CHECK(gpu.base.dynamic_info.free_memory == MiB(6));
-  // Suspended: the values are dropped, and not shown after the wake-up either
-  runtime_status = "suspended\n";
+  // Asleep: the values are dropped, and not shown after the wake-up either
+  runtime_status = sleep_status;
   sample_time.tv_sec++;
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
   set_processes(processes, (pid_t[]){100}, 1);
@@ -712,21 +762,11 @@ static bool grace_process_values(void) {
   return true;
 }
 
+static bool grace_process_values(void) { return grace_process_values_until("suspended\n"); }
+static bool grace_process_values_resuming(void) { return grace_process_values_until("resuming\n"); }
+
 // A lit output keeps the device awake: pausing would only show stale values
 static bool display_active(void) {
-  char root[] = "/tmp/nvtop-intel-XXXXXX";
-  CHECK(mkdtemp(root));
-  snprintf(card_syspath, sizeof(card_syspath), "%s/card1", root);
-  CHECK(!mkdir(card_syspath, 0700));
-  char path[PATH_MAX + 32];
-  const char *children[] = {"power", "card1-DP-1", "card1-HDMI-A-1", "card10-DP-1"};
-  for (unsigned i = 0; i < sizeof(children) / sizeof(*children); i++) {
-    snprintf(path, sizeof(path), "%s/%s", card_syspath, children[i]);
-    CHECK(!mkdir(path, 0700));
-  }
-  for (unsigned i = 0; i < sizeof(connectors) / sizeof(*connectors); i++)
-    connectors[i].enabled = connectors[i].dpms = NULL;
-
   init_gpu();
   clock_mhz = 0;
   baseline_read();
@@ -761,15 +801,59 @@ static bool display_active(void) {
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
   CHECK(gpu.base.runtime_state == gpu_runtime_state_suspended && sensor_reads == reads);
 
-  for (unsigned i = 0; i < sizeof(children) / sizeof(*children); i++) {
-    snprintf(path, sizeof(path), "%s/%s", card_syspath, children[sizeof(children) / sizeof(*children) - 1 - i]);
-    rmdir(path);
-  }
-  rmdir(card_syspath);
-  rmdir(root);
-  snprintf(card_syspath, sizeof(card_syspath), "/nvtop-test-card");
   clear_process_cache(&gpu.last_update_process_cache);
   clear_process_cache(&gpu.current_update_process_cache);
+  return true;
+}
+
+static void advance(uint64_t milliseconds) {
+  uint64_t now = nvtop_time_u64(sample_time) + milliseconds * UINT64_C(1000000);
+  sample_time = (nvtop_time){now / UINT64_C(1000000000), now % UINT64_C(1000000000)};
+}
+
+// A busy GT is read at every refresh, and for 30 s from the refresh after the
+// read that last saw it busy;
+// i915 tells no idle GT and is always read, as is any device when nvtop does not
+// let devices sleep
+static bool busy_hold(void) {
+  init_gpu();
+  baseline_read();
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.runtime_pm.idle_at_last_read && gpu.runtime_pm.last_read_complete);
+  clock_mhz = 0;
+  advance(100);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped && gpu.runtime_pm.idle_at_last_read);
+  advance(100);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped);
+  advance(29800);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!gpu.base.device_reads_skipped);
+  // 30 s after the refresh that first found the GT idle: each refresh is held
+  // by what the read before it saw
+  advance(100);
+  unsigned reads = sensor_reads;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.base.device_reads_skipped && sensor_reads == reads);
+
+  for (unsigned let_sleep = 0; let_sleep < 2; let_sleep++) {
+    init_gpu();
+    gpu.driver = let_sleep ? DRIVER_I915 : DRIVER_XE;
+    device_pm_set_policy((struct device_pm_policy){let_sleep, DEVICE_PM_DEFAULT_HOLD_S});
+    clock_mhz = 0;
+    baseline_read();
+    for (unsigned i = 0; i < 4; i++) {
+      gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+      CHECK(!gpu.base.device_reads_skipped);
+      advance(i == 2 ? 40000 : 100);
+    }
+    // A sleeping device is left alone
+    runtime_status = "suspended\n";
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(gpu.base.device_reads_skipped && gpu.base.runtime_state == gpu_runtime_state_suspended);
+  }
+  device_pm_set_policy((struct device_pm_policy){true, DEVICE_PM_DEFAULT_HOLD_S});
   return true;
 }
 
@@ -1076,8 +1160,10 @@ int main(int argc, char **argv) {
                {"baseline_required", baseline_required},
                {"busy_clients", busy_clients},
                {"grace_process_values", grace_process_values},
+               {"grace_process_values_resuming", grace_process_values_resuming},
                {"energy_long_pause", energy_long_pause},
                {"display_active", display_active},
+               {"busy_hold", busy_hold},
                {"sriov_discovery", sriov_discovery},
                {"sriov_vf_memory", sriov_vf_memory},
                {"sriov_vf_memory_from_processes", sriov_vf_memory_from_processes},

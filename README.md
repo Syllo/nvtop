@@ -428,6 +428,13 @@ so per-process data and device memory computed from it only cover that user.
 When several processes share one device client (for example after `fork()`),
 its usage is shown on one of them; the others are listed without metrics.
 
+NVTOP lets idle devices sleep to save power: once a device has shown no
+activity for a while (30 seconds by default), NVTOP briefly pauses its readings
+so the device can go to sleep. NVTOP can wake devices when it starts, but after
+that it does not wake a device that is asleep. While a device is in use, it is
+read at the normal refresh rate. Turn this off in the setup window (F2) or with
+`--sleep-after=never` to always read at the refresh rate.
+
 ### AMD
 
 AMD GPUs are supported through the `amdgpu` driver. Older GPUs using `radeon`
@@ -523,9 +530,10 @@ The NPU only appears when `/dev/accel/accelN` can be opened (usually through
 membership in the `render` group). The processes using it are listed with the
 NPU memory they hold. NPU utilization, per process and for the device, requires
 Linux 7.4 or newer; earlier kernels show `N/A`. On Strix, Krackan and Strix
-Halo, the utilization of the device is also reported on earlier kernels, with
-its busiest column, along with the NPU power and frequency. Temperature is not
-reported.
+Halo, firmware also reports the device utilization on earlier kernels, with
+its busiest column, along with the NPU power and frequency. These firmware
+metrics come from the APU graphics device, and are not shown while it sleeps.
+Temperature is not reported.
 
 ### NVIDIA
 
@@ -544,9 +552,6 @@ that report it.
 - Clocks are shown only when NVTOP runs as root, and only on some cards.
 - GPU utilization and per-process GPU usage show `N/A`: nouveau does not report
   them. Processes using the GPU are still listed.
-
-On laptops with hybrid graphics, NVTOP lets an idle NVIDIA GPU sleep. While the
-GPU is awake, memory usage and clocks update every few seconds.
 
 Jetson TK1, TX1 and TX2 boards running nouveau show their GPU as integrated,
 using system memory.

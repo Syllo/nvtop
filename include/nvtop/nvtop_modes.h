@@ -50,6 +50,10 @@ struct nvtop_cli_options {
   bool show_gpu_info_bar;
   bool show_all_info_bar;
   bool enable_amdgpu_pcie_bw;
+  // --sleep-after: SECONDS, or never to keep reading idle devices
+  bool sleep_after_set;
+  bool let_devices_sleep;
+  unsigned sleep_after;
   bool dynamic_memory_units;
   bool show_snapshot;
   bool loop_snapshot;

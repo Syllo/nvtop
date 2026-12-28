@@ -237,6 +237,12 @@ if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT)
   target_sources(nvtop PRIVATE extract_gpuinfo_amdgpu_metrics.c)
 endif()
 
+# The runtime PM pacing of the devices that a read can keep awake
+if(AMDGPU_SUPPORT OR AMD_NPU_SUPPORT OR INTEL_SUPPORT OR NOUVEAU_SUPPORT)
+  target_sources(nvtop PRIVATE device_runtime_pm.c)
+  target_compile_definitions(nvtop PRIVATE NVTOP_DEVICE_RUNTIME_PM)
+endif()
+
 if(AMD_NPU_SUPPORT)
   message(STATUS "Building with AMD NPU support")
   target_sources(nvtop PRIVATE extract_npuinfo_amd.c)

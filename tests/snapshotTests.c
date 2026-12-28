@@ -29,6 +29,10 @@ static int snapshot_test_sleep(const struct timespec *delay, struct timespec *re
 
 static const char *test_case;
 static unsigned elapsed_ms, starts, stops, num_devices;
+// The pacing of every device starts once, from the same time, before the refreshes
+static unsigned pacing_starts;
+static nvtop_time pacing_start;
+static bool pacing_started_together = true;
 static struct gpu_info test_devices[2];
 static bool sampling;
 
@@ -62,6 +66,13 @@ static void set_monitored(struct gpu_info *device, bool monitored) {
   }
 }
 
+static void start_pacing(struct gpu_info *device, nvtop_time start) {
+  (void)device;
+  if (pacing_starts++ && (start.tv_sec != pacing_start.tv_sec || start.tv_nsec != pacing_start.tv_nsec))
+    pacing_started_together = false;
+  pacing_start = start;
+}
+
 static void static_info(struct gpu_info *device) {
   snprintf(device->static_info.device_name, sizeof(device->static_info.device_name), "Snapshot fixture");
   SET_VALID(gpuinfo_device_name_valid, device->static_info.valid);
@@ -76,6 +87,8 @@ static void static_info(struct gpu_info *device) {
 
 static void refresh_device(struct gpu_info *device) {
   backend_log("SDK refresh diagnostic\n");
+  if (pacing_starts != num_devices)
+    pacing_started_together = false;
   struct gpuinfo_dynamic_info *dynamic = &device->dynamic_info;
   RESET_ALL(dynamic->valid);
   SET_GPUINFO_DYNAMIC(dynamic, mem_util_rate, 1);
@@ -121,6 +134,7 @@ static struct gpu_vendor test_vendor = {
     .refresh_dynamic_info = refresh_device,
     .refresh_running_processes = processes,
     .set_monitored = set_monitored,
+    .start_pacing = start_pacing,
     .name = "Snapshot fixture",
     .processing_unit = gpu_processing_unit_npu,
 };
@@ -244,6 +258,7 @@ int main(int argc, char **argv) {
     CHECK(strstr(diagnostic_text, "SDK shutdown diagnostic"));
   }
   CHECK(result == EXIT_SUCCESS && starts == num_devices && stops == num_devices);
+  CHECK(pacing_starts == num_devices && pacing_started_together);
   CHECK(strstr(json, "\"mem_util\": 1,"));
   // What the interface takes from the vendor, and the static info it lays out with
   CHECK(strstr(json, "\"vendor\": \"Snapshot fixture\",\n") && strstr(json, "\"processing_unit\": \"NPU\",\n"));

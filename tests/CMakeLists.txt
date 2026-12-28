@@ -40,6 +40,7 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     intelTests.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_i915.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_xe.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
@@ -58,7 +59,8 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_sanitizers(intelTests)
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
-                    baseline_required busy_clients grace_process_values energy_long_pause display_active
+                    baseline_required busy_clients grace_process_values grace_process_values_resuming
+                    energy_long_pause display_active busy_hold
                     sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes
                     fdinfo_types)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
@@ -274,6 +276,16 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(deviceRuntimePmTests deviceRuntimePmTests.c ${PROJECT_SOURCE_DIR}/src/time.c)
+  target_include_directories(deviceRuntimePmTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(deviceRuntimePmTests PRIVATE _GNU_SOURCE)
+  set_property(TARGET deviceRuntimePmTests PROPERTY C_STANDARD 11)
+  add_sanitizers(deviceRuntimePmTests)
+  foreach(test_case default_policy idle_pause busy_hold awake_hold need_sample display_on cannot_suspend
+                    sleep_disabled hold_policy suspended_after_quiet_period startup_hold)
+    add_test(NAME DeviceRuntimePm.${test_case} COMMAND deviceRuntimePmTests ${test_case})
+  endforeach()
+
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
   target_compile_definitions(fdinfoTests PRIVATE _GNU_SOURCE)
@@ -377,6 +389,7 @@ if (BUILD_TESTING AND GTest_FOUND)
     ${PROJECT_SOURCE_DIR}/src/interface_options.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/ini.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
   )
   if (UNIX AND NOT APPLE)
     target_sources(testLib PRIVATE ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c)
@@ -591,6 +604,7 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   add_executable(amdxdnaTests
     amdxdnaTests.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
@@ -608,7 +622,8 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   foreach (test_case fdinfo_idle fdinfo_active fdinfo_total_fallback fdinfo_other_driver
                     fdinfo_callback process_utilization memory_display device_discovery firmware_utilization
                     firmware_utilization_absent firmware_utilization_retry
-                    firmware_utilization_retry_limit)
+                    firmware_utilization_retry_limit firmware_respects_gpu_runtime_pm
+                    firmware_lookup_skips_rejected)
     add_test(NAME Amdxdna.${test_case} COMMAND amdxdnaTests ${test_case})
   endforeach()
 endif()
@@ -644,6 +659,7 @@ if(BUILD_TESTING AND NOUVEAU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(nouveauTests
     nouveauTests.c
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
@@ -689,6 +705,7 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
     ${PROJECT_SOURCE_DIR}/src/pcie_utilization.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_amdgpu_metrics.c
+    ${PROJECT_SOURCE_DIR}/src/device_runtime_pm.c
     ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
     ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
     ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
@@ -708,7 +725,9 @@ if(BUILD_TESTING AND AMDGPU_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     metrics_video_v1_3 metrics_video_v1_5 metrics_video_v1_7_v1_8 metrics_video_v1_9 metrics_video_apu
                     metrics_pcie_bandwidth_fixed metrics_pcie_bandwidth_v1_9
                     metrics_clocks_dgpu metrics_clocks_mi300 metrics_clocks_apu metrics_gfx_power
-                    metrics_dram_throughput metrics_npu fdinfo_types kfd_types pcie_bw_option reserved_memory_regions)
+                    metrics_dram_throughput metrics_npu fdinfo_types kfd_types pcie_bw_option reserved_memory_regions
+                    runtime_pm_quiet_period runtime_pm_busy runtime_pm_hardware_busy runtime_pm_held_awake runtime_pm_suspend
+                    runtime_pm_always_active runtime_pm_suspend_before_sample runtime_pm_startup_hold)
     add_test(NAME Amdgpu.${test_case} COMMAND amdgpuTests ${test_case})
   endforeach()
 endif()
