@@ -39,7 +39,7 @@ struct nvtop_device {
 static nvtop_device pci_device = {0}, card_device = {1}, hwmon_device = {2};
 static struct gpu_info_intel gpu;
 static nvtop_time sample_time;
-static const char *runtime_status, *pm_control, *pm_delay, *meminfo, *hwmon_pwm1;
+static const char *runtime_status, *pm_control, *pm_delay, *meminfo, *hwmon_fan1_input, *hwmon_fan1_max, *hwmon_pwm1;
 static unsigned long long vram_used = MiB(2048);
 static bool vram_region = true;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
@@ -199,8 +199,10 @@ int test_get_sysattr_value(nvtop_device *device, const char *attr, const char **
     *value = "2000";
   else if (!strcmp(attr, "temp2_input"))
     *value = "40000";
-  else if (!strcmp(attr, "fan1_input"))
-    *value = "1200";
+  else if (!strcmp(attr, "fan1_input") && hwmon_fan1_input)
+    *value = hwmon_fan1_input;
+  else if (!strcmp(attr, "fan1_max") && hwmon_fan1_max)
+    *value = hwmon_fan1_max;
   else if (!strcmp(attr, "pwm1") && hwmon_pwm1)
     *value = hwmon_pwm1;
   else if (!strcmp(attr, "power1_max"))
@@ -267,6 +269,8 @@ static void init_gpu(void) {
   pm_control = "auto\n";
   pm_delay = "1000\n";
   meminfo = "MemTotal: 16384 kB\nMemAvailable: 6144 kB\n";
+  hwmon_fan1_input = "1200";
+  hwmon_fan1_max = NULL;
   hwmon_pwm1 = NULL;
   clock_mhz = 900;
   energy_uj = 1000000;
@@ -1145,38 +1149,152 @@ static bool sriov_vf_processes(void) {
   return true;
 }
 
-// Report fan duty percentage from hwmon pwm1 (0..255) when exposed alongside fan1_input
-static bool hwmon_pwm1_fan_speed(void) {
+// Prefer measured fan1_input / fan1_max over target pwm1 duty; fall back to pwm1 only when fan1_input is unavailable
+static bool hwmon_fan_speed(void) {
   init_gpu();
   const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
 
-  // Missing pwm1 leaves fan_speed unset while fan_rpm is still reported
+  // fan1_input alone leaves fan_speed unset so the UI displays measured RPM
+  hwmon_fan1_input = "1200";
+  hwmon_fan1_max = NULL;
   hwmon_pwm1 = NULL;
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1200);
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
 
-  // Standard 0..255 duty values round to 0..100%
+  // fan1_input + pwm1 without fan1_max must NOT substitute target pwm1 for measured RPM
+  hwmon_pwm1 = "128";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1200);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+
+  // fan1_input + fan1_max computes measured percentage (min(fan_rpm * 100 / fan1_max, 100)), ignoring pwm1
+  hwmon_fan1_input = "1200";
+  hwmon_fan1_max = "3000";
+  hwmon_pwm1 = "255";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1200);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 40);
+
+  // Real Battlemage values: 1887 * 100 / 4980 = 37%
+  hwmon_fan1_input = "1887";
+  hwmon_fan1_max = "4980";
+  hwmon_pwm1 = "92";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1887);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 37);
+
+  // 0-RPM fan stop reports 0 RPM and 0%, not the target pwm1 duty
+  hwmon_fan1_input = "0";
+  hwmon_fan1_max = "3000";
+  hwmon_pwm1 = "128";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 0);
+
+  // Measured RPM above fan1_max clamps to 100%
+  hwmon_fan1_input = "3500";
+  hwmon_fan1_max = "3000";
+  hwmon_pwm1 = "128";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 3500);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 100);
+
+  // Large RPM values do not overflow 32-bit multiplication before division
+  hwmon_fan1_input = "50000000";
+  hwmon_fan1_max = "100000000";
+  hwmon_pwm1 = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 50000000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+
+  // Surrounding whitespace in sysfs values is accepted
+  hwmon_fan1_input = " 1500\n";
+  hwmon_fan1_max = " 3000\n";
+  hwmon_pwm1 = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1500);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+
+  // Zero or malformed fan1_max leaves fan_speed unset without falling back to pwm1
+  hwmon_fan1_input = "1200";
+  hwmon_pwm1 = "128";
+  static const char *const bad_fan_max[] = {"0", "", "invalid", "-3000", "3000rpm", "99999999999999999999999"};
+  for (unsigned i = 0; i < sizeof(bad_fan_max) / sizeof(*bad_fan_max); ++i) {
+    hwmon_fan1_max = bad_fan_max[i];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1200);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+  }
+
+  // Missing fan1_input falls back to pwm1 (0..255 -> 0..100%)
+  hwmon_fan1_input = NULL;
+  hwmon_fan1_max = "3000";
+  hwmon_pwm1 = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+
   hwmon_pwm1 = "0";
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 0);
 
   hwmon_pwm1 = "128";
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
 
   hwmon_pwm1 = "255";
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 100);
 
-  // Out-of-range values clamp to 100%, malformed strings leave fan_speed unset
+  // Out-of-range pwm1 clamps to 100%, whitespace is accepted
   hwmon_pwm1 = "300";
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 100);
 
-  hwmon_pwm1 = "invalid";
+  hwmon_pwm1 = " 64\n";
   gpuinfo_intel_refresh_dynamic_info(&gpu.base);
-  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 25);
+
+  // Malformed pwm1 leaves both fields unset
+  static const char *const bad_pwm[] = {"", "invalid", "-5", "128abc", "99999999999999999999999"};
+  for (unsigned i = 0; i < sizeof(bad_pwm) / sizeof(*bad_pwm); ++i) {
+    hwmon_pwm1 = bad_pwm[i];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+  }
+
+  // Unreadable/malformed fan1_input also falls back to pwm1
+  hwmon_fan1_max = "3000";
+  hwmon_pwm1 = "128";
+  static const char *const bad_fan_input[] = {"", "invalid", "-10", "1200rpm", "99999999999999999999999"};
+  for (unsigned i = 0; i < sizeof(bad_fan_input) / sizeof(*bad_fan_input); ++i) {
+    hwmon_fan1_input = bad_fan_input[i];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+    CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+  }
+
+  // Both drivers (xe and i915) share the hwmon fan priority rule
+  gpu.driver = DRIVER_I915;
+  hwmon_fan1_input = "2000";
+  hwmon_fan1_max = "4000";
+  hwmon_pwm1 = "255";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 2000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+
+  hwmon_fan1_input = NULL;
+  hwmon_pwm1 = "128";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
 
   return true;
 }
@@ -1187,7 +1305,7 @@ int main(int argc, char **argv) {
     bool (*run)(void);
   } cases[] = {{"suspending", suspending},
                {"fdinfo_types", fdinfo_types},
-               {"hwmon_pwm1_fan_speed", hwmon_pwm1_fan_speed},
+               {"hwmon_fan_speed", hwmon_fan_speed},
                {"suspended", suspended},
                {"unavailable_status", unavailable_status},
                {"shared_sleep", shared_sleep},
