@@ -112,6 +112,7 @@ struct gpu_info_intel {
     // hwmon reports a 64-bit count: a long pause between two reads can exceed 2^32 µJ
     uint64_t energy_uj;
     struct timespec time;
+    unsigned channel;
   } energy;
 
   // Whether the GT was idle at the last read of the awake device

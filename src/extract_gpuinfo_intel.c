@@ -326,7 +326,7 @@ bool gpuinfo_intel_get_device_handles(struct list_head *devices_list, unsigned *
 
 // Parse a non-negative integer hwmon attribute, rejecting empty, negative,
 // trailing-garbage, or out-of-range values
-static bool read_hwmon_uint(nvtop_device *hwmon, const char *attribute, unsigned *value) {
+static bool read_hwmon_u64(nvtop_device *hwmon, const char *attribute, uint64_t *value) {
   const char *raw;
   if (nvtop_device_get_sysattr_value(hwmon, attribute, &raw) < 0 || !raw)
     return false;
@@ -336,10 +336,18 @@ static bool read_hwmon_uint(nvtop_device *hwmon, const char *attribute, unsigned
     return false;
   errno = 0;
   char *end = NULL;
-  unsigned long parsed = strtoul(raw, &end, 10);
+  uintmax_t parsed = strtoumax(raw, &end, 10);
   while (*end && isspace((unsigned char)*end))
     ++end;
-  if (end == raw || *end != '\0' || errno == ERANGE || parsed > UINT_MAX)
+  if (end == raw || *end != '\0' || errno == ERANGE || parsed > UINT64_MAX)
+    return false;
+  *value = (uint64_t)parsed;
+  return true;
+}
+
+static bool read_hwmon_uint(nvtop_device *hwmon, const char *attribute, unsigned *value) {
+  uint64_t parsed;
+  if (!read_hwmon_u64(hwmon, attribute, &parsed) || parsed > UINT_MAX)
     return false;
   *value = (unsigned)parsed;
   return true;
@@ -354,6 +362,62 @@ static bool read_hwmon_temp(nvtop_device *hwmon, unsigned sensor, const char *at
     return false;
   *celsius = strtoul(value, NULL, 10) / 1000;
   return true;
+}
+
+// Xe exposes up to three fan channels. Report the first channel with a
+// measured fan speed, or the first channel with a PWM duty reading if none has
+// a speed sensor. A channel's max RPM belongs to that same fan channel.
+#define INTEL_MAX_FAN_CHANNELS 3
+static void refresh_hwmon_fan_speed(nvtop_device *hwmon, struct gpuinfo_dynamic_info *dynamic_info) {
+  for (unsigned channel = 1; channel <= INTEL_MAX_FAN_CHANNELS; ++channel) {
+    char attribute[32];
+    unsigned fan_rpm, fan_max;
+    snprintf(attribute, sizeof(attribute), "fan%u_input", channel);
+    if (!read_hwmon_uint(hwmon, attribute, &fan_rpm))
+      continue;
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fan_rpm);
+    snprintf(attribute, sizeof(attribute), "fan%u_max", channel);
+    if (read_hwmon_uint(hwmon, attribute, &fan_max) && fan_max > 0) {
+      uint64_t fan_speed = (uint64_t)fan_rpm * 100 / fan_max;
+      SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, fan_speed > 100 ? 100 : (unsigned)fan_speed);
+    }
+    return;
+  }
+  for (unsigned channel = 1; channel <= INTEL_MAX_FAN_CHANNELS; ++channel) {
+    char attribute[32];
+    unsigned pwm;
+    snprintf(attribute, sizeof(attribute), "pwm%u", channel);
+    if (!read_hwmon_uint(hwmon, attribute, &pwm))
+      continue;
+    if (pwm > 255)
+      pwm = 255;
+    SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, (pwm * 100 + 127) / 255);
+    return;
+  }
+}
+
+// Xe memory max frequency is exposed per tile (up to two tiles per device).
+// PVC uses memory/freq0/max_freq; Crescent Island uses memory/max_freq. Report
+// the maximum valid value across tiles.
+static bool read_xe_mem_max_freq(nvtop_device *device, unsigned *max_freq) {
+  bool found = false;
+  unsigned best = 0;
+  for (unsigned tile = 0; tile < 2; ++tile) {
+    char attribute[64];
+    unsigned value;
+    snprintf(attribute, sizeof(attribute), "tile%u/memory/freq0/max_freq", tile);
+    if (!read_hwmon_uint(device, attribute, &value) || value == 0) {
+      snprintf(attribute, sizeof(attribute), "tile%u/memory/max_freq", tile);
+      if (!read_hwmon_uint(device, attribute, &value) || value == 0)
+        continue;
+    }
+    if (!found || value > best)
+      best = value;
+    found = true;
+  }
+  if (found)
+    *max_freq = best;
+  return found;
 }
 
 // The xe driver numbers its sensors (temp2 = pkg, temp3 = vram, temp6+ = vram_ch_<n>) and
@@ -661,28 +725,22 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   }
   // GPU memory clock
   // Intel only exposes the maximum memory frequency, so report it as such
-  const char *mem_max_freq;
-  const char *mem_max_freq_sysattr = is_xe ? "tile0/memory/freq0/max_freq" : "gt/gt0/mem_RP0_freq_mhz";
-  if (nvtop_device_get_sysattr_value(clock_device, mem_max_freq_sysattr, &mem_max_freq) >= 0) {
-    unsigned val = strtoul(mem_max_freq, NULL, 10);
-    SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, val);
+  if (is_xe) {
+    unsigned val;
+    if (read_xe_mem_max_freq(clock_device, &val))
+      SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, val);
+  } else {
+    const char *mem_max_freq;
+    if (nvtop_device_get_sysattr_value(clock_device, "gt/gt0/mem_RP0_freq_mhz", &mem_max_freq) >= 0) {
+      unsigned val = strtoul(mem_max_freq, NULL, 10);
+      SET_GPUINFO_DYNAMIC(dynamic_info, mem_clock_speed_max, val);
+    }
   }
 
   refresh_pcie_link(gpu_info);
 
   if (hwmon_dev_noncached) {
-    unsigned fan_rpm, fan_max, pwm;
-    if (read_hwmon_uint(hwmon_dev_noncached, "fan1_input", &fan_rpm)) {
-      SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fan_rpm);
-      if (read_hwmon_uint(hwmon_dev_noncached, "fan1_max", &fan_max) && fan_max > 0) {
-        uint64_t fan_speed = (uint64_t)fan_rpm * 100 / fan_max;
-        SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, fan_speed > 100 ? 100 : (unsigned)fan_speed);
-      }
-    } else if (read_hwmon_uint(hwmon_dev_noncached, "pwm1", &pwm)) {
-      if (pwm > 255)
-        pwm = 255;
-      SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, (pwm * 100 + 127) / 255);
-    }
+    refresh_hwmon_fan_speed(hwmon_dev_noncached, dynamic_info);
 
     unsigned temp;
     if (read_hwmon_temp(hwmon_dev_noncached, gpu_info->gpu_temp_sensor, "input", &temp))
@@ -690,57 +748,60 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     if (static_info->mem_temp_sensor && read_hwmon_mem_temp(gpu_info, hwmon_dev_noncached, &temp))
       SET_GPUINFO_DYNAMIC(dynamic_info, mem_temp, temp);
 
-    const char *hwmon_power_max = NULL;
-    const char *hwmon_energy = NULL;
-    for (unsigned i = 0; i < (is_xe ? 2 : 1); i++) {
-      // Max Power
-      if (hwmon_power_max == NULL || hwmon_power_max[0] == '0') {
-        // power1 is for i915 and `card` on supported cards on xe, power2 is `pkg` on xe
-        nvtop_device_get_sysattr_value(hwmon_dev_noncached, i == 0 ? "power1_max" : "power2_max", &hwmon_power_max);
-      }
-      if (hwmon_power_max == NULL || hwmon_power_max[0] == '0') {
-        // Cards without power*_max (e.g. some Battlemage) expose the configured cap instead;
-        // prefer it over power*_crit, which is a critical threshold rather than the max
-        nvtop_device_get_sysattr_value(hwmon_dev_noncached, i == 0 ? "power1_cap" : "power2_cap", &hwmon_power_max);
-      }
-      if (hwmon_power_max == NULL || hwmon_power_max[0] == '0') {
-        // Battlemage (xe) uses power*_crit
-        nvtop_device_get_sysattr_value(hwmon_dev_noncached, i == 0 ? "power1_crit" : "power2_crit", &hwmon_power_max);
-      }
-      if (hwmon_power_max == NULL || hwmon_power_max[0] == '0') {
-        // Both drivers have this, but it seems to be 0
-        nvtop_device_get_sysattr_value(hwmon_dev_noncached, i == 0 ? "power1_rated_max" : "power2_rated_max", &hwmon_power_max);
-      }
-
-      // Energy Usage
-      if (hwmon_energy == NULL || hwmon_energy[0] == '0') {
-        // energy1 is for i915 and `card` on supported cards on xe, energy2 is `pkg` on xe
-        nvtop_device_get_sysattr_value(hwmon_dev_noncached, i == 0 ? "energy1_input" : "energy2_input", &hwmon_energy);
+    // power1 is for i915 and `card` on supported cards on xe, power2 is `pkg` on xe.
+    // Cards without power*_max (e.g. some Battlemage) expose the configured cap
+    // instead, then the firmware default/maximum PL2, then power*_crit.
+    static const char *const power_limit_attrs[2][5] = {
+        {"power1_max", "power1_cap", "power1_cap_max", "power1_crit", "power1_rated_max"},
+        {"power2_max", "power2_cap", "power2_cap_max", "power2_crit", "power2_rated_max"},
+    };
+    unsigned power_limit = 0;
+    bool have_power_limit = false;
+    for (unsigned channel = 0; channel < (is_xe ? 2 : 1) && !have_power_limit; ++channel) {
+      for (unsigned attr = 0; attr < 5; ++attr) {
+        if (read_hwmon_uint(hwmon_dev_noncached, power_limit_attrs[channel][attr], &power_limit) && power_limit > 0) {
+          have_power_limit = true;
+          break;
+        }
       }
     }
+    if (have_power_limit)
+      SET_GPUINFO_DYNAMIC(dynamic_info, power_draw_max, power_limit / 1000);
 
-    // Check if we found the max power draw
-    if (hwmon_power_max != NULL) {
-      unsigned val = strtoul(hwmon_power_max, NULL, 10);
-      SET_GPUINFO_DYNAMIC(dynamic_info, power_draw_max, val / 1000);
+    // energy1 is for i915 and `card` on supported cards on xe, energy2 is `pkg` on xe.
+    // Prefer a nonzero sample, but keep a valid zero when no such sample exists.
+    bool have_energy = false;
+    uint64_t energy_uj = 0;
+    unsigned energy_channel = 0;
+    for (unsigned channel = 0; channel < (is_xe ? 2 : 1); ++channel) {
+      uint64_t sample;
+      if (!read_hwmon_u64(hwmon_dev_noncached, channel == 0 ? "energy1_input" : "energy2_input", &sample) ||
+          (have_energy && sample == 0))
+        continue;
+      have_energy = true;
+      energy_uj = sample;
+      energy_channel = channel;
+      if (sample != 0)
+        break;
     }
 
     // Check if we found the energy usage and convert it into a wattage
-    if (hwmon_energy != NULL) {
+    if (have_energy) {
       nvtop_time ts;
       nvtop_get_current_time(&ts);
-      uint64_t val = strtoull(hwmon_energy, NULL, 10);
       // Skip the first update so we have a time delta. A decreasing counter
       // (reset by a suspend nvtop did not see) gives no average.
       uint64_t time_ns = nvtop_difftime_u64(gpu_info->energy.time, ts);
-      if (gpu_info->energy.time.tv_sec != 0 && val >= gpu_info->energy.energy_uj && time_ns) {
+      if (gpu_info->energy.time.tv_sec != 0 && gpu_info->energy.channel == energy_channel &&
+          energy_uj >= gpu_info->energy.energy_uj && time_ns) {
         // µJ * 1e6 / ns gives mW without overflow up to 18 MJ between two reads
-        uint64_t power_mw = (val - gpu_info->energy.energy_uj) * UINT64_C(1000000) / time_ns;
+        uint64_t power_mw = (energy_uj - gpu_info->energy.energy_uj) * UINT64_C(1000000) / time_ns;
         if (power_mw <= UINT_MAX)
           SET_GPUINFO_DYNAMIC(dynamic_info, power_draw, (unsigned)power_mw);
       }
-      gpu_info->energy.energy_uj = val;
+      gpu_info->energy.energy_uj = energy_uj;
       gpu_info->energy.time = ts;
+      gpu_info->energy.channel = energy_channel;
     }
   }
 

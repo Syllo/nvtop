@@ -39,13 +39,25 @@ struct nvtop_device {
 static nvtop_device pci_device = {0}, card_device = {1}, hwmon_device = {2};
 static struct gpu_info_intel gpu;
 static nvtop_time sample_time;
-static const char *runtime_status, *pm_control, *pm_delay, *meminfo, *hwmon_fan1_input, *hwmon_fan1_max, *hwmon_pwm1;
+static const char *runtime_status, *pm_control, *pm_delay, *meminfo;
+static const char *hwmon_fan_input[4], *hwmon_fan_max[4], *hwmon_pwm[4];
+#define hwmon_fan1_input hwmon_fan_input[1]
+#define hwmon_fan2_input hwmon_fan_input[2]
+#define hwmon_fan3_input hwmon_fan_input[3]
+#define hwmon_fan1_max hwmon_fan_max[1]
+#define hwmon_fan2_max hwmon_fan_max[2]
+#define hwmon_fan3_max hwmon_fan_max[3]
+#define hwmon_pwm1 hwmon_pwm[1]
+static const char *xe_mem_freq[2][2];
+static const char *hwmon_power[2][5]; // max, cap, cap_max, crit, rated_max
 static unsigned long long vram_total = MiB(8192), vram_used = MiB(2048);
 static unsigned long long vram1_total = MiB(8192), vram1_used;
 static bool vram_region = true, vram1_region, mem_regions_query_fails;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
+static bool hwmon_energy1_available;
+static const char *hwmon_energy2;
 static const char *card_syspath = "/nvtop-test-card";
 // The connectors of the card, in the drm/card1 directory of the PCI device
 static struct {
@@ -185,6 +197,60 @@ int test_current_pcie_link(nvtop_device *device, nvtop_pcie_link *link) {
   return 0;
 }
 
+static bool mock_xe_mem_freq(const char *attr, const char **value) {
+  for (unsigned tile = 0; tile < 2; ++tile) {
+    for (unsigned style = 0; style < 2; ++style) {
+      char name[64];
+      if (style == 0)
+        snprintf(name, sizeof(name), "tile%u/memory/freq0/max_freq", tile);
+      else
+        snprintf(name, sizeof(name), "tile%u/memory/max_freq", tile);
+      if (!strcmp(attr, name) && xe_mem_freq[tile][style]) {
+        *value = xe_mem_freq[tile][style];
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool mock_hwmon_fan(const char *attr, const char **value) {
+  for (unsigned channel = 1; channel <= 3; ++channel) {
+    char name[32];
+    snprintf(name, sizeof(name), "fan%u_input", channel);
+    if (!strcmp(attr, name) && hwmon_fan_input[channel]) {
+      *value = hwmon_fan_input[channel];
+      return true;
+    }
+    snprintf(name, sizeof(name), "fan%u_max", channel);
+    if (!strcmp(attr, name) && hwmon_fan_max[channel]) {
+      *value = hwmon_fan_max[channel];
+      return true;
+    }
+    snprintf(name, sizeof(name), "pwm%u", channel);
+    if (!strcmp(attr, name) && hwmon_pwm[channel]) {
+      *value = hwmon_pwm[channel];
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool mock_hwmon_power_attr(const char *attr, const char **value) {
+  static const char *const names[5] = {"max", "cap", "cap_max", "crit", "rated_max"};
+  for (unsigned channel = 0; channel < 2; ++channel) {
+    for (unsigned attr_index = 0; attr_index < 5; ++attr_index) {
+      char name[32];
+      snprintf(name, sizeof(name), "power%u_%s", channel + 1, names[attr_index]);
+      if (!strcmp(attr, name) && hwmon_power[channel][attr_index]) {
+        *value = hwmon_power[channel][attr_index];
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 int test_get_sysattr_value(nvtop_device *device, const char *attr, const char **value) {
   (void)device;
   ++sensor_reads;
@@ -194,30 +260,34 @@ int test_get_sysattr_value(nvtop_device *device, const char *attr, const char **
     *value = clock;
     uint64_t now = nvtop_time_u64(sample_time) + sensor_delay_ms * UINT64_C(1000000);
     sample_time = (nvtop_time){now / UINT64_C(1000000000), now % UINT64_C(1000000000)};
-  } else if (!strcmp(attr, "tile0/gt0/freq0/max_freq") || !strcmp(attr, "gt_max_freq_mhz"))
+    return 0;
+  }
+  if (!strcmp(attr, "tile0/gt0/freq0/max_freq") || !strcmp(attr, "gt_max_freq_mhz")) {
     *value = "1800";
-  else if (!strcmp(attr, "tile0/memory/freq0/max_freq"))
-    *value = "2000";
-  else if (!strcmp(attr, "temp2_input"))
+    return 0;
+  }
+  if (mock_xe_mem_freq(attr, value))
+    return 0;
+  if (!strcmp(attr, "temp2_input")) {
     *value = "40000";
-  else if (!strcmp(attr, "fan1_input") && hwmon_fan1_input)
-    *value = hwmon_fan1_input;
-  else if (!strcmp(attr, "fan1_max") && hwmon_fan1_max)
-    *value = hwmon_fan1_max;
-  else if (!strcmp(attr, "pwm1") && hwmon_pwm1)
-    *value = hwmon_pwm1;
-  else if (!strcmp(attr, "power1_max"))
-    *value = "190000000";
-  else if (!strcmp(attr, "energy1_input")) {
+    return 0;
+  }
+  if (mock_hwmon_fan(attr, value))
+    return 0;
+  if (mock_hwmon_power_attr(attr, value))
+    return 0;
+  if (hwmon_energy1_available && !strcmp(attr, "energy1_input")) {
     static char energy[24];
     snprintf(energy, sizeof(energy), "%" PRIu64, energy_uj);
     *value = energy;
+    return 0;
   }
-  else {
-    *value = NULL;
-    return -ENOENT;
+  if (hwmon_energy2 && !strcmp(attr, "energy2_input")) {
+    *value = hwmon_energy2;
+    return 0;
   }
-  return 0;
+  *value = NULL;
+  return -ENOENT;
 }
 
 int intel_test_ioctl(int fd, unsigned long request, ...) {
@@ -276,11 +346,18 @@ static void init_gpu(void) {
   pm_control = "auto\n";
   pm_delay = "1000\n";
   meminfo = "MemTotal: 16384 kB\nMemAvailable: 6144 kB\n";
+  memset(hwmon_fan_input, 0, sizeof(hwmon_fan_input));
+  memset(hwmon_fan_max, 0, sizeof(hwmon_fan_max));
+  memset(hwmon_pwm, 0, sizeof(hwmon_pwm));
+  memset(xe_mem_freq, 0, sizeof(xe_mem_freq));
+  memset(hwmon_power, 0, sizeof(hwmon_power));
   hwmon_fan1_input = "1200";
-  hwmon_fan1_max = NULL;
-  hwmon_pwm1 = NULL;
+  hwmon_power[0][0] = "190000000";
+  xe_mem_freq[0][0] = "2000";
   clock_mhz = 900;
   energy_uj = 1000000;
+  hwmon_energy1_available = true;
+  hwmon_energy2 = NULL;
   sensor_reads = ioctl_reads = link_reads = accounting_reads = meminfo_reads = sensor_delay_ms = 0;
   vram_total = MiB(8192);
   vram_used = MiB(2048);
@@ -914,6 +991,51 @@ static bool energy_long_pause(void) {
   return true;
 }
 
+static bool energy_zero(void) {
+  static const uint64_t energy_samples[] = {10000000, 0, 30000000};
+  static const char *const package_samples[] = {"10000000", " \t0\n", "30000000"};
+  for (unsigned scenario = 0; scenario < 3; ++scenario) {
+    init_gpu();
+    if (scenario == 0) {
+      gpu.driver = DRIVER_I915;
+      hwmon_energy2 = "50000000";
+    }
+    hwmon_energy1_available = scenario != 2;
+    const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+    for (unsigned sample = 0; sample < 3; ++sample) {
+      energy_uj = energy_samples[sample];
+      if (!hwmon_energy1_available)
+        hwmon_energy2 = package_samples[sample];
+      gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+      if (sample < 2)
+        CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw));
+      else
+        CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw) && info->power_draw == 30000);
+      advance(1000);
+    }
+  }
+  return true;
+}
+
+static bool energy_channel_change(void) {
+  init_gpu();
+  const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+  static const uint64_t card_samples[] = {10000000, 0, 0, 100000000, 110000000};
+  static const char *const package_samples[] = {"50000000", "50000000", "80000000", "90000000", "100000000"};
+  static const unsigned expected_power[] = {0, 0, 30000, 0, 10000};
+  for (unsigned sample = 0; sample < sizeof(card_samples) / sizeof(*card_samples); ++sample) {
+    energy_uj = card_samples[sample];
+    hwmon_energy2 = package_samples[sample];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    if (expected_power[sample])
+      CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw) && info->power_draw == expected_power[sample]);
+    else
+      CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw));
+    advance(1000);
+  }
+  return true;
+}
+
 // ---- SR-IOV ------------------------------------------------------------------
 
 static void sriov_sysfs(void) {
@@ -1158,6 +1280,165 @@ static bool sriov_vf_processes(void) {
   gpuinfo_intel_get_running_processes(&pf->base);
   CHECK(pf->base.processes_count == 1 && !pf->base.processes_query_succeeded);
   free_sriov_devices();
+  return true;
+}
+
+// Walk Xe's three fan channels in order and use the first readable speed/max pair, else the first PWM channel
+static bool hwmon_fan_channels(void) {
+  init_gpu();
+  const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+
+  // Invalid/absent fan1 input is skipped in favour of the next readable fan channel
+  hwmon_fan1_input = "invalid";
+  hwmon_fan2_input = "1500";
+  hwmon_fan2_max = "3000";
+  hwmon_pwm1 = "255";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1500);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+
+  // A real zero RPM on the first readable channel is valid and does not skip to fan3
+  hwmon_fan1_input = NULL;
+  hwmon_fan2_input = "0";
+  hwmon_fan2_max = "3000";
+  hwmon_fan3_input = "1800";
+  hwmon_fan3_max = "3000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 0);
+
+  // fan3 is used when the earlier channels have no readable input
+  hwmon_fan2_input = NULL;
+  hwmon_fan3_input = "1800";
+  hwmon_fan3_max = "3000";
+  hwmon_pwm1 = "255";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1800);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 60);
+
+  // Missing or malformed max on the chosen fan does not fall back to another fan's max or to PWM
+  hwmon_fan3_max = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1800);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+  static const char *const bad_fan_max[] = {"", "0", "invalid", "-3000", "3000rpm", "99999999999999999999999"};
+  for (unsigned i = 0; i < sizeof(bad_fan_max) / sizeof(*bad_fan_max); ++i) {
+    hwmon_fan3_max = bad_fan_max[i];
+    gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+    CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm) && info->fan_rpm == 1800);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed));
+  }
+
+  // If no channel has a measured speed, take the first readable PWM channel
+  hwmon_fan1_input = hwmon_fan2_input = hwmon_fan3_input = NULL;
+  hwmon_pwm1 = "128";
+  hwmon_pwm[2] = "255";
+  hwmon_pwm[3] = "64";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, fan_rpm));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 50);
+
+  // pwm1 missing/invalid falls through to the first valid later PWM channel
+  hwmon_pwm1 = "invalid";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 100);
+
+  hwmon_pwm[2] = "invalid";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, fan_speed) && info->fan_speed == 25);
+  return true;
+}
+
+// Read the maximum memory frequency from the first valid style of each Xe tile and take the highest tile value
+static bool xe_mem_max_freq(void) {
+  init_gpu();
+  const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+
+  // Default test fixture: tile0 PVC-style freq0 path
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_clock_speed_max) && info->mem_clock_speed_max == 2000);
+
+  // Crescent Island-style path on tile0
+  xe_mem_freq[0][0] = NULL;
+  xe_mem_freq[0][1] = "2400";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_clock_speed_max) && info->mem_clock_speed_max == 2400);
+
+  // A second tile contributes its maximum; the device reports the highest tile
+  xe_mem_freq[1][1] = "2600";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_clock_speed_max) && info->mem_clock_speed_max == 2600);
+
+  // PVC-style path on tile1 is also considered, even when tile0 has a lower value
+  xe_mem_freq[0][1] = "2100";
+  xe_mem_freq[1][0] = "2800";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_clock_speed_max) && info->mem_clock_speed_max == 2800);
+
+  // Invalid and zero values on all tiles leave the field unset
+  xe_mem_freq[0][0] = "0";
+  xe_mem_freq[0][1] = "invalid";
+  xe_mem_freq[1][0] = NULL;
+  xe_mem_freq[1][1] = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, mem_clock_speed_max));
+  return true;
+}
+
+// New 7.5 powerX_cap_max attributes are used after powerX_max/cap and before crit/rated_max
+static bool hwmon_power_cap_max(void) {
+  init_gpu();
+  const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+
+  // power1_max wins over power1_cap_max
+  hwmon_power[0][0] = "140000000";
+  hwmon_power[0][2] = "150000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max) && info->power_draw_max == 140000);
+
+  // Card channel fallback from power1_cap_max
+  hwmon_power[0][0] = NULL; // power1_max
+  hwmon_power[0][1] = NULL; // power1_cap
+  hwmon_power[0][2] = "150000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max) && info->power_draw_max == 150000);
+
+  // The configured cap still wins over cap_max
+  hwmon_power[0][1] = "170000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max) && info->power_draw_max == 170000);
+
+  // Package channel fallback when card attrs are absent
+  hwmon_power[0][1] = NULL;
+  hwmon_power[0][2] = NULL;
+  hwmon_power[1][0] = NULL;
+  hwmon_power[1][1] = NULL;
+  hwmon_power[1][2] = "120000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max) && info->power_draw_max == 120000);
+
+  // A zero cap_max falls through to crit
+  hwmon_power[1][2] = "0";
+  hwmon_power[1][3] = "160000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max) && info->power_draw_max == 160000);
+
+  // Zero cap_max with no later fallback leaves max power unset;
+  // stale pointers from a failed getter must not keep the zero value.
+  hwmon_power[1][3] = NULL;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max));
+
+  // Malformed whitespace/negative values are ignored
+  hwmon_power[1][2] = " \t-120000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max));
+
+  // i915 only has power1; power2 attributes must not be consumed
+  gpu.driver = DRIVER_I915;
+  hwmon_power[1][2] = "120000000";
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, power_draw_max));
   return true;
 }
 
@@ -1544,7 +1825,10 @@ int main(int argc, char **argv) {
     bool (*run)(void);
   } cases[] = {{"suspending", suspending},
                {"fdinfo_types", fdinfo_types},
+               {"hwmon_fan_channels", hwmon_fan_channels},
                {"hwmon_fan_speed", hwmon_fan_speed},
+               {"xe_mem_max_freq", xe_mem_max_freq},
+               {"hwmon_power_cap_max", hwmon_power_cap_max},
                {"suspended", suspended},
                {"unavailable_status", unavailable_status},
                {"shared_sleep", shared_sleep},
@@ -1559,6 +1843,8 @@ int main(int argc, char **argv) {
                {"grace_process_values", grace_process_values},
                {"grace_process_values_resuming", grace_process_values_resuming},
                {"energy_long_pause", energy_long_pause},
+               {"energy_zero", energy_zero},
+               {"energy_channel_change", energy_channel_change},
                {"display_active", display_active},
                {"busy_hold", busy_hold},
                {"sriov_discovery", sriov_discovery},
