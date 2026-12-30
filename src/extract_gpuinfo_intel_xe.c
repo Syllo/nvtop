@@ -32,6 +32,7 @@
 #include <libdrm/drm.h>
 #include <libdrm/xe_drm.h>
 #include <libgen.h>
+#include <limits.h>
 #include <linux/perf_event.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -548,18 +549,35 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     struct drm_xe_query_mem_regions *regions =
         xe_device_query_alloc_fetch(gpu_info->card_fd, DRM_XE_DEVICE_QUERY_MEM_REGIONS, &length);
     if (regions) {
+      bool has_vram = false, used_known = false;
+      unsigned long long total_vram = 0, used_vram = 0;
       for (unsigned i = 0; i < regions->num_mem_regions; i++) {
         struct drm_xe_mem_region mr = regions->mem_regions[i];
-        // Only discrete GPUs get here: report their VRAM region
-        if (mr.mem_class == DRM_XE_MEM_REGION_CLASS_VRAM) {
-          SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, mr.total_size);
-          // Kernels before the CAP_PERFMON check was dropped report 0 kb used without it
-          if (mr.used != 0) {
-            SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, mr.used);
-            SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, dynamic_info->total_memory - dynamic_info->used_memory);
-            SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, dynamic_info->used_memory * 100 / dynamic_info->total_memory);
+        // Only discrete GPUs get here: sum the VRAM region of every tile
+        if (mr.mem_class != DRM_XE_MEM_REGION_CLASS_VRAM)
+          continue;
+        has_vram = true;
+        total_vram = mr.total_size > ULLONG_MAX - total_vram ? ULLONG_MAX : total_vram + mr.total_size;
+        // Kernels before the CAP_PERFMON check was dropped report 0 kb used without it
+        if (mr.used != 0)
+          used_known = true;
+        used_vram = mr.used > ULLONG_MAX - used_vram ? ULLONG_MAX : used_vram + mr.used;
+      }
+      if (has_vram) {
+        SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, total_vram);
+        if (used_known) {
+          unsigned int mem_util_rate = 0;
+          if (total_vram != 0) {
+            if (used_vram >= total_vram)
+              mem_util_rate = 100;
+            else if (total_vram <= ULLONG_MAX / 100)
+              mem_util_rate = (unsigned int)(used_vram * 100 / total_vram);
+            else
+              mem_util_rate = (unsigned int)((double)used_vram * 100.0 / (double)total_vram);
           }
-          break;
+          SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, used_vram);
+          SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, used_vram >= total_vram ? 0 : total_vram - used_vram);
+          SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, mem_util_rate);
         }
       }
       free(regions);
@@ -570,17 +588,16 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
 // Resident memory of the client, indexed by whether the device shares its
 // memory with the host. Such devices only have the system memory regions
 // (system and gtt). Discrete GPUs only count the device memory their capacity
-// describes, as the amdgpu backend does: the first VRAM region, the only one
-// the dynamic info reports. Stolen memory is reserved by the firmware outside
-// of the system memory.
-static const char *const xe_drm_intel_memory[2][2] = {
-    [false] = {"drm-resident-vram0", NULL},
-    [true] = {"drm-resident-system", "drm-resident-gtt"},
+// describes, as the amdgpu backend does: the VRAM region of every tile.
+// Stolen memory is reserved by the firmware outside of the system memory.
+static const char *const xe_drm_intel_memory[2][3] = {
+    [false] = {"drm-resident-vram0", "drm-resident-vram1", NULL},
+    [true] = {"drm-resident-system", "drm-resident-gtt", NULL},
 };
 // Part of the same memory in buffers shared with other DRM clients.
-static const char *const xe_drm_intel_shared_memory[2][2] = {
-    [false] = {"drm-shared-vram0", NULL},
-    [true] = {"drm-shared-system", "drm-shared-gtt"},
+static const char *const xe_drm_intel_shared_memory[2][3] = {
+    [false] = {"drm-shared-vram0", "drm-shared-vram1", NULL},
+    [true] = {"drm-shared-system", "drm-shared-gtt", NULL},
 };
 // Render
 static const char xe_drm_intel_cycles_rcs[] = "drm-cycles-rcs";
