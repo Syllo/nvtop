@@ -553,7 +553,6 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
     struct drm_xe_query_mem_regions *regions =
         xe_device_query_alloc_fetch(gpu_info->card_fd, DRM_XE_DEVICE_QUERY_MEM_REGIONS, &length);
     if (regions) {
-      bool has_vram = false, used_known = false;
       unsigned vram_regions = 0;
       unsigned long long total_vram = 0, used_vram = 0;
       for (unsigned i = 0; i < regions->num_mem_regions; i++) {
@@ -561,30 +560,19 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
         // Only discrete GPUs get here: sum the VRAM region of every tile
         if (mr.mem_class != DRM_XE_MEM_REGION_CLASS_VRAM)
           continue;
-        has_vram = true;
         vram_regions++;
         total_vram = mr.total_size > ULLONG_MAX - total_vram ? ULLONG_MAX : total_vram + mr.total_size;
-        // Kernels before the CAP_PERFMON check was dropped report 0 kb used without it
-        if (mr.used != 0)
-          used_known = true;
         used_vram = mr.used > ULLONG_MAX - used_vram ? ULLONG_MAX : used_vram + mr.used;
       }
       gpu_info->xe_vram_region_count = vram_regions;
-      if (has_vram) {
+      if (vram_regions) {
         SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, total_vram);
-        if (used_known) {
-          unsigned int mem_util_rate = 0;
-          if (total_vram != 0) {
-            if (used_vram >= total_vram)
-              mem_util_rate = 100;
-            else if (total_vram <= ULLONG_MAX / 100)
-              mem_util_rate = (unsigned int)(used_vram * 100 / total_vram);
-            else
-              mem_util_rate = (unsigned int)((double)used_vram * 100.0 / (double)total_vram);
-          }
+        // Kernels before the CAP_PERFMON check was dropped report 0 kb used without it
+        if (used_vram != 0) {
+          bool full = used_vram >= total_vram;
           SET_GPUINFO_DYNAMIC(dynamic_info, used_memory, used_vram);
-          SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, used_vram >= total_vram ? 0 : total_vram - used_vram);
-          SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, mem_util_rate);
+          SET_GPUINFO_DYNAMIC(dynamic_info, free_memory, full ? 0 : total_vram - used_vram);
+          SET_GPUINFO_DYNAMIC(dynamic_info, mem_util_rate, full ? 100 : used_vram * 100 / total_vram);
         }
       }
       free(regions);
