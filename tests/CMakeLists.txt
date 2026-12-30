@@ -620,7 +620,8 @@ if(BUILD_TESTING AND AMD_NPU_SUPPORT)
   target_link_libraries(amdxdnaTests PRIVATE m ${CMAKE_DL_LIBS})
   add_sanitizers(amdxdnaTests)
   foreach (test_case fdinfo_idle fdinfo_active fdinfo_total_fallback fdinfo_other_driver
-                    fdinfo_callback process_utilization memory_display device_discovery firmware_utilization
+                    fdinfo_callback fdinfo_engine_key_precedence process_utilization memory_display
+                    device_discovery firmware_utilization
                     firmware_utilization_absent firmware_utilization_retry
                     firmware_utilization_retry_limit firmware_respects_gpu_runtime_pm
                     firmware_lookup_skips_rejected)
