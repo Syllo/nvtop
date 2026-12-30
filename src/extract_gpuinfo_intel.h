@@ -66,6 +66,9 @@ struct gpu_info_intel {
 
   struct nvtop_device *card_device;
   int card_fd;
+  // Number of VRAM memory regions reported by an xe device query, one per tile.
+  // Used to recognize the per-tile drm-*-vram<N> keys in fdinfo; 0 if unknown.
+  unsigned xe_vram_region_count;
   // The sysfs directory of the PCI device, for its runtime PM
   int sysfs_fd;
   struct device_pm_pacing pacing;

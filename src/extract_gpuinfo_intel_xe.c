@@ -95,12 +95,16 @@ int gpuinfo_intel_xe_has_device_memory(struct gpu_info_intel *gpu_info) {
   // Every device has a system memory region; the driver reports none at all
   // when its queries are restricted (admin-only mode), leaving it unknown.
   int has_device_memory = -1;
+  unsigned vram_regions = 0;
   for (unsigned i = 0; i < regions->num_mem_regions; i++) {
-    if (regions->mem_regions[i].mem_class == DRM_XE_MEM_REGION_CLASS_VRAM)
+    if (regions->mem_regions[i].mem_class == DRM_XE_MEM_REGION_CLASS_VRAM) {
       has_device_memory = 1;
-    else if (regions->mem_regions[i].mem_class == DRM_XE_MEM_REGION_CLASS_SYSMEM && has_device_memory < 0)
+      vram_regions++;
+    } else if (regions->mem_regions[i].mem_class == DRM_XE_MEM_REGION_CLASS_SYSMEM && has_device_memory < 0) {
       has_device_memory = 0;
+    }
   }
+  gpu_info->xe_vram_region_count = vram_regions;
   free(regions);
   return has_device_memory;
 }
@@ -550,6 +554,7 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
         xe_device_query_alloc_fetch(gpu_info->card_fd, DRM_XE_DEVICE_QUERY_MEM_REGIONS, &length);
     if (regions) {
       bool has_vram = false, used_known = false;
+      unsigned vram_regions = 0;
       unsigned long long total_vram = 0, used_vram = 0;
       for (unsigned i = 0; i < regions->num_mem_regions; i++) {
         struct drm_xe_mem_region mr = regions->mem_regions[i];
@@ -557,12 +562,14 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
         if (mr.mem_class != DRM_XE_MEM_REGION_CLASS_VRAM)
           continue;
         has_vram = true;
+        vram_regions++;
         total_vram = mr.total_size > ULLONG_MAX - total_vram ? ULLONG_MAX : total_vram + mr.total_size;
         // Kernels before the CAP_PERFMON check was dropped report 0 kb used without it
         if (mr.used != 0)
           used_known = true;
         used_vram = mr.used > ULLONG_MAX - used_vram ? ULLONG_MAX : used_vram + mr.used;
       }
+      gpu_info->xe_vram_region_count = vram_regions;
       if (has_vram) {
         SET_GPUINFO_DYNAMIC(dynamic_info, total_memory, total_vram);
         if (used_known) {
@@ -585,20 +592,34 @@ void gpuinfo_intel_xe_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   }
 }
 
-// Resident memory of the client, indexed by whether the device shares its
-// memory with the host. Such devices only have the system memory regions
-// (system and gtt). Discrete GPUs only count the device memory their capacity
-// describes, as the amdgpu backend does: the VRAM region of every tile.
-// Stolen memory is reserved by the firmware outside of the system memory.
-static const char *const xe_drm_intel_memory[2][3] = {
-    [false] = {"drm-resident-vram0", "drm-resident-vram1", NULL},
-    [true] = {"drm-resident-system", "drm-resident-gtt", NULL},
-};
+// Resident memory of the client on devices sharing memory with the host: they
+// only have the system memory regions (system and gtt). Stolen memory is
+// reserved by the firmware outside of the system memory.
+static const char *const xe_drm_intel_memory[] = {"drm-resident-system", "drm-resident-gtt", NULL};
 // Part of the same memory in buffers shared with other DRM clients.
-static const char *const xe_drm_intel_shared_memory[2][3] = {
-    [false] = {"drm-shared-vram0", "drm-shared-vram1", NULL},
-    [true] = {"drm-shared-system", "drm-shared-gtt", NULL},
-};
+static const char *const xe_drm_intel_shared_memory[] = {"drm-shared-system", "drm-shared-gtt", NULL};
+// Discrete GPUs only count the device memory their capacity describes, as the
+// amdgpu backend does: the driver names one VRAM region per tile, vram0 to
+// vram<N-1>.
+static const char xe_drm_intel_memory_vram_prefix[] = "drm-resident-vram";
+static const char xe_drm_intel_shared_memory_vram_prefix[] = "drm-shared-vram";
+
+// Recognize a per-tile VRAM key. When the region count is unknown (0), accept
+// any index, as the driver only prints keys of regions that exist.
+static bool xe_drm_intel_vram_key(const char *key, const char *prefix, unsigned vram_region_count) {
+  size_t prefix_len = strlen(prefix);
+  if (strncmp(key, prefix, prefix_len) != 0)
+    return false;
+  const char *digits = key + prefix_len;
+  if (*digits < '0' || *digits > '9')
+    return false;
+  errno = 0;
+  char *endptr;
+  unsigned long index = strtoul(digits, &endptr, 10);
+  if (errno == ERANGE || *endptr || index > UINT_MAX)
+    return false;
+  return vram_region_count == 0 || index < vram_region_count;
+}
 // Render
 static const char xe_drm_intel_cycles_rcs[] = "drm-cycles-rcs";
 static const char xe_drm_intel_total_cycles_rcs[] = "drm-total-cycles-rcs";
@@ -669,11 +690,14 @@ bool parse_drm_fdinfo_intel_xe(struct gpu_info *info, FILE *fdinfo_file, struct 
     } else {
       bool shared_memory = info->static_info.memory_shared_with_host;
       bool is_memory = false, is_shared = false;
-      for (unsigned i = 0; !is_memory && !is_shared && i < ARRAY_SIZE(xe_drm_intel_memory[0]) &&
-                           xe_drm_intel_memory[shared_memory][i];
-           i++) {
-        is_memory = !strcmp(key, xe_drm_intel_memory[shared_memory][i]);
-        is_shared = !strcmp(key, xe_drm_intel_shared_memory[shared_memory][i]);
+      if (shared_memory) {
+        for (unsigned i = 0; !is_memory && !is_shared && xe_drm_intel_memory[i]; i++) {
+          is_memory = !strcmp(key, xe_drm_intel_memory[i]);
+          is_shared = !strcmp(key, xe_drm_intel_shared_memory[i]);
+        }
+      } else {
+        is_memory = xe_drm_intel_vram_key(key, xe_drm_intel_memory_vram_prefix, gpu_info->xe_vram_region_count);
+        is_shared = xe_drm_intel_vram_key(key, xe_drm_intel_shared_memory_vram_prefix, gpu_info->xe_vram_region_count);
       }
       if (is_memory || is_shared) {
         unsigned long long mem_bytes;
