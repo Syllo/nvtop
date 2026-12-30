@@ -1370,6 +1370,24 @@ static bool xe_multitile_memory(void) {
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == ULLONG_MAX - MiB(1));
   CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 0);
 
+  // Huge totals still compute a meaningful utilization
+  vram_total = ULLONG_MAX - MiB(1);
+  vram_used = ULLONG_MAX / 2;
+  vram1_total = 0;
+  vram1_used = 0;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 50);
+
+  // Usage that overflows the sum saturates and clamps
+  vram_total = ULLONG_MAX - MiB(1);
+  vram_used = ULLONG_MAX - MiB(1);
+  vram1_total = 0;
+  vram1_used = MiB(2);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == ULLONG_MAX);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 100);
+
   // Without any VRAM region, memory stays unknown
   init_gpu();
   vram_region = false;
@@ -1377,13 +1395,15 @@ static bool xe_multitile_memory(void) {
   info = &gpu.base.dynamic_info;
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory));
   CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate));
   return true;
 }
 
-static bool parse_xe_memory(const char *lines, struct gpu_process *process) {
+static bool parse_xe_memory(unsigned client_id, const char *lines, struct gpu_process *process) {
   FILE *file = tmpfile();
   CHECK(file);
-  fprintf(file, "drm-pdev:\t%s\ndrm-client-id:\t7\n%s", gpu.base.pdev, lines);
+  fprintf(file, "drm-pdev:\t%s\ndrm-client-id:\t%u\n%s", gpu.base.pdev, client_id, lines);
   rewind(file);
   memset(process, 0, sizeof(*process));
   process->pid = 100;
@@ -1398,7 +1418,8 @@ static bool xe_multitile_fdinfo(void) {
   struct gpu_process process;
 
   // A client using both tiles sums the resident and shared VRAM of each tile
-  CHECK(parse_xe_memory("drm-resident-vram0:\t2048 KiB\n"
+  CHECK(parse_xe_memory(1,
+                        "drm-resident-vram0:\t2048 KiB\n"
                         "drm-resident-vram1:\t4096 KiB\n"
                         "drm-shared-vram0:\t1024 KiB\n"
                         "drm-shared-vram1:\t2048 KiB\n",
@@ -1407,21 +1428,43 @@ static bool xe_multitile_fdinfo(void) {
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == MiB(3));
 
   // A single-tile client only has the vram0 keys
-  CHECK(parse_xe_memory("drm-resident-vram0:\t2048 KiB\n"
+  CHECK(parse_xe_memory(2,
+                        "drm-resident-vram0:\t2048 KiB\n"
                         "drm-shared-vram0:\t1024 KiB\n",
                         &process));
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(2));
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == MiB(1));
 
+  // Discrete devices ignore the system and gtt regions
+  CHECK(parse_xe_memory(3,
+                        "drm-resident-system:\t1024 KiB\n"
+                        "drm-resident-gtt:\t2048 KiB\n"
+                        "drm-shared-system:\t512 KiB\n"
+                        "drm-shared-gtt:\t256 KiB\n",
+                        &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
+
   // Integrated devices keep using the system and gtt regions
   gpu.base.static_info.memory_shared_with_host = true;
-  CHECK(parse_xe_memory("drm-resident-system:\t1024 KiB\n"
+  CHECK(parse_xe_memory(4,
+                        "drm-resident-system:\t1024 KiB\n"
                         "drm-resident-gtt:\t2048 KiB\n"
                         "drm-shared-system:\t512 KiB\n"
                         "drm-shared-gtt:\t256 KiB\n",
                         &process));
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(3));
   CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == (UINT64_C(768) << 10));
+
+  // Integrated devices ignore the VRAM regions
+  CHECK(parse_xe_memory(5,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t4096 KiB\n"
+                        "drm-shared-vram0:\t1024 KiB\n"
+                        "drm-shared-vram1:\t2048 KiB\n",
+                        &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
   return true;
 }
 
