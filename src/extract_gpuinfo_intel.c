@@ -27,6 +27,7 @@
 #include "extract_gpuinfo_intel.h"
 
 #include <assert.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -320,6 +321,27 @@ bool gpuinfo_intel_get_device_handles(struct list_head *devices_list, unsigned *
 
   nvtop_enumerator_unref(enumerator);
   link_sriov_vfs(count);
+  return true;
+}
+
+// Parse a non-negative integer hwmon attribute, rejecting empty, negative,
+// trailing-garbage, or out-of-range values
+static bool read_hwmon_uint(nvtop_device *hwmon, const char *attribute, unsigned *value) {
+  const char *raw;
+  if (nvtop_device_get_sysattr_value(hwmon, attribute, &raw) < 0 || !raw)
+    return false;
+  while (isspace((unsigned char)*raw))
+    ++raw;
+  if (!isdigit((unsigned char)*raw))
+    return false;
+  errno = 0;
+  char *end = NULL;
+  unsigned long parsed = strtoul(raw, &end, 10);
+  while (*end && isspace((unsigned char)*end))
+    ++end;
+  if (end == raw || *end != '\0' || errno == ERANGE || parsed > UINT_MAX)
+    return false;
+  *value = (unsigned)parsed;
   return true;
 }
 
@@ -649,10 +671,17 @@ void gpuinfo_intel_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   refresh_pcie_link(gpu_info);
 
   if (hwmon_dev_noncached) {
-    const char *hwmon_fan;
-    if (nvtop_device_get_sysattr_value(hwmon_dev_noncached, "fan1_input", &hwmon_fan) >= 0) {
-      unsigned val = strtoul(hwmon_fan, NULL, 10);
-      SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, val);
+    unsigned fan_rpm, fan_max, pwm;
+    if (read_hwmon_uint(hwmon_dev_noncached, "fan1_input", &fan_rpm)) {
+      SET_GPUINFO_DYNAMIC(dynamic_info, fan_rpm, fan_rpm);
+      if (read_hwmon_uint(hwmon_dev_noncached, "fan1_max", &fan_max) && fan_max > 0) {
+        uint64_t fan_speed = (uint64_t)fan_rpm * 100 / fan_max;
+        SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, fan_speed > 100 ? 100 : (unsigned)fan_speed);
+      }
+    } else if (read_hwmon_uint(hwmon_dev_noncached, "pwm1", &pwm)) {
+      if (pwm > 255)
+        pwm = 255;
+      SET_GPUINFO_DYNAMIC(dynamic_info, fan_speed, (pwm * 100 + 127) / 255);
     }
 
     unsigned temp;
