@@ -10,7 +10,7 @@ Enflame, Tenstorrent, Iluvatar CoreX, T-Head PPU, Intel Gaudi, and ARM Mali
 devices. Available metrics depend on your hardware, driver, and operating
 system.
 
-![NVTOP interface](screenshot/NVTOP_ex1.png)
+![NVTOP process tree with NVIDIA, AMD, and an Intel GPU with two SR-IOV virtual functions](screenshot/NVTOP_ex1.png)
 
 ## Table of Contents
 
