@@ -25,6 +25,8 @@
 #include "nvtop/time.h"
 
 #include <assert.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <uthash.h>
@@ -39,11 +41,13 @@ void set_init_max_memory(int mb);
 #define HASH_FIND_CLIENT(head, key_ptr, out_ptr) HASH_FIND(hh, head, key_ptr, sizeof(struct unique_cache_id), out_ptr)
 #define HASH_ADD_CLIENT(head, in_ptr) HASH_ADD(hh, head, client_id, sizeof(struct unique_cache_id), in_ptr)
 
-#define SET_V3D_CACHE(cachePtr, field, value) SET_VALUE(cachePtr, field, value, v3d_cache_)
-#define RESET_V3D_CACHE(cachePtr, field) INVALIDATE_VALUE(cachePtr, field, v3d_cache_)
 #define V3D_CACHE_FIELD_VALID(cachePtr, field) VALUE_IS_VALID(cachePtr, field, v3d_cache_)
 
-enum v3d_process_info_cache_valid { v3d_cache_engine_render_valid = 0, v3d_cache_process_info_cache_valid_count };
+// The hardware queues, named the same in fdinfo and in gpu_stats
+enum v3d_queue { v3d_queue_bin, v3d_queue_render, v3d_queue_tfu, v3d_queue_csd, v3d_queue_count };
+static const char *const v3d_queue_names[v3d_queue_count] = {"bin", "render", "tfu", "csd"};
+
+enum v3d_process_info_cache_valid { v3d_cache_queue_busy_valid = 0, v3d_cache_process_info_cache_valid_count };
 
 struct __attribute__((__packed__)) unique_cache_id {
   unsigned client_id;
@@ -52,10 +56,16 @@ struct __attribute__((__packed__)) unique_cache_id {
 
 struct v3d_process_info_cache {
   struct unique_cache_id client_id;
-  uint64_t engine_render;
+  uint64_t queue_busy[v3d_queue_count];
   nvtop_time last_measurement_tstamp;
   unsigned char valid[(v3d_cache_process_info_cache_valid_count + CHAR_BIT - 1) / CHAR_BIT];
   UT_hash_handle hh;
+};
+
+// Time each queue was busy since boot, both in ns
+struct v3d_gpu_stats {
+  uint64_t timestamp;
+  uint64_t queue_busy[v3d_queue_count];
 };
 
 struct gpu_info_v3d {
@@ -66,6 +76,7 @@ struct gpu_info_v3d {
   struct nvtop_device *card_device;
   struct nvtop_device *driver_device;
   struct v3d_process_info_cache *last_update_process_cache, *current_update_process_cache; // Cached processes info
+  struct v3d_gpu_stats last_gpu_stats; // A timestamp of 0 when there is none
 };
 
 static bool gpuinfo_v3d_init(void);
@@ -104,11 +115,31 @@ void gpuinfo_v3d_shutdown(void) {
 }
 
 const char *gpuinfo_v3d_last_error_string(void) { return "Err"; }
-static const char v3d_drm_engine_bin[] = "drm-engine-bin";
-static const char v3d_drm_engine_render[] = "drm-engine-render";
-static const char v3d_drm_engine_tfu[] = "drm-engine-tfu";
-static const char v3d_drm_engine_compute[] = "drm-engine-csd";
+static const char v3d_drm_engine_prefix[] = "drm-engine-";
 static const char v3d_drm_total_memory[] = "drm-total-memory";
+
+static enum v3d_queue v3d_queue_from_name(const char *name) {
+  enum v3d_queue queue = 0;
+  while (queue < v3d_queue_count && strcmp(name, v3d_queue_names[queue]))
+    ++queue;
+  return queue;
+}
+
+// The queues can be busy at the same time, which their sum would count twice.
+// The busiest one is the least time the GPU had work, so it never overstates.
+static unsigned v3d_busiest_queue_usage(const uint64_t *current, const uint64_t *previous, uint64_t time_elapsed) {
+  unsigned usage = 0;
+  for (enum v3d_queue queue = 0; queue < v3d_queue_count; ++queue) {
+    // The kernel can count a job that starts during the read as slightly
+    // negative time, below 0 for the first job: the queue was idle until then
+    if ((int64_t)(current[queue] - previous[queue]) <= 0)
+      continue;
+    unsigned queue_usage = busy_usage_from_time_usage_round(current[queue], previous[queue], time_elapsed);
+    if (queue_usage > usage)
+      usage = queue_usage;
+  }
+  return usage;
+}
 
 static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struct gpu_process *process_info) {
   struct gpu_info_v3d *gpu_info = container_of(info, struct gpu_info_v3d, base);
@@ -120,6 +151,7 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
   bool client_id_set = false, engine_stats_reported = false, other_engine_used = false;
   enum gpu_process_type type = gpu_process_unknown;
   unsigned cid;
+  uint64_t queue_busy[v3d_queue_count] = {0};
   nvtop_time current_time;
   nvtop_get_current_time(&current_time);
 
@@ -144,26 +176,26 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
       if (!extract_drm_fdinfo_size(val, &mem_bytes))
         continue;
       SET_GPUINFO_PROCESS(process_info, gpu_memory_usage, mem_bytes);
-    } else if (!strncmp(key, "drm-engine-", sizeof("drm-engine-") - 1)) {
+    } else if (!strncmp(key, v3d_drm_engine_prefix, sizeof(v3d_drm_engine_prefix) - 1)) {
       char *endptr;
       uint64_t time_spent = strtoull(val, &endptr, 10);
       if (endptr == val || strcmp(endptr, " ns"))
         continue;
       engine_stats_reported = true;
+      enum v3d_queue queue = v3d_queue_from_name(key + sizeof(v3d_drm_engine_prefix) - 1);
+      if (queue < v3d_queue_count)
+        queue_busy[queue] = time_spent;
       // The other engines, such as cache_clean (the cache flushes of the
       // compute jobs) and cpu (the queries and indirect dispatches run by the
       // CPU), do work of no kind of their own
       if (!time_spent)
         ;
-      else if (!strcmp(key, v3d_drm_engine_compute))
+      else if (queue == v3d_queue_csd)
         type |= gpu_process_compute;
-      else if (!strcmp(key, v3d_drm_engine_bin) || !strcmp(key, v3d_drm_engine_render) ||
-               !strcmp(key, v3d_drm_engine_tfu))
+      else if (queue < v3d_queue_count)
         type |= gpu_process_graphical;
       else
         other_engine_used = true;
-      if (!strcmp(key, v3d_drm_engine_render))
-        SET_GPUINFO_PROCESS(process_info, gfx_engine_used, time_spent);
     }
   }
 
@@ -181,13 +213,9 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
   if (cache_entry) {
     uint64_t time_elapsed = nvtop_difftime_u64(cache_entry->last_measurement_tstamp, current_time);
     HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
-    if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used) &&
-        V3D_CACHE_FIELD_VALID(cache_entry, engine_render) &&
-        process_info->gfx_engine_used >= cache_entry->engine_render) {
-      SET_GPUINFO_PROCESS(
-          process_info, gpu_usage,
-          busy_usage_from_time_usage_round(process_info->gfx_engine_used, cache_entry->engine_render, time_elapsed));
-    }
+    if (engine_stats_reported && V3D_CACHE_FIELD_VALID(cache_entry, queue_busy))
+      SET_GPUINFO_PROCESS(process_info, gpu_usage,
+                          v3d_busiest_queue_usage(queue_busy, cache_entry->queue_busy, time_elapsed));
   } else {
     cache_entry = calloc(1, sizeof(*cache_entry));
     if (!cache_entry)
@@ -197,8 +225,10 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
   }
 
   RESET_ALL(cache_entry->valid);
-  if (GPUINFO_PROCESS_FIELD_VALID(process_info, gfx_engine_used))
-    SET_V3D_CACHE(cache_entry, engine_render, process_info->gfx_engine_used);
+  if (engine_stats_reported) {
+    memcpy(cache_entry->queue_busy, queue_busy, sizeof(queue_busy));
+    SET_VALID(v3d_cache_queue_busy_valid, cache_entry->valid);
+  }
 
   cache_entry->last_measurement_tstamp = current_time;
   HASH_ADD_CLIENT(gpu_info->current_update_process_cache, cache_entry);
@@ -283,6 +313,46 @@ void gpuinfo_v3d_populate_static_info(struct gpu_info *_gpu_info) {
     set_init_max_memory(gpu_info->mb);
 }
 
+// The gpu_stats file of the driver has a line for each queue, after a header:
+// queue	timestamp	jobs	runtime
+static bool read_v3d_gpu_stats(FILE *file, struct v3d_gpu_stats *stats) {
+  char line[256];
+  bool found = false;
+  while (fgets(line, sizeof(line), file)) {
+    char name[32];
+    uint64_t timestamp, busy;
+    if (sscanf(line, "%31s %" SCNu64 " %*u %" SCNu64, name, &timestamp, &busy) != 3)
+      continue;
+    enum v3d_queue queue = v3d_queue_from_name(name);
+    if (queue == v3d_queue_count)
+      continue;
+    stats->timestamp = timestamp;
+    stats->queue_busy[queue] = busy;
+    found = true;
+  }
+  return found;
+}
+
+// Unlike the fdinfo of the processes, it covers those of the other users too
+static void refresh_gpu_usage(struct gpu_info_v3d *gpu_info, const char *driver_syspath) {
+  struct v3d_gpu_stats stats = {0}, *last = &gpu_info->last_gpu_stats;
+  gpu_info->base.gpu_util_rate_measured = false;
+
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/gpu_stats", driver_syspath);
+  FILE *file = fopen(path, "r");
+  if (file) {
+    if (read_v3d_gpu_stats(file, &stats) && last->timestamp && stats.timestamp > last->timestamp) {
+      SET_GPUINFO_DYNAMIC(
+          &gpu_info->base.dynamic_info, gpu_util_rate,
+          v3d_busiest_queue_usage(stats.queue_busy, last->queue_busy, stats.timestamp - last->timestamp));
+      gpu_info->base.gpu_util_rate_measured = true;
+    }
+    fclose(file);
+  }
+  *last = stats;
+}
+
 void gpuinfo_v3d_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   struct gpu_info_v3d *gpu_info = container_of(_gpu_info, struct gpu_info_v3d, base);
   struct gpuinfo_dynamic_info *dynamic_info = &gpu_info->base.dynamic_info;
@@ -298,6 +368,9 @@ void gpuinfo_v3d_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   if (gpu_info->mb >= 0)
     set_gpuinfo_from_vcio(dynamic_info, gpu_info->mb);
   nvtop_device_unref(card_dev_copy);
+
+  if (nvtop_device_get_syspath(gpu_info->driver_device, &syspath) >= 0)
+    refresh_gpu_usage(gpu_info, syspath);
 }
 
 static void swap_process_cache_for_next_update(struct gpu_info_v3d *gpu_info) {
