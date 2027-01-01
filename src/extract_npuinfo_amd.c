@@ -18,9 +18,10 @@
  */
 
 /*
- * The amdxdna driver (Ryzen AI NPUs) exposes /dev/accel/accelN. The driver does not expose a busy time, so no
- * utilization is reported. The generic fdinfo sweep finds the processes holding the accel node open; this backend
- * registers that node and parses the driver's fdinfo for the memory each client holds.
+ * The amdxdna driver (Ryzen AI NPUs) exposes /dev/accel/accelN. The generic fdinfo sweep finds the processes holding
+ * the accel node open; this backend registers that node and parses the driver's fdinfo for per-client memory and
+ * engine busy time. The APU graphics device's firmware gpu_metrics table also reports NPU utilization, power and
+ * clock when present.
  */
 
 #include "nvtop/common.h"
@@ -74,12 +75,17 @@ struct amdxdna_fdinfo {
   bool have_client_id;
   unsigned long long client_id;
   bool have_busy;
-  uint64_t busy_ns; // drm-engine-npu, cumulative engine busy time
+  // Cumulative engine busy time. Linux <= 7.4 named the key drm-engine-npu;
+  // Linux 7.5 uses drm-engine-amdxdna_accel_driver to match the out-of-tree driver.
+  uint64_t busy_ns;
   bool have_total_memory, have_internal, have_external;
   unsigned long long total_memory; // drm-total-memory, counts the device BOs twice (once alone, once in the heap BO)
   unsigned long long internal;     // Driver-internal BOs, including the heap BO
   unsigned long long external;     // Imported and user-created BOs
 };
+
+static const char amdxdna_engine_key_old[] = "drm-engine-npu";
+static const char amdxdna_engine_key_new[] = "drm-engine-amdxdna_accel_driver";
 
 static const char *amd_npu_class_root = "/sys/class/accel";
 static const char *amd_npu_dev_root = "/dev/accel";
@@ -201,10 +207,12 @@ static bool amdxdna_parse_fdinfo(FILE *fdinfo_file, struct amdxdna_fdinfo *info)
       char *endptr;
       info->client_id = strtoull(val, &endptr, 10);
       info->have_client_id = endptr != val && *endptr == '\0';
-    } else if (!strcmp(key, "drm-engine-npu")) {
+    } else if (!strcmp(key, amdxdna_engine_key_old) || !strcmp(key, amdxdna_engine_key_new)) {
       char *endptr;
       uint64_t busy_ns = strtoull(val, &endptr, 10);
-      if (endptr != val && !strcmp(endptr, " ns")) {
+      // If both key names are present, deterministically prefer the 7.5 key.
+      bool prefer = !info->have_busy || !strcmp(key, amdxdna_engine_key_new);
+      if (endptr != val && !strcmp(endptr, " ns") && prefer) {
         info->busy_ns = busy_ns;
         info->have_busy = true;
       }
@@ -506,8 +514,9 @@ static void gpuinfo_amd_npu_refresh_dynamic_info(struct gpu_info *_gpu_info) {
   RESET_ALL(dynamic_info->valid);
   npu->base.gpu_util_rate_measured = false;
   // Kernels before 7.4 expose no busy time: utilization stays unset rather than
-  // 0%. Newer kernels print drm-engine-npu in fdinfo; the process callback turns
-  // it into a per-process rate and the generic code sums those rates.
+  // 0%. Newer kernels print the engine busy time in fdinfo (drm-engine-npu up
+  // to 7.4, drm-engine-amdxdna_accel_driver since 7.5); the process callback
+  // turns it into a per-process rate and the generic code sums those rates.
   // The NPU allocates from system RAM, so report system-wide memory pressure.
   gpuinfo_refresh_system_memory(dynamic_info);
 

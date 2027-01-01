@@ -1,0 +1,4 @@
+drm-driver:	amdxdna_accel_driver
+drm-client-id:	4242
+drm-engine-amdxdna_accel_driver:	500000000 ns
+drm-total-memory:	8 MiB

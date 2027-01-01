@@ -150,12 +150,12 @@ static bool fdinfo_callback(void) {
   return true;
 }
 
-static bool process_utilization(void) {
+static bool process_utilization_pair(const char *start_fixture, const char *busy_fixture) {
   struct gpu_info_amd_npu npu = {0};
   struct gpu_process process = {0};
   process.pid = 4242;
 
-  FILE *file = open_fixture("engine_start.fdinfo");
+  FILE *file = open_fixture(start_fixture);
   CHECK(file);
   CHECK(parse_drm_fdinfo_amdxdna(&npu.base, file, &process));
   fclose(file);
@@ -173,7 +173,7 @@ static bool process_utilization(void) {
 
   struct gpu_process next = {0};
   next.pid = 4242;
-  file = open_fixture("engine_busy.fdinfo");
+  file = open_fixture(busy_fixture);
   CHECK(file);
   CHECK(parse_drm_fdinfo_amdxdna(&npu.base, file, &next));
   fclose(file);
@@ -183,6 +183,47 @@ static bool process_utilization(void) {
 
   free_process_cache(&npu.last_update_process_cache);
   free_process_cache(&npu.current_update_process_cache);
+  return true;
+}
+
+static bool process_utilization(void) {
+  static const char *const fixtures[][2] = {
+      {"engine_start.fdinfo", "engine_busy.fdinfo"},
+      {"engine_start_v7_5.fdinfo", "engine_busy_v7_5.fdinfo"},
+  };
+  for (unsigned i = 0; i < sizeof(fixtures) / sizeof(*fixtures); ++i)
+    CHECK(process_utilization_pair(fixtures[i][0], fixtures[i][1]));
+  return true;
+}
+
+static bool fdinfo_engine_key_precedence(void) {
+  char old_then_new[] = "drm-driver:\tamdxdna_accel_driver\n"
+                        "drm-client-id:\t1\n"
+                        "drm-engine-npu:\t111 ns\n"
+                        "drm-engine-amdxdna_accel_driver:\t222000 ns\n";
+  char new_then_old[] = "drm-driver:\tamdxdna_accel_driver\n"
+                        "drm-client-id:\t1\n"
+                        "drm-engine-amdxdna_accel_driver:\t222000 ns\n"
+                        "drm-engine-npu:\t111 ns\n";
+  char old_only[] = "drm-driver:\tamdxdna_accel_driver\n"
+                    "drm-client-id:\t1\n"
+                    "drm-engine-npu:\t111 ns\n";
+  struct amdxdna_fdinfo info;
+  FILE *file = fmemopen(old_then_new, sizeof(old_then_new) - 1, "r");
+  CHECK(file);
+  CHECK(amdxdna_parse_fdinfo(file, &info));
+  fclose(file);
+  CHECK(info.have_busy && info.busy_ns == 222000);
+  file = fmemopen(new_then_old, sizeof(new_then_old) - 1, "r");
+  CHECK(file);
+  CHECK(amdxdna_parse_fdinfo(file, &info));
+  fclose(file);
+  CHECK(info.have_busy && info.busy_ns == 222000);
+  file = fmemopen(old_only, sizeof(old_only) - 1, "r");
+  CHECK(file);
+  CHECK(amdxdna_parse_fdinfo(file, &info));
+  fclose(file);
+  CHECK(info.have_busy && info.busy_ns == 111);
   return true;
 }
 
@@ -651,6 +692,7 @@ int main(int argc, char **argv) {
       {"fdinfo_total_fallback", fdinfo_total_fallback},
       {"fdinfo_other_driver", fdinfo_other_driver},
       {"fdinfo_callback", fdinfo_callback},
+      {"fdinfo_engine_key_precedence", fdinfo_engine_key_precedence},
       {"process_utilization", process_utilization},
       {"memory_display", memory_display},
       {"device_discovery", device_discovery},
