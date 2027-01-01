@@ -60,9 +60,10 @@ if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
                     resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
                     baseline_required busy_clients grace_process_values grace_process_values_resuming
-                    energy_long_pause display_active busy_hold
+                    energy_long_pause energy_zero energy_channel_change display_active busy_hold
                     sriov_discovery sriov_vf_memory sriov_vf_memory_from_processes sriov_function_load sriov_vf_processes
-                    fdinfo_types hwmon_fan_speed xe_multitile_memory xe_multitile_fdinfo)
+                    fdinfo_types hwmon_fan_channels hwmon_fan_speed xe_mem_max_freq hwmon_power_cap_max
+                    xe_multitile_memory xe_multitile_fdinfo)
     add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
   endforeach()
 
