@@ -40,8 +40,9 @@ static nvtop_device pci_device = {0}, card_device = {1}, hwmon_device = {2};
 static struct gpu_info_intel gpu;
 static nvtop_time sample_time;
 static const char *runtime_status, *pm_control, *pm_delay, *meminfo, *hwmon_fan1_input, *hwmon_fan1_max, *hwmon_pwm1;
-static unsigned long long vram_used = MiB(2048);
-static bool vram_region = true;
+static unsigned long long vram_total = MiB(8192), vram_used = MiB(2048);
+static unsigned long long vram1_total = MiB(8192), vram1_used;
+static bool vram_region = true, vram1_region, mem_regions_query_fails;
 static unsigned clock_mhz, sensor_reads, ioctl_reads, link_reads, accounting_reads, meminfo_reads;
 static unsigned sensor_delay_ms;
 static uint64_t energy_uj;
@@ -230,21 +231,27 @@ int intel_test_ioctl(int fd, unsigned long request, ...) {
   va_start(args, request);
   struct drm_xe_device_query *query = va_arg(args, struct drm_xe_device_query *);
   va_end(args);
-  if (query->query != DRM_XE_DEVICE_QUERY_MEM_REGIONS) {
+  if (query->query != DRM_XE_DEVICE_QUERY_MEM_REGIONS || mem_regions_query_fails) {
     errno = EINVAL;
     return -1;
   }
-  unsigned size = sizeof(struct drm_xe_query_mem_regions) + 2 * sizeof(struct drm_xe_mem_region);
+  unsigned vram_regions = vram_region ? (vram1_region ? 2 : 1) : 0;
+  unsigned num_regions = 1 + vram_regions;
+  unsigned size = sizeof(struct drm_xe_query_mem_regions) + num_regions * sizeof(struct drm_xe_mem_region);
   if (!query->size) {
     query->size = size;
     return 0;
   }
   struct drm_xe_query_mem_regions *regions = (void *)(uintptr_t)query->data;
   memset(regions, 0, size);
-  regions->num_mem_regions = vram_region ? 2 : 1;
+  regions->num_mem_regions = num_regions;
   regions->mem_regions[0].mem_class = DRM_XE_MEM_REGION_CLASS_SYSMEM;
-  regions->mem_regions[1] =
-      (struct drm_xe_mem_region){.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = MiB(8192), .used = vram_used};
+  if (vram_regions >= 1)
+    regions->mem_regions[1] = (struct drm_xe_mem_region){
+        .mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = vram_total, .used = vram_used};
+  if (vram_regions >= 2)
+    regions->mem_regions[2] = (struct drm_xe_mem_region){
+        .mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .total_size = vram1_total, .used = vram1_used};
   return 0;
 }
 
@@ -275,8 +282,13 @@ static void init_gpu(void) {
   clock_mhz = 900;
   energy_uj = 1000000;
   sensor_reads = ioctl_reads = link_reads = accounting_reads = meminfo_reads = sensor_delay_ms = 0;
+  vram_total = MiB(8192);
   vram_used = MiB(2048);
+  vram1_total = MiB(8192);
+  vram1_used = 0;
   vram_region = true;
+  vram1_region = false;
+  mem_regions_query_fails = false;
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed, 900);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_clock_speed_max, 1800);
   SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate, 50);
@@ -1299,6 +1311,233 @@ static bool hwmon_fan_speed(void) {
   return true;
 }
 
+static bool xe_multitile_memory(void) {
+  init_gpu();
+  // Discovery counts the VRAM regions reported by the device query
+  vram1_region = true;
+  CHECK(gpuinfo_intel_xe_has_device_memory(&gpu) == 1);
+  CHECK(gpu.xe_vram_region_count == 2);
+  init_gpu();
+  const struct gpuinfo_dynamic_info *info = &gpu.base.dynamic_info;
+
+  // Single-tile default is unchanged
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 1);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == MiB(8192));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(2048));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == MiB(6144));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 25);
+
+  // Two tiles sum capacity and usage from both VRAM regions
+  vram1_region = true;
+  vram1_total = MiB(4096);
+  vram1_used = MiB(1024);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 2);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == MiB(12288));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(3072));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == MiB(9216));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 25);
+
+  // A single tile reporting nonzero usage is enough to report the summed usage
+  vram_used = 0;
+  vram1_total = MiB(8192);
+  vram1_used = MiB(2048);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == MiB(16384));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(2048));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == MiB(14336));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 12);
+
+  // Kernels before the CAP_PERFMON check was dropped report zero used on every
+  // tile: only total memory is valid
+  vram_used = 0;
+  vram1_used = 0;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == MiB(16384));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate));
+
+  // More used than total is clamped for free memory and utilization
+  vram_used = MiB(8192);
+  vram1_used = MiB(16384);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(24576));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 100);
+
+  // Capacities that overflow the sum saturate instead of wrapping
+  vram_total = ULLONG_MAX - MiB(1);
+  vram_used = MiB(1);
+  vram1_total = MiB(8192);
+  vram1_used = 0;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == ULLONG_MAX);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(1));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == ULLONG_MAX - MiB(1));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 0);
+
+  // Usage that overflows the sum saturates and clamps
+  vram_total = ULLONG_MAX - MiB(1);
+  vram_used = ULLONG_MAX - MiB(1);
+  vram1_total = 0;
+  vram1_used = MiB(2);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == ULLONG_MAX);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 100);
+
+  // Zero capacity with nonzero usage clamps utilization to 100 without dividing by zero
+  vram1_region = false;
+  vram_total = 0;
+  vram_used = MiB(1);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory) && info->total_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory) && info->used_memory == MiB(1));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory) && info->free_memory == 0);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate) && info->mem_util_rate == 100);
+
+  // A failed device query keeps the last known region count
+  vram1_region = true;
+  vram_total = MiB(8192);
+  vram_used = MiB(2048);
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 2);
+  mem_regions_query_fails = true;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 2);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory));
+
+  // Discovery failure leaves the region count unknown
+  init_gpu();
+  mem_regions_query_fails = true;
+  CHECK(gpuinfo_intel_xe_has_device_memory(&gpu) < 0);
+  CHECK(gpu.xe_vram_region_count == 0);
+
+  // Without any VRAM region, memory stays unknown
+  init_gpu();
+  vram_region = false;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  info = &gpu.base.dynamic_info;
+  CHECK(gpu.xe_vram_region_count == 0);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, total_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, used_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, free_memory));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(info, mem_util_rate));
+  return true;
+}
+
+static bool parse_xe_memory(unsigned client_id, const char *lines, struct gpu_process *process) {
+  FILE *file = tmpfile();
+  CHECK(file);
+  fprintf(file, "drm-pdev:\t%s\ndrm-client-id:\t%u\n%s", gpu.base.pdev, client_id, lines);
+  rewind(file);
+  memset(process, 0, sizeof(*process));
+  process->pid = 100;
+  bool ok = parse_drm_fdinfo_intel_xe(&gpu.base, file, process);
+  fclose(file);
+  CHECK(ok);
+  return true;
+}
+
+static bool xe_multitile_fdinfo(void) {
+  init_gpu();
+  struct gpu_process process;
+
+  // Without a device query, any VRAM tile index is accepted
+  CHECK(parse_xe_memory(1,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t4096 KiB\n"
+                        "drm-shared-vram0:\t1024 KiB\n"
+                        "drm-shared-vram1:\t2048 KiB\n",
+                        &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(6));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == MiB(3));
+
+  // Unknown count still rejects malformed and overflowing suffixes
+  CHECK(parse_xe_memory(8,
+                        "drm-resident-vram:\t1024 KiB\n"
+                        "drm-resident-vram1x:\t1024 KiB\n"
+                        "drm-resident-vram-1:\t1024 KiB\n"
+                        "drm-resident-vram999999999999999999999999999999:\t1024 KiB\n"
+                        "drm-shared-vram1x:\t1024 KiB\n",
+                        &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
+
+  // A client using both tiles sums the resident and shared VRAM of each tile
+  vram1_region = true;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 2);
+  CHECK(parse_xe_memory(2,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t4096 KiB\n"
+                        "drm-shared-vram0:\t1024 KiB\n"
+                        "drm-shared-vram1:\t2048 KiB\n",
+                        &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(6));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == MiB(3));
+
+  // Keys for a region the device does not report, and malformed keys, are ignored
+  CHECK(parse_xe_memory(3,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t1024 KiB\n"
+                        "drm-resident-vram2:\t8192 KiB\n"
+                        "drm-shared-vram2:\t8192 KiB\n"
+                        "drm-resident-vram:\t1024 KiB\n"
+                        "drm-resident-vram1x:\t1024 KiB\n",
+                        &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(3));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
+
+  // A single-tile device ignores the vram1 keys
+  vram1_region = false;
+  gpuinfo_intel_refresh_dynamic_info(&gpu.base);
+  CHECK(gpu.xe_vram_region_count == 1);
+  CHECK(parse_xe_memory(4,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t4096 KiB\n"
+                        "drm-shared-vram0:\t1024 KiB\n"
+                        "drm-shared-vram1:\t2048 KiB\n",
+                        &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(2));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == MiB(1));
+
+  // Discrete devices ignore the system and gtt regions
+  CHECK(parse_xe_memory(5,
+                        "drm-resident-system:\t1024 KiB\n"
+                        "drm-resident-gtt:\t2048 KiB\n"
+                        "drm-shared-system:\t512 KiB\n"
+                        "drm-shared-gtt:\t256 KiB\n",
+                        &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
+
+  // Integrated devices keep using the system and gtt regions
+  gpu.base.static_info.memory_shared_with_host = true;
+  CHECK(parse_xe_memory(6,
+                        "drm-resident-system:\t1024 KiB\n"
+                        "drm-resident-gtt:\t2048 KiB\n"
+                        "drm-shared-system:\t512 KiB\n"
+                        "drm-shared-gtt:\t256 KiB\n",
+                        &process));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage) && process.gpu_memory_usage == MiB(3));
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared) && process.gpu_memory_shared == (UINT64_C(768) << 10));
+
+  // Integrated devices ignore the VRAM regions
+  CHECK(parse_xe_memory(7,
+                        "drm-resident-vram0:\t2048 KiB\n"
+                        "drm-resident-vram1:\t4096 KiB\n"
+                        "drm-shared-vram0:\t1024 KiB\n"
+                        "drm-shared-vram1:\t2048 KiB\n",
+                        &process));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_usage));
+  CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_memory_shared));
+  return true;
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *name;
@@ -1326,7 +1565,9 @@ int main(int argc, char **argv) {
                {"sriov_vf_memory", sriov_vf_memory},
                {"sriov_vf_memory_from_processes", sriov_vf_memory_from_processes},
                {"sriov_function_load", sriov_function_load},
-               {"sriov_vf_processes", sriov_vf_processes}};
+               {"sriov_vf_processes", sriov_vf_processes},
+               {"xe_multitile_memory", xe_multitile_memory},
+               {"xe_multitile_fdinfo", xe_multitile_fdinfo}};
   if (argc != 2)
     return EXIT_FAILURE;
   for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
