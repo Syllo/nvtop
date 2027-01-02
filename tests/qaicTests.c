@@ -3,8 +3,11 @@
 #include "nvtop/extract_processinfo_fdinfo.h"
 #include "nvtop/qmonitor.h"
 #include <fcntl.h>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 
 static int qaic_test_ioctl(int fd, unsigned long request, ...);
 static struct nvtop_qmonitor *qaic_test_monitor_create(const char *pci_address);
@@ -13,6 +16,23 @@ static void qaic_test_monitor_destroy(struct nvtop_qmonitor *monitor);
 static int qaic_test_open(const char *path, int flags);
 static bool qaic_test_register(processinfo_fdinfo_callback callback, struct gpu_info *info, const char *path);
 static void qaic_test_drop(const struct gpu_info *info);
+static int qaic_test_socket(int domain, int type, int protocol);
+static int qaic_test_bind(int fd, const struct sockaddr *addr, socklen_t addrlen);
+static int qaic_test_setsockopt(int fd, int level, int optname, const void *optval, socklen_t optlen);
+static ssize_t qaic_test_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *addr,
+                                socklen_t addrlen);
+static ssize_t qaic_test_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *addr, socklen_t *addrlen);
+#define socket qaic_test_socket
+#define bind qaic_test_bind
+#define setsockopt qaic_test_setsockopt
+#define sendto qaic_test_sendto
+#define recvfrom qaic_test_recvfrom
+#include "../src/generic_netlink.c"
+#undef recvfrom
+#undef sendto
+#undef setsockopt
+#undef bind
+#undef socket
 #define NVTOP_HAVE_QMONITOR
 #define nvtop_qmonitor_create qaic_test_monitor_create
 #define nvtop_qmonitor_read qaic_test_monitor_read
@@ -57,6 +77,307 @@ static unsigned response_count = 1;
 static struct nvtop_qmonitor_sample monitor_sample;
 static unsigned monitor_creates, monitor_destroys, callback_registers, callback_drops;
 static int node_open_error;
+
+#define MOCK_GENL_FAMILY_ID 42
+// Board temperature field; nvtop does not read it.
+#define NVTOP_QAIC_DEVINFO_THERMAL_BOARD_TEMP 2
+#define MOCK_GENL_MAX_DATAGRAMS 16
+#define MOCK_GENL_DATAGRAM_SIZE 4096
+struct mock_datagram {
+  size_t len;
+  unsigned char data[MOCK_GENL_DATAGRAM_SIZE];
+};
+static struct mock_datagram mock_datagrams[MOCK_GENL_MAX_DATAGRAMS];
+static unsigned mock_datagram_head, mock_datagram_tail, mock_datagram_count;
+static bool mock_genl_family_present;
+static bool mock_genl_bind_fails;
+static bool mock_genl_setsockopt_fails;
+static bool mock_genl_send_fails;
+static bool mock_genl_recv_fails;
+static bool mock_genl_recv_eagain;
+static bool mock_genl_list_fails;
+static int mock_genl_telemetry_errno;
+static int mock_genl_done_error;
+static bool mock_genl_done_intr;
+static unsigned mock_genl_open_count, mock_genl_send_count;
+static struct {
+  uint32_t id;
+  uint32_t type;
+  const char *device;
+  const char *name;
+} mock_nodes[8];
+static unsigned mock_node_count;
+static struct {
+  bool present;
+  bool has_status;
+  int error;
+  int64_t value;
+  int64_t status;
+} mock_fields[32];
+static uint32_t mock_requested_fields[16];
+static unsigned mock_requested_field_count;
+
+static void mock_genl_reset(bool family_present) {
+  mock_datagram_head = mock_datagram_tail = mock_datagram_count = 0;
+  mock_genl_family_present = family_present;
+  mock_genl_bind_fails = mock_genl_setsockopt_fails = mock_genl_send_fails = mock_genl_recv_fails =
+      mock_genl_recv_eagain = mock_genl_list_fails = mock_genl_done_intr = false;
+  mock_genl_telemetry_errno = 0;
+  mock_genl_done_error = 0;
+  mock_genl_open_count = mock_genl_send_count = 0;
+  memset(mock_nodes, 0, sizeof(mock_nodes));
+  mock_node_count = 0;
+  memset(mock_fields, 0, sizeof(mock_fields));
+  mock_requested_field_count = 0;
+}
+
+static bool mock_datagram_put_raw(struct mock_datagram *datagram, uint16_t type, const void *data, size_t len) {
+  size_t attr_len = NLA_HDRLEN + len;
+  size_t aligned_len = NLA_ALIGN(attr_len);
+  if (datagram->len > sizeof(datagram->data) - aligned_len)
+    return false;
+  struct nlattr header = {.nla_len = (uint16_t)attr_len, .nla_type = type};
+  memcpy(datagram->data + datagram->len, &header, NLA_HDRLEN);
+  if (len)
+    memcpy(datagram->data + datagram->len + NLA_HDRLEN, data, len);
+  if (aligned_len > attr_len)
+    memset(datagram->data + datagram->len + attr_len, 0, aligned_len - attr_len);
+  datagram->len += aligned_len;
+  uint32_t nlmsg_len = (uint32_t)datagram->len;
+  memcpy(datagram->data + offsetof(struct nlmsghdr, nlmsg_len), &nlmsg_len, sizeof(nlmsg_len));
+  return true;
+}
+
+static bool mock_datagram_put_u32(struct mock_datagram *datagram, uint16_t type, uint32_t value) {
+  return mock_datagram_put_raw(datagram, type, &value, sizeof(value));
+}
+
+static bool mock_datagram_put_u16(struct mock_datagram *datagram, uint16_t type, uint16_t value) {
+  return mock_datagram_put_raw(datagram, type, &value, sizeof(value));
+}
+
+static bool mock_datagram_put_string(struct mock_datagram *datagram, uint16_t type, const char *value) {
+  return mock_datagram_put_raw(datagram, type, value, strlen(value) + 1);
+}
+
+static bool mock_datagram_put_sint(struct mock_datagram *datagram, uint16_t type, int64_t value) {
+  int32_t v32 = (int32_t)value;
+  if ((int64_t)v32 == value)
+    return mock_datagram_put_raw(datagram, type, &v32, sizeof(v32));
+  return mock_datagram_put_raw(datagram, type, &value, sizeof(value));
+}
+
+static void mock_datagram_start(struct mock_datagram *datagram, uint16_t type, uint16_t flags, uint32_t seq,
+                                uint8_t cmd) {
+  memset(datagram, 0, sizeof(*datagram));
+  datagram->len = NLMSG_HDRLEN + GENL_HDRLEN;
+  // Serialized with memcpy: the byte buffer is not a struct nlmsghdr object.
+  struct nlmsghdr nlh = {
+      .nlmsg_len = (uint32_t)datagram->len, .nlmsg_type = type, .nlmsg_flags = flags, .nlmsg_seq = seq};
+  memcpy(datagram->data, &nlh, sizeof(nlh));
+  struct genlmsghdr genlh = {.cmd = cmd, .version = 1};
+  memcpy(datagram->data + NLMSG_HDRLEN, &genlh, sizeof(genlh));
+}
+
+static void mock_queue_datagram(const struct mock_datagram *datagram) {
+  if (mock_datagram_count >= MOCK_GENL_MAX_DATAGRAMS)
+    return;
+  unsigned index = mock_datagram_tail;
+  mock_datagrams[index] = *datagram;
+  mock_datagram_tail = (mock_datagram_tail + 1) % MOCK_GENL_MAX_DATAGRAMS;
+  ++mock_datagram_count;
+}
+
+static void mock_queue_error(uint32_t seq, int error) {
+  struct mock_datagram datagram = {0};
+  memset(&datagram, 0, sizeof(datagram));
+  datagram.len = NLMSG_LENGTH(sizeof(struct nlmsgerr));
+  struct nlmsghdr nlh = {.nlmsg_len = (uint32_t)datagram.len, .nlmsg_type = NLMSG_ERROR, .nlmsg_seq = seq};
+  memcpy(datagram.data, &nlh, sizeof(nlh));
+  struct nlmsgerr err = {.error = -error};
+  memcpy(datagram.data + NLMSG_HDRLEN, &err, sizeof(err));
+  mock_queue_datagram(&datagram);
+}
+
+static void mock_queue_done(uint32_t seq) {
+  struct mock_datagram datagram = {0};
+  memset(&datagram, 0, sizeof(datagram));
+  datagram.len = NLMSG_LENGTH(sizeof(int));
+  struct nlmsghdr nlh = {.nlmsg_len = (uint32_t)datagram.len,
+                         .nlmsg_type = NLMSG_DONE,
+                         .nlmsg_flags = NLM_F_MULTI | (mock_genl_done_intr ? NLM_F_DUMP_INTR : 0),
+                         .nlmsg_seq = seq};
+  memcpy(datagram.data, &nlh, sizeof(nlh));
+  int done_error = mock_genl_done_error;
+  memcpy(datagram.data + NLMSG_HDRLEN, &done_error, sizeof(done_error));
+  mock_queue_datagram(&datagram);
+}
+
+static int qaic_test_socket(int domain, int type, int protocol) {
+  if (domain != AF_NETLINK || !(type & SOCK_RAW) || protocol != NETLINK_GENERIC) {
+    errno = EINVAL;
+    return -1;
+  }
+  ++mock_genl_open_count;
+  return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+
+static int qaic_test_bind(int fd, const struct sockaddr *addr, socklen_t addrlen) {
+  if (fd < 0 || !addr || addrlen < (socklen_t)sizeof(struct sockaddr_nl) ||
+      ((const struct sockaddr_nl *)addr)->nl_family != AF_NETLINK || mock_genl_bind_fails) {
+    errno = EADDRINUSE;
+    return -1;
+  }
+  return 0;
+}
+
+static int qaic_test_setsockopt(int fd, int level, int optname, const void *optval, socklen_t optlen) {
+  if (fd < 0 || level != SOL_SOCKET || optname != SO_RCVTIMEO || !optval || optlen != sizeof(struct timeval) ||
+      mock_genl_setsockopt_fails) {
+    errno = EINVAL;
+    return -1;
+  }
+  return 0;
+}
+
+static ssize_t qaic_test_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *addr,
+                                socklen_t addrlen) {
+  (void)flags;
+  if (fd < 0 || !buf || len < NLMSG_HDRLEN + GENL_HDRLEN || !addr || addrlen < (socklen_t)sizeof(struct sockaddr_nl) ||
+      ((const struct sockaddr_nl *)addr)->nl_family != AF_NETLINK || mock_genl_send_fails) {
+    errno = EIO;
+    return -1;
+  }
+  struct nlmsghdr request_nlh;
+  struct genlmsghdr request_genlh;
+  memcpy(&request_nlh, buf, sizeof(request_nlh));
+  memcpy(&request_genlh, (const unsigned char *)buf + NLMSG_HDRLEN, sizeof(request_genlh));
+  const struct nlmsghdr *nlh = &request_nlh;
+  const struct genlmsghdr *genlh = &request_genlh;
+  if (nlh->nlmsg_len != len || nlh->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
+    errno = EINVAL;
+    return -1;
+  }
+  const unsigned char *attrs = (const unsigned char *)buf + NLMSG_HDRLEN + GENL_HDRLEN;
+  size_t attrs_len = nlh->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN;
+  if (mock_datagram_count == 0)
+    mock_datagram_head = mock_datagram_tail = 0;
+  ++mock_genl_send_count;
+
+  if (nlh->nlmsg_type == GENL_ID_CTRL && genlh->cmd == CTRL_CMD_GETFAMILY) {
+    char family_name[32] = {0};
+    struct nvtop_genl_attr_iter iter;
+    struct nvtop_genl_attr attr;
+    nvtop_genl_attr_iter_init(&iter, attrs, attrs_len);
+    while (nvtop_genl_attr_next(&iter, &attr)) {
+      if (attr.type == CTRL_ATTR_FAMILY_NAME)
+        nvtop_genl_attr_get_string(&attr, family_name, sizeof(family_name));
+    }
+    if (!mock_genl_family_present || strcmp(family_name, NVTOP_DRM_RAS_FAMILY_NAME)) {
+      mock_queue_error(nlh->nlmsg_seq, ENOENT);
+    } else {
+      struct mock_datagram datagram;
+      mock_datagram_start(&datagram, GENL_ID_CTRL, 0, nlh->nlmsg_seq, CTRL_CMD_NEWFAMILY);
+      mock_datagram_put_u16(&datagram, CTRL_ATTR_FAMILY_ID, MOCK_GENL_FAMILY_ID);
+      mock_datagram_put_string(&datagram, CTRL_ATTR_FAMILY_NAME, NVTOP_DRM_RAS_FAMILY_NAME);
+      mock_queue_datagram(&datagram);
+    }
+    return (ssize_t)len;
+  }
+
+  if (nlh->nlmsg_type != MOCK_GENL_FAMILY_ID) {
+    mock_queue_error(nlh->nlmsg_seq, ENOTSUP);
+    return (ssize_t)len;
+  }
+
+  if (genlh->cmd == NVTOP_DRM_RAS_CMD_LIST_NODES) {
+    if (mock_genl_list_fails) {
+      mock_queue_error(nlh->nlmsg_seq, EIO);
+      return (ssize_t)len;
+    }
+    for (unsigned i = 0; i < mock_node_count; ++i) {
+      struct mock_datagram datagram;
+      mock_datagram_start(&datagram, MOCK_GENL_FAMILY_ID, NLM_F_MULTI, nlh->nlmsg_seq, NVTOP_DRM_RAS_CMD_LIST_NODES);
+      mock_datagram_put_u32(&datagram, NVTOP_DRM_RAS_A_NODE_ID, mock_nodes[i].id);
+      mock_datagram_put_string(&datagram, NVTOP_DRM_RAS_A_NODE_DEVICE_NAME, mock_nodes[i].device);
+      mock_datagram_put_string(&datagram, NVTOP_DRM_RAS_A_NODE_NAME, mock_nodes[i].name);
+      mock_datagram_put_u32(&datagram, NVTOP_DRM_RAS_A_NODE_TYPE, mock_nodes[i].type);
+      mock_queue_datagram(&datagram);
+    }
+    mock_queue_done(nlh->nlmsg_seq);
+    return (ssize_t)len;
+  }
+
+  if (genlh->cmd == NVTOP_DRM_RAS_CMD_TELEMETRY_GET) {
+    if (mock_genl_telemetry_errno) {
+      mock_queue_error(nlh->nlmsg_seq, mock_genl_telemetry_errno);
+      return (ssize_t)len;
+    }
+    uint32_t node_id = 0, field = 0;
+    bool have_field = false;
+    struct nvtop_genl_attr_iter iter;
+    struct nvtop_genl_attr attr;
+    nvtop_genl_attr_iter_init(&iter, attrs, attrs_len);
+    while (nvtop_genl_attr_next(&iter, &attr)) {
+      if (attr.type == NVTOP_DRM_RAS_A_TELEMETRY_NODE_ID)
+        nvtop_genl_attr_get_u32(&attr, &node_id);
+      else if (attr.type == NVTOP_DRM_RAS_A_TELEMETRY_FIELD)
+        have_field = nvtop_genl_attr_get_u32(&attr, &field);
+    }
+    if (have_field && mock_requested_field_count < 16)
+      mock_requested_fields[mock_requested_field_count++] = field;
+    bool telemetry_node = false;
+    for (unsigned i = 0; i < mock_node_count; ++i)
+      if (mock_nodes[i].id == node_id && mock_nodes[i].type == NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY)
+        telemetry_node = true;
+    if (!telemetry_node) {
+      mock_queue_error(nlh->nlmsg_seq, ENOENT);
+      return (ssize_t)len;
+    }
+    if (!have_field || field >= 32 || !mock_fields[field].present) {
+      mock_queue_error(nlh->nlmsg_seq, EINVAL);
+      return (ssize_t)len;
+    }
+    if (mock_fields[field].error) {
+      mock_queue_error(nlh->nlmsg_seq, mock_fields[field].error);
+      return (ssize_t)len;
+    }
+    struct mock_datagram datagram;
+    mock_datagram_start(&datagram, MOCK_GENL_FAMILY_ID, 0, nlh->nlmsg_seq, NVTOP_DRM_RAS_CMD_TELEMETRY_GET);
+    mock_datagram_put_sint(&datagram, NVTOP_DRM_RAS_A_TELEMETRY_VALUE, mock_fields[field].value);
+    mock_datagram_put_sint(&datagram, NVTOP_DRM_RAS_A_TELEMETRY_STATUS,
+                           mock_fields[field].has_status ? mock_fields[field].status : 0);
+    mock_queue_datagram(&datagram);
+    return (ssize_t)len;
+  }
+
+  mock_queue_error(nlh->nlmsg_seq, EOPNOTSUPP);
+  return (ssize_t)len;
+}
+
+static ssize_t qaic_test_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *addr, socklen_t *addrlen) {
+  (void)flags;
+  (void)addr;
+  (void)addrlen;
+  if (fd < 0 || !buf || mock_genl_recv_fails) {
+    errno = EIO;
+    return -1;
+  }
+  if (mock_genl_recv_eagain) {
+    errno = EAGAIN;
+    return -1;
+  }
+  if (mock_datagram_count == 0) {
+    errno = EAGAIN;
+    return -1;
+  }
+  const struct mock_datagram *datagram = &mock_datagrams[mock_datagram_head];
+  size_t copy_len = datagram->len < len ? datagram->len : len;
+  memcpy(buf, datagram->data, copy_len);
+  mock_datagram_head = (mock_datagram_head + 1) % MOCK_GENL_MAX_DATAGRAMS;
+  --mock_datagram_count;
+  return (ssize_t)copy_len;
+}
 
 static int qaic_test_open(const char *path, int flags) {
   if (node_open_error) {
@@ -366,6 +687,462 @@ static bool hwmon_tests(const char *root) {
   return true;
 }
 
+static bool generic_netlink_tests(void) {
+  struct nvtop_genl_attrs attrs;
+  nvtop_genl_attrs_init(&attrs);
+  CHECK(nvtop_genl_attrs_put_u16(&attrs, 1, 0x1234));
+  CHECK(nvtop_genl_attrs_put_u32(&attrs, 2, 0x12345678));
+  CHECK(nvtop_genl_attrs_put_u64(&attrs, 3, UINT64_C(0x123456789abcdef0)));
+  CHECK(nvtop_genl_attrs_put_string(&attrs, 4, "drm-ras"));
+  CHECK(nvtop_genl_attrs_put_raw(&attrs, 5, "raw", 3));
+  CHECK(!attrs.failed && attrs.len > 0);
+
+  struct nvtop_genl_attr_iter iter;
+  struct nvtop_genl_attr attr;
+  nvtop_genl_attr_iter_init(&iter, attrs.data, attrs.len);
+  uint16_t u16;
+  uint32_t u32;
+  uint64_t u64;
+  char string[16];
+  CHECK(nvtop_genl_attr_next(&iter, &attr) && attr.type == 1 && nvtop_genl_attr_get_u16(&attr, &u16) && u16 == 0x1234);
+  CHECK(nvtop_genl_attr_next(&iter, &attr) && attr.type == 2 && nvtop_genl_attr_get_u32(&attr, &u32) &&
+        u32 == 0x12345678);
+  CHECK(nvtop_genl_attr_next(&iter, &attr) && attr.type == 3 && nvtop_genl_attr_get_u64(&attr, &u64) &&
+        u64 == UINT64_C(0x123456789abcdef0));
+  CHECK(nvtop_genl_attr_next(&iter, &attr) && attr.type == 4 &&
+        nvtop_genl_attr_get_string(&attr, string, sizeof(string)) && !strcmp(string, "drm-ras"));
+  CHECK(nvtop_genl_attr_next(&iter, &attr) && attr.type == 5 && attr.len == 3 && !memcmp(attr.data, "raw", 3));
+  CHECK(!nvtop_genl_attr_next(&iter, &attr));
+
+  struct nvtop_genl_attrs malformed;
+  nvtop_genl_attrs_init(&malformed);
+  CHECK(nvtop_genl_attrs_put_raw(&malformed, 1, "abc", 3)); // not NUL terminated
+  nvtop_genl_attr_iter_init(&iter, malformed.data, malformed.len);
+  CHECK(nvtop_genl_attr_next(&iter, &attr));
+  CHECK(!nvtop_genl_attr_get_string(&attr, string, sizeof(string)));
+
+  nvtop_genl_attrs_init(&malformed);
+  CHECK(nvtop_genl_attrs_put_u32(&malformed, 2, 42));
+  nvtop_genl_attr_iter_init(&iter, malformed.data, malformed.len);
+  CHECK(nvtop_genl_attr_next(&iter, &attr));
+  uint64_t uint_value;
+  int64_t sint_value;
+  CHECK(nvtop_genl_attr_get_uint(&attr, &uint_value) && uint_value == 42);
+  CHECK(nvtop_genl_attr_get_sint(&attr, &sint_value) && sint_value == 42);
+  nvtop_genl_attrs_init(&malformed);
+  int64_t negative = -7;
+  CHECK(nvtop_genl_attrs_put_raw(&malformed, 3, &negative, sizeof(negative)));
+  nvtop_genl_attr_iter_init(&iter, malformed.data, malformed.len);
+  CHECK(nvtop_genl_attr_next(&iter, &attr));
+  CHECK(nvtop_genl_attr_get_sint(&attr, &sint_value) && sint_value == -7);
+
+  // The end of the attributes leaves errno alone; a truncated header is a protocol error.
+  nvtop_genl_attr_iter_init(&iter, attrs.data, 0);
+  errno = 0;
+  CHECK(!nvtop_genl_attr_next(&iter, &attr) && errno == 0);
+  unsigned char truncated[NLA_HDRLEN - 1] = {0};
+  nvtop_genl_attr_iter_init(&iter, truncated, sizeof(truncated));
+  CHECK(!nvtop_genl_attr_next(&iter, &attr) && errno == EPROTO);
+  unsigned char oversized[NLA_HDRLEN] = {0};
+  struct nlattr bad_header = {.nla_len = 64, .nla_type = 1};
+  memcpy(oversized, &bad_header, sizeof(bad_header));
+  nvtop_genl_attr_iter_init(&iter, oversized, sizeof(oversized));
+  CHECK(!nvtop_genl_attr_next(&iter, &attr));
+
+  // Attribute builder records overflow instead of writing past its storage.
+  nvtop_genl_attrs_init(&malformed);
+  unsigned char large[600] = {0};
+  CHECK(!nvtop_genl_attrs_put_raw(&malformed, 1, large, sizeof(large)));
+  CHECK(malformed.failed);
+  CHECK(!nvtop_genl_attrs_put_u32(&malformed, 2, 1));
+  return true;
+}
+
+static void mock_add_node(uint32_t id, uint32_t type, const char *device, const char *name) {
+  if (mock_node_count >= sizeof(mock_nodes) / sizeof(*mock_nodes))
+    return;
+  mock_nodes[mock_node_count].id = id;
+  mock_nodes[mock_node_count].type = type;
+  mock_nodes[mock_node_count].device = device;
+  mock_nodes[mock_node_count].name = name;
+  ++mock_node_count;
+}
+
+static void mock_set_field(uint32_t field, int64_t value) {
+  if (field >= 32)
+    return;
+  mock_fields[field].present = true;
+  mock_fields[field].value = value;
+  mock_fields[field].status = 0;
+  mock_fields[field].has_status = false;
+}
+
+static void mock_set_field_status(uint32_t field, int64_t value, int64_t status) {
+  if (field >= 32)
+    return;
+  mock_fields[field].present = true;
+  mock_fields[field].value = value;
+  mock_fields[field].status = status;
+  mock_fields[field].has_status = true;
+}
+
+static void mock_set_field_error(uint32_t field, int error) {
+  if (field >= 32)
+    return;
+  mock_fields[field].present = true;
+  mock_fields[field].error = error;
+}
+
+// Start a telemetry case from a closed shared socket and a fresh device.
+static void telemetry_fresh(struct gpu_info_qaic *npu, bool family_present) {
+  mock_genl_reset(family_present);
+  qaic_genl_shutdown();
+  qaic_telemetry_reset(npu);
+  RESET_ALL(npu->base.dynamic_info.valid);
+  npu->base.static_info.mem_temp_sensor = true;
+}
+
+// Let a pending retry wait run out.
+static void telemetry_expire(struct gpu_info_qaic *npu) {
+  if (npu->telemetry_retry_ns)
+    npu->telemetry_retry_ns = 1;
+  RESET_ALL(npu->base.dynamic_info.valid);
+}
+
+static bool telemetry_tests(void) {
+  struct gpu_info_qaic npu = {.fd = open("/dev/null", O_RDWR | O_CLOEXEC)};
+  CHECK(npu.fd >= 0);
+  npu.base.vendor = &gpu_vendor_qaic;
+  snprintf(npu.sysfs_path, sizeof(npu.sysfs_path), "/nonexistent-nvtop-qaic-test");
+  snprintf(npu.base.pdev, sizeof(npu.base.pdev), "0000:c5:00.1");
+  struct gpuinfo_dynamic_info *dynamic = &npu.base.dynamic_info;
+
+  // Discover the QAIC telemetry node among unrelated nodes and read all missing metrics.
+  telemetry_fresh(&npu, true);
+  mock_add_node(3, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c4:00.0", "qaic_telemetry");
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_add_node(9, 1, "0000:c5:00.1", "correctable-errors");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, 63);
+  mock_set_field(NVTOP_QAIC_DEVINFO_BOARD_POWER, 35);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_POWER, 22);
+  mock_set_field(NVTOP_QAIC_DEVINFO_POWER_MAX, 80);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_TDP, 75);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 42);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp) && dynamic->gpu_temp == 63);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 35000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max) && dynamic->power_draw_max == 80000);
+  CHECK(npu.ras_node_valid && npu.ras_node_id == 7);
+  CHECK(mock_requested_field_count == 4);
+  CHECK(mock_requested_fields[0] == NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP);
+  CHECK(mock_requested_fields[1] == NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP);
+  CHECK(mock_requested_fields[2] == NVTOP_QAIC_DEVINFO_BOARD_POWER);
+  CHECK(mock_requested_fields[3] == NVTOP_QAIC_DEVINFO_POWER_MAX);
+
+  // A second refresh reuses the socket and looks the node up again: one dump, four reads.
+  unsigned sends = mock_genl_send_count;
+  RESET_ALL(dynamic->valid);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(mock_genl_open_count == 1 && mock_genl_send_count == sends + 5);
+
+  // After a rebind, drm-ras may give the old ID to another card's node: the
+  // refresh follows the card, not the ID.
+  mock_nodes[0].id = 12; // 0000:c4:00.0 (was 3)
+  mock_nodes[1].id = 3;  // 0000:c5:00.1 (was 7)
+  mock_nodes[2].id = 7;  // the error counter node now has the old ID
+  RESET_ALL(dynamic->valid);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(npu.ras_node_valid && npu.ras_node_id == 3);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 42);
+  mock_nodes[0].id = 3;
+  mock_nodes[1].id = 7;
+  mock_nodes[2].id = 9;
+
+  // Two cards share the socket and each finds its own node.
+  struct gpu_info_qaic other = {.fd = npu.fd};
+  other.base.vendor = &gpu_vendor_qaic;
+  snprintf(other.base.pdev, sizeof(other.base.pdev), "0000:c4:00.0");
+  other.base.static_info.mem_temp_sensor = true;
+  qaic_refresh_telemetry(&other, &other.base.dynamic_info);
+  CHECK(mock_genl_open_count == 1 && other.ras_node_valid && other.ras_node_id == 3);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&other.base.dynamic_info, mem_temp));
+
+  // Firmware status errors: the SoC temperature has no fallback, power uses the SoC pair.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 41);
+  mock_set_field_status(NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, 99, -EOPNOTSUPP);
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_BOARD_TEMP, 45);
+  mock_set_field_status(NVTOP_QAIC_DEVINFO_BOARD_POWER, 50, -EOPNOTSUPP);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_POWER, 22);
+  // POWER_MAX is not listed; SOC_TDP is used with the SoC power.
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_TDP, 75);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 41);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 22000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max) && dynamic->power_draw_max == 75000);
+  CHECK(npu.ras_node_valid && !npu.telemetry_retry_ns && !npu.telemetry_off);
+
+  // A field the driver does not list (-EINVAL) only affects that field.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field_error(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, EINVAL);
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, 50);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp) && dynamic->gpu_temp == 50);
+  CHECK(npu.ras_node_valid && !npu.telemetry_retry_ns && !npu.telemetry_off);
+
+  // Fields already supplied by hwmon are not queried; only the new DDR temp is.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 44);
+  SET_GPUINFO_DYNAMIC(dynamic, gpu_temp, 50);
+  SET_GPUINFO_DYNAMIC(dynamic, power_draw, 30000);
+  SET_GPUINFO_DYNAMIC(dynamic, power_draw_max, 70000);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 44);
+  CHECK(dynamic->gpu_temp == 50 && dynamic->power_draw == 30000 && dynamic->power_draw_max == 70000);
+  CHECK(mock_requested_field_count == 1);
+  CHECK(mock_requested_fields[0] == NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP);
+
+  // A power draw from hwmon is not paired with a telemetry limit from another channel.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 44);
+  mock_set_field(NVTOP_QAIC_DEVINFO_BOARD_POWER, 35);
+  mock_set_field(NVTOP_QAIC_DEVINFO_POWER_MAX, 80);
+  SET_GPUINFO_DYNAMIC(dynamic, gpu_temp, 50);
+  SET_GPUINFO_DYNAMIC(dynamic, power_draw, 22000);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(dynamic->power_draw == 22000 && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max));
+  CHECK(mock_requested_field_count == 1);
+
+  // A SoC TDP is not shown without the SoC power it goes with.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_TDP, 75);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max));
+
+  // Without a DDR sensor found at startup, the DDR temperature is not asked for.
+  telemetry_fresh(&npu, true);
+  npu.base.static_info.mem_temp_sensor = false;
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 44);
+  SET_GPUINFO_DYNAMIC(dynamic, gpu_temp, 50);
+  SET_GPUINFO_DYNAMIC(dynamic, power_draw, 30000);
+  SET_GPUINFO_DYNAMIC(dynamic, power_draw_max, 70000);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && mock_genl_open_count == 0);
+
+  // The static probe reports a DDR sensor only when the card returns its temperature.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 44);
+  CHECK(qaic_telemetry_probe_mem_temp(&npu));
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field_status(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 44, -EOPNOTSUPP);
+  CHECK(!qaic_telemetry_probe_mem_temp(&npu));
+  telemetry_fresh(&npu, true);
+  CHECK(!qaic_telemetry_probe_mem_temp(&npu));
+  telemetry_fresh(&npu, false);
+  CHECK(!qaic_telemetry_probe_mem_temp(&npu));
+
+  // A kernel without drm-ras is asked once, for every card, and never again.
+  telemetry_fresh(&npu, false);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(qaic_genl_missing && mock_genl_open_count == 1 && !npu.telemetry_retry_ns);
+  for (unsigned i = 0; i < 3; ++i) {
+    telemetry_expire(&npu);
+    qaic_refresh_telemetry(&npu, dynamic);
+  }
+  qaic_refresh_telemetry(&other, &other.base.dynamic_info);
+  CHECK(mock_genl_open_count == 1 && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+
+  // A socket error closes the socket and waits; a new socket is opened after the wait.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  RESET_ALL(dynamic->valid);
+  mock_genl_send_fails = true;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(qaic_genl.fd < 0 && npu.telemetry_retry_ns);
+  CHECK(npu.telemetry_backoff_ms == NVTOP_QAIC_TELEMETRY_RETRY_MIN_MS);
+  mock_genl_send_fails = false;
+  sends = mock_genl_send_count;
+  RESET_ALL(dynamic->valid);
+  qaic_refresh_telemetry(&npu, dynamic); // still waiting
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && mock_genl_send_count == sends);
+  telemetry_expire(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 42);
+  // Family lookup, node dump and the four reads.
+  CHECK(mock_genl_open_count == 2 && mock_genl_send_count == sends + 6);
+  CHECK(!npu.telemetry_retry_ns && npu.telemetry_backoff_ms == 0);
+
+  // A failure mid-refresh stops the remaining reads.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field_error(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, ETIMEDOUT);
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, 50);
+  mock_set_field(NVTOP_QAIC_DEVINFO_BOARD_POWER, 35);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(mock_requested_field_count == 1 && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp));
+
+  // Card offline or slow: wait, keeping the socket and the node.
+  const int transient[] = {ETIMEDOUT, ENODEV, EINTR};
+  for (unsigned i = 0; i < sizeof(transient) / sizeof(*transient); ++i) {
+    telemetry_fresh(&npu, true);
+    mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+    mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+    mock_genl_telemetry_errno = transient[i];
+    qaic_refresh_telemetry(&npu, dynamic);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+    CHECK(qaic_genl.fd >= 0 && npu.ras_node_valid && npu.telemetry_retry_ns && !npu.telemetry_off);
+  }
+
+  // Repeated failures double the wait up to its maximum, and never turn telemetry off.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_telemetry_errno = ETIMEDOUT;
+  unsigned expected = NVTOP_QAIC_TELEMETRY_RETRY_MIN_MS;
+  for (unsigned i = 0; i < 10; ++i) {
+    telemetry_expire(&npu);
+    qaic_refresh_telemetry(&npu, dynamic);
+    CHECK(npu.telemetry_backoff_ms == expected && !npu.telemetry_off);
+    expected = expected * 2 < NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS ? expected * 2 : NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS;
+  }
+  CHECK(npu.telemetry_backoff_ms == NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS);
+  mock_genl_telemetry_errno = 0;
+  telemetry_expire(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && npu.telemetry_backoff_ms == 0);
+
+  // A removed node is looked up again after the wait.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_telemetry_errno = ENOENT;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!npu.ras_node_valid && npu.telemetry_retry_ns && qaic_genl.fd >= 0);
+  mock_genl_telemetry_errno = 0;
+  mock_nodes[0].id = 11;
+  telemetry_expire(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && npu.ras_node_valid && npu.ras_node_id == 11);
+
+  // Access denied turns telemetry off for this card until it is closed.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_telemetry_errno = EACCES;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(npu.telemetry_off && !npu.ras_node_valid);
+  sends = mock_genl_send_count;
+  telemetry_expire(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(mock_genl_send_count == sends && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  mock_genl_telemetry_errno = 0;
+  qaic_telemetry_reset(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+
+  // A card whose node is not registered yet is looked up again after the wait.
+  telemetry_fresh(&npu, true);
+  mock_add_node(9, 1, "0000:c5:00.1", "correctable-errors");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(!npu.ras_node_valid && npu.telemetry_retry_ns && !npu.telemetry_off);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  telemetry_expire(&npu);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && npu.ras_node_valid);
+
+  // A failed or interrupted node dump is rejected even after receiving a node.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_done_error = -EIO;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(!npu.ras_node_valid && npu.telemetry_retry_ns && qaic_genl.fd < 0);
+
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_done_intr = true;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(!npu.ras_node_valid && npu.telemetry_retry_ns);
+
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_genl_list_fails = true;
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(!npu.ras_node_valid && npu.telemetry_retry_ns);
+
+  // Socket setup failures and a socket timeout wait, they are not a missing family.
+  for (unsigned i = 0; i < 3; ++i) {
+    telemetry_fresh(&npu, true);
+    mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+    mock_genl_bind_fails = i == 0;
+    mock_genl_setsockopt_fails = i == 1;
+    mock_genl_recv_eagain = i == 2;
+    qaic_refresh_telemetry(&npu, dynamic);
+    CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+    CHECK(!qaic_genl_missing && npu.telemetry_retry_ns && qaic_genl.fd < 0);
+  }
+
+  // Out-of-range temperatures/power are rejected and paired fallbacks are used.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 201);
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, 201);
+  mock_set_field(NVTOP_QAIC_DEVINFO_BOARD_POWER, 0);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_POWER, 22);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_TDP, 75);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp));
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 22000);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max) && dynamic->power_draw_max == 75000);
+
+  // Board power is paired with board power max; it does not borrow SoC TDP.
+  telemetry_fresh(&npu, true);
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 42);
+  mock_set_field(NVTOP_QAIC_DEVINFO_BOARD_POWER, 35);
+  mock_set_field(NVTOP_QAIC_DEVINFO_SOC_TDP, 75);
+  qaic_refresh_telemetry(&npu, dynamic);
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && dynamic->power_draw == 35000);
+  CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max));
+
+  // The regular QAIC refresh uses telemetry alongside firmware status and hwmon.
+  telemetry_fresh(&npu, true);
+  status_fixture();
+  mock_add_node(7, NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY, "0000:c5:00.1", "qaic_telemetry");
+  mock_set_field(NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, 43);
+  gpuinfo_qaic_refresh_dynamic_info(&npu.base);
+  CHECK(request_valid && GPUINFO_DYNAMIC_FIELD_VALID(dynamic, used_memory));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp) && dynamic->mem_temp == 43);
+
+  telemetry_fresh(&npu, false);
+  qaic_genl_shutdown();
+  CHECK(close(npu.fd) == 0);
+  return true;
+}
+
 static bool link_tests(const char *root) {
   write_file(root, "max_link_speed", "16.0 GT/s PCIe\n");
   write_file(root, "max_link_width", "8\n");
@@ -556,6 +1333,9 @@ static bool discovery_tests(const char *root) {
   LIST_HEAD(devices);
   unsigned count;
   unsigned creates = monitor_creates;
+  // No drm-ras telemetry: no DDR temperature sensor.
+  mock_genl_reset(false);
+  qaic_genl_shutdown();
   CHECK(gpuinfo_qaic_get_device_handles(&devices, &count));
   CHECK(count == expected);
   CHECK(monitor_creates == creates);
@@ -566,6 +1346,7 @@ static bool discovery_tests(const char *root) {
     gpuinfo_qaic_populate_static_info(info);
     CHECK(!strcmp(info->static_info.device_name, names[seen++]));
     CHECK(!info->static_info.memory_shared_with_host);
+    CHECK(!info->static_info.mem_temp_sensor);
     CHECK(info->static_info.auxiliary_utilization == gpuinfo_auxiliary_utilization_hvx_hmx);
     gpuinfo_qaic_refresh_dynamic_info(info);
     CHECK(!GPUINFO_DYNAMIC_FIELD_VALID(&info->dynamic_info, total_memory));
@@ -598,9 +1379,9 @@ int main(void) {
   char root[] = "/tmp/nvtop-qaic-tests-XXXXXX";
   if (!mkdtemp(root))
     return EXIT_FAILURE;
-  bool ok = status_tests() && query_tests() && monitor_bridge_tests() && fdinfo_tests() && hwmon_tests(root) &&
-            link_tests(root) && node_tests(root) && node_rebind_tests(root, false) && node_rebind_tests(root, true) &&
-            discovery_tests(root);
+  bool ok = generic_netlink_tests() && status_tests() && query_tests() && monitor_bridge_tests() && fdinfo_tests() &&
+            hwmon_tests(root) && link_tests(root) && node_tests(root) && node_rebind_tests(root, false) &&
+            node_rebind_tests(root, true) && discovery_tests(root) && telemetry_tests();
   nftw(root, clean_entry, 16, FTW_DEPTH | FTW_PHYS);
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
