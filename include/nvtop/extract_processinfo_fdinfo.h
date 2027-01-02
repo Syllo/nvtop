@@ -72,6 +72,8 @@ void processinfo_drop_callback(const struct gpu_info *info);
  */
 void processinfo_enable_disable_callback_for(const struct gpu_info *info, bool enable);
 
+void processinfo_merge_gpu_usage(struct gpu_process *process, const struct gpu_process *client);
+
 /**
  * @brief Scan all the processes in /proc. Call the callback of the device owning
  * each device file descriptor that can successfully be opened. If the callback

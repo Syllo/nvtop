@@ -284,6 +284,19 @@ static struct gpu_process *process_entry_for(struct gpu_info *gpu_info, unsigned
   return &gpu_info->processes[process_index];
 }
 
+void processinfo_merge_gpu_usage(struct gpu_process *process, const struct gpu_process *client) {
+  bool has_engine_usage = GPUINFO_PROCESS_FIELD_VALID(process, engine_usage);
+  if (GPUINFO_PROCESS_FIELD_VALID(client, engine_usage)) {
+    if (has_engine_usage)
+      gpu_engine_usage_add(&process->engine_usage, &client->engine_usage);
+    else
+      SET_GPUINFO_PROCESS(process, engine_usage, client->engine_usage);
+    SET_GPUINFO_PROCESS(process, gpu_usage, gpu_engine_usage_busiest(&process->engine_usage));
+  } else if (!has_engine_usage && GPUINFO_PROCESS_FIELD_VALID(client, gpu_usage)) {
+    SET_GPUINFO_PROCESS(process, gpu_usage, process->gpu_usage + client->gpu_usage);
+  }
+}
+
 // Increment for the number device FD tracked per process
 // 8 has been experimentally selected for being small while avoiding multiple allocations in most common cases
 #define FD_LINEAR_REALLOC_INC 8
@@ -528,9 +541,7 @@ void processinfo_sweep_fdinfos(void) {
         SET_GPUINFO_PROCESS(process_info, gpu_memory_shared, process_info->gpu_memory_shared + client_shared);
       }
 
-      if (GPUINFO_PROCESS_FIELD_VALID(&processes_info_local, gpu_usage)) {
-        SET_GPUINFO_PROCESS(process_info, gpu_usage, process_info->gpu_usage + processes_info_local.gpu_usage);
-      }
+      processinfo_merge_gpu_usage(process_info, &processes_info_local);
 
       if (GPUINFO_PROCESS_FIELD_VALID(&processes_info_local, encode_usage)) {
         SET_GPUINFO_PROCESS(process_info, encode_usage, process_info->encode_usage + processes_info_local.encode_usage);
