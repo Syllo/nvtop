@@ -45,6 +45,7 @@ void set_init_max_memory(int mb);
 
 // The hardware queues, named the same in fdinfo and in gpu_stats
 enum v3d_queue { v3d_queue_bin, v3d_queue_render, v3d_queue_tfu, v3d_queue_csd, v3d_queue_count };
+_Static_assert((unsigned)v3d_queue_count <= gpu_usage_engine_count, "Not enough GPU engine usage slots for V3D");
 static const char *const v3d_queue_names[v3d_queue_count] = {"bin", "render", "tfu", "csd"};
 
 enum v3d_process_info_cache_valid { v3d_cache_queue_busy_valid = 0, v3d_cache_process_info_cache_valid_count };
@@ -125,18 +126,20 @@ static enum v3d_queue v3d_queue_from_name(const char *name) {
   return queue;
 }
 
-// The queues can be busy at the same time, which their sum would count twice.
-// The busiest one is the least time the GPU had work, so it never overstates.
-static unsigned v3d_busiest_queue_usage(const uint64_t *current, const uint64_t *previous, uint64_t time_elapsed) {
-  unsigned usage = 0;
+// The kernel can count a job that starts during the read as slightly
+// negative time, below 0 for the first job: the queue was idle until then.
+static uint64_t v3d_queue_busy_time(uint64_t busy) { return busy <= INT64_MAX ? busy : 0; }
+
+static struct gpu_engine_usage v3d_update_queue_usage(const uint64_t *current, uint64_t *high_water,
+                                                      uint64_t time_elapsed) {
+  struct gpu_engine_usage usage = {0};
   for (enum v3d_queue queue = 0; queue < v3d_queue_count; ++queue) {
-    // The kernel can count a job that starts during the read as slightly
-    // negative time, below 0 for the first job: the queue was idle until then
-    if ((int64_t)(current[queue] - previous[queue]) <= 0)
+    if (current[queue] <= high_water[queue])
       continue;
-    unsigned queue_usage = busy_usage_from_time_usage_round(current[queue], previous[queue], time_elapsed);
-    if (queue_usage > usage)
-      usage = queue_usage;
+    uint64_t busy = current[queue] - high_water[queue];
+    high_water[queue] = current[queue];
+    if (time_elapsed)
+      usage.percent[queue] = busy < time_elapsed ? 100. * busy / time_elapsed : 100.;
   }
   return usage;
 }
@@ -181,6 +184,7 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
       uint64_t time_spent = strtoull(val, &endptr, 10);
       if (endptr == val || strcmp(endptr, " ns"))
         continue;
+      time_spent = v3d_queue_busy_time(time_spent);
       engine_stats_reported = true;
       enum v3d_queue queue = v3d_queue_from_name(key + sizeof(v3d_drm_engine_prefix) - 1);
       if (queue < v3d_queue_count)
@@ -211,11 +215,7 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
   struct v3d_process_info_cache *cache_entry;
   HASH_FIND_CLIENT(gpu_info->last_update_process_cache, &ucid, cache_entry);
   if (cache_entry) {
-    uint64_t time_elapsed = nvtop_difftime_u64(cache_entry->last_measurement_tstamp, current_time);
     HASH_DEL(gpu_info->last_update_process_cache, cache_entry);
-    if (engine_stats_reported && V3D_CACHE_FIELD_VALID(cache_entry, queue_busy))
-      SET_GPUINFO_PROCESS(process_info, gpu_usage,
-                          v3d_busiest_queue_usage(queue_busy, cache_entry->queue_busy, time_elapsed));
   } else {
     cache_entry = calloc(1, sizeof(*cache_entry));
     if (!cache_entry)
@@ -224,10 +224,18 @@ static bool parse_drm_fdinfo_v3d(struct gpu_info *info, FILE *fdinfo_file, struc
     cache_entry->client_id.pid = process_info->pid;
   }
 
-  RESET_ALL(cache_entry->valid);
   if (engine_stats_reported) {
-    memcpy(cache_entry->queue_busy, queue_busy, sizeof(queue_busy));
+    if (V3D_CACHE_FIELD_VALID(cache_entry, queue_busy)) {
+      uint64_t time_elapsed = nvtop_difftime_u64(cache_entry->last_measurement_tstamp, current_time);
+      SET_GPUINFO_PROCESS(process_info, engine_usage,
+                          v3d_update_queue_usage(queue_busy, cache_entry->queue_busy, time_elapsed));
+      SET_GPUINFO_PROCESS(process_info, gpu_usage, gpu_engine_usage_busiest(&process_info->engine_usage));
+    } else {
+      memcpy(cache_entry->queue_busy, queue_busy, sizeof(queue_busy));
+    }
     SET_VALID(v3d_cache_queue_busy_valid, cache_entry->valid);
+  } else {
+    RESET_VALID(v3d_cache_queue_busy_valid, cache_entry->valid);
   }
 
   cache_entry->last_measurement_tstamp = current_time;
@@ -327,7 +335,7 @@ static bool read_v3d_gpu_stats(FILE *file, struct v3d_gpu_stats *stats) {
     if (queue == v3d_queue_count)
       continue;
     stats->timestamp = timestamp;
-    stats->queue_busy[queue] = busy;
+    stats->queue_busy[queue] = v3d_queue_busy_time(busy);
     found = true;
   }
   return found;
@@ -342,13 +350,18 @@ static void refresh_gpu_usage(struct gpu_info_v3d *gpu_info, const char *driver_
   snprintf(path, sizeof(path), "%s/gpu_stats", driver_syspath);
   FILE *file = fopen(path, "r");
   if (file) {
-    if (read_v3d_gpu_stats(file, &stats) && last->timestamp && stats.timestamp > last->timestamp) {
-      SET_GPUINFO_DYNAMIC(
-          &gpu_info->base.dynamic_info, gpu_util_rate,
-          v3d_busiest_queue_usage(stats.queue_busy, last->queue_busy, stats.timestamp - last->timestamp));
-      gpu_info->base.gpu_util_rate_measured = true;
-    }
+    bool available = read_v3d_gpu_stats(file, &stats);
     fclose(file);
+    if (available && last->timestamp && stats.timestamp >= last->timestamp) {
+      if (stats.timestamp == last->timestamp)
+        return;
+      struct gpu_engine_usage usage =
+          v3d_update_queue_usage(stats.queue_busy, last->queue_busy, stats.timestamp - last->timestamp);
+      SET_GPUINFO_DYNAMIC(&gpu_info->base.dynamic_info, gpu_util_rate, gpu_engine_usage_busiest(&usage));
+      gpu_info->base.gpu_util_rate_measured = true;
+      last->timestamp = stats.timestamp;
+      return;
+    }
   }
   *last = stats;
 }

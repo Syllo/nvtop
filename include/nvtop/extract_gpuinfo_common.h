@@ -314,8 +314,32 @@ enum gpuinfo_process_info_valid {
   gpuinfo_process_cpu_memory_res_valid,
   gpuinfo_process_gpu_cycles_valid,
   gpuinfo_process_sample_delta_valid,
+  gpuinfo_process_engine_usage_valid,
   gpuinfo_process_info_count
 };
+
+// Usage of each engine of a process, for the backends whose engines run at the
+// same time: adding the engines up would count the overlap twice, so the
+// processes are added engine by engine and the busiest engine gives the usage.
+// Sized for the largest such backend (V3D); raise it if another one needs more.
+enum { gpu_usage_engine_count = 4 };
+
+struct gpu_engine_usage {
+  double percent[gpu_usage_engine_count];
+};
+
+static inline void gpu_engine_usage_add(struct gpu_engine_usage *total, const struct gpu_engine_usage *sample) {
+  for (unsigned engine = 0; engine < gpu_usage_engine_count; ++engine)
+    total->percent[engine] += sample->percent[engine];
+}
+
+static inline unsigned gpu_engine_usage_busiest(const struct gpu_engine_usage *usage) {
+  double busiest = 0.;
+  for (unsigned engine = 0; engine < gpu_usage_engine_count; ++engine)
+    if (usage->percent[engine] > busiest)
+      busiest = usage->percent[engine];
+  return busiest >= 100. ? 100 : (unsigned)(busiest + 0.5);
+}
 
 struct gpu_process {
   enum gpu_process_type type;
@@ -347,6 +371,7 @@ struct gpu_process {
   // SR-IOV function the process runs on: 0 for the device itself (or its PF),
   // N for VF N (see gpu_info.sriov_functions)
   unsigned sriov_function;
+  struct gpu_engine_usage engine_usage;
   unsigned char valid[(gpuinfo_process_info_count + CHAR_BIT - 1) / CHAR_BIT];
 };
 

@@ -259,6 +259,8 @@ bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
     // A rate the backend measured for the whole device is not merged with the processes
     bool measuredGpuRate = device->gpu_util_rate_measured && validReportedGpuRate;
     bool needGpuRate = !measuredGpuRate;
+    bool has_engine_usage = false;
+    struct gpu_engine_usage engine_usage = {0};
     unsigned reportedGpuRate = dynamic_info->gpu_util_rate;
     RESET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate);
 
@@ -273,7 +275,10 @@ bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
     if (needGpuRate || needGpuEncode || needGpuDecode || needGPUMemory) {
       for (unsigned processIdx = 0; processIdx < device->processes_count; ++processIdx) {
         struct gpu_process *process_info = &device->processes[processIdx];
-        if (needGpuRate && GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_usage)) {
+        if (needGpuRate && GPUINFO_PROCESS_FIELD_VALID(process_info, engine_usage)) {
+          gpu_engine_usage_add(&engine_usage, &process_info->engine_usage);
+          has_engine_usage = true;
+        } else if (needGpuRate && GPUINFO_PROCESS_FIELD_VALID(process_info, gpu_usage)) {
           if (GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_util_rate)) {
             dynamic_info->gpu_util_rate = MYMIN(100, dynamic_info->gpu_util_rate + process_info->gpu_usage);
           } else {
@@ -305,6 +310,13 @@ bool gpuinfo_fix_dynamic_info_from_process_info(struct list_head *devices) {
           }
         }
       }
+    }
+    // The processes that only give a total are added on top, as before
+    if (has_engine_usage) {
+      unsigned engine_rate = gpu_engine_usage_busiest(&engine_usage);
+      if (GPUINFO_DYNAMIC_FIELD_VALID(dynamic_info, gpu_util_rate))
+        engine_rate = MYMIN(100, engine_rate + dynamic_info->gpu_util_rate);
+      SET_GPUINFO_DYNAMIC(dynamic_info, gpu_util_rate, engine_rate);
     }
     // Like the kernel, count the VRAM the PF set aside for each of its VFs as
     // used, for the VFs it is known of

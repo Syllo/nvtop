@@ -2,6 +2,7 @@
 
 // Exercise the real fdinfo and gpu_stats parsers without a Raspberry Pi or device access.
 #include "../src/extract_gpuinfo_v3d.c"
+#include "nvtop/extract_gpuinfo.h"
 
 #define CHECK(condition)                                                                                               \
   do {                                                                                                                 \
@@ -46,8 +47,15 @@ static int test_process_usage(void) {
     CHECK(parse_client(&gpu, i + 1, cases[i].before, &process));
     CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
     CHECK(parse_client(&gpu, i + 1, cases[i].after, &process));
+    CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, engine_usage));
     CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == cases[i].usage);
   }
+  CHECK(parse_client(&gpu, 99, "drm-engine-csd: 50 ns\n", &process));
+  CHECK(parse_client(&gpu, 99, "drm-engine-csd: 40 ns\n", &process));
+  CHECK(gpu.last_update_process_cache->queue_busy[v3d_queue_csd] == 50);
+  CHECK(parse_client(&gpu, 99, "drm-engine-csd: 45 ns\n", &process));
+  CHECK(gpu.last_update_process_cache->queue_busy[v3d_queue_csd] == 50);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage) && process.gpu_usage == 0);
   // No engine counters, no usage
   CHECK(parse_client(&gpu, 100, "", &process) && parse_client(&gpu, 100, "", &process));
   CHECK(!GPUINFO_PROCESS_FIELD_VALID(&process, gpu_usage));
@@ -76,13 +84,14 @@ static int test_gpu_usage(void) {
       // Same timestamp
       {"queue\ttimestamp\tjobs\truntime\ncsd\t3000\t13\t1750\n", -1},
       // A queue going back was idle
-      {"queue\ttimestamp\tjobs\truntime\ncsd\t4000\t13\t1749\n", 0},
+      {"queue\ttimestamp\tjobs\truntime\ncsd\t4000\t13\t1650\n", 0},
+      {"queue\ttimestamp\tjobs\truntime\ncsd\t5000\t14\t1800\n", 5},
       {NULL, -1},
       {"queue\ttimestamp\tjobs\truntime\ncsd\t5000\t13\t1750\n", -1},
       {"queue\ttimestamp\tjobs\truntime\ncsd\t6000\t14\t2750\n", 100},
       // The first job of a queue started during the read: 300 ns below 0
       {"queue\ttimestamp\tjobs\truntime\nrender\t7000\t0\t18446744073709551316\ncsd\t7000\t14\t2750\n", 0},
-      {"queue\ttimestamp\tjobs\truntime\nrender\t8000\t0\t200\ncsd\t8000\t14\t2750\n", 50},
+      {"queue\ttimestamp\tjobs\truntime\nrender\t8000\t0\t200\ncsd\t8000\t14\t2750\n", 20},
       {"queue\ttimestamp\tjobs\truntime\n", -1},
       {"unexpected\n", -1},
   };
@@ -106,6 +115,56 @@ static int test_gpu_usage(void) {
   }
   remove(path);
   remove(directory);
+  return EXIT_SUCCESS;
+}
+
+static struct gpu_process queue_client(enum v3d_queue queue, double percent) {
+  struct gpu_process client = {0};
+  struct gpu_engine_usage usage = {0};
+  usage.percent[queue] = percent;
+  SET_GPUINFO_PROCESS(&client, engine_usage, usage);
+  SET_GPUINFO_PROCESS(&client, gpu_usage, gpu_engine_usage_busiest(&usage));
+  return client;
+}
+
+static int test_usage_aggregation(void) {
+  struct gpu_process render = queue_client(v3d_queue_render, 50.);
+  struct gpu_process compute = queue_client(v3d_queue_csd, 50.);
+  struct gpu_process extra_render = queue_client(v3d_queue_render, 25.);
+  struct gpu_process processes[2] = {0};
+  processinfo_merge_gpu_usage(&processes[0], &render);
+  processinfo_merge_gpu_usage(&processes[0], &compute);
+  CHECK(GPUINFO_PROCESS_FIELD_VALID(&processes[0], gpu_usage) && processes[0].gpu_usage == 50);
+  processinfo_merge_gpu_usage(&processes[0], &extra_render);
+  CHECK(processes[0].gpu_usage == 75);
+
+  processes[0] = render;
+  processes[1] = compute;
+  struct gpu_info_v3d gpu = {.base = {.processes_count = 2, .processes = processes}};
+  LIST_HEAD(devices);
+  list_add_tail(&gpu.base.list, &devices);
+  CHECK(gpuinfo_fix_dynamic_info_from_process_info(&devices));
+  CHECK(GPUINFO_DYNAMIC_FIELD_VALID(&gpu.base.dynamic_info, gpu_util_rate) &&
+        gpu.base.dynamic_info.gpu_util_rate == 50);
+
+  processinfo_merge_gpu_usage(&processes[1], &extra_render);
+  RESET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate);
+  CHECK(gpuinfo_fix_dynamic_info_from_process_info(&devices));
+  CHECK(gpu.base.dynamic_info.gpu_util_rate == 75);
+
+  gpu.base.gpu_util_rate_measured = true;
+  SET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate, 40);
+  CHECK(gpuinfo_fix_dynamic_info_from_process_info(&devices));
+  CHECK(gpu.base.dynamic_info.gpu_util_rate == 40);
+
+  // A process that only gives a total still counts
+  struct gpu_process total_only = {0};
+  SET_GPUINFO_PROCESS(&total_only, gpu_usage, 10);
+  processes[1] = total_only;
+  gpu.base.gpu_util_rate_measured = false;
+  RESET_GPUINFO_DYNAMIC(&gpu.base.dynamic_info, gpu_util_rate);
+  CHECK(gpuinfo_fix_dynamic_info_from_process_info(&devices));
+  CHECK(gpu.base.dynamic_info.gpu_util_rate == 60);
   return EXIT_SUCCESS;
 }
 
@@ -142,5 +201,5 @@ int main(void) {
     }
   }
   swap_process_cache_for_next_update(&gpu);
-  return test_process_usage() || test_gpu_usage() ? EXIT_FAILURE : EXIT_SUCCESS;
+  return test_process_usage() || test_gpu_usage() || test_usage_aggregation() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
