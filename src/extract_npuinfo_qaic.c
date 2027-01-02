@@ -17,6 +17,8 @@
 #include "nvtop/device_discovery.h"
 #include "nvtop/extract_gpuinfo_common.h"
 #include "nvtop/extract_processinfo_fdinfo.h"
+#include "nvtop/generic_netlink.h"
+#include "nvtop/time.h"
 #ifdef NVTOP_HAVE_QMONITOR
 #include "nvtop/qmonitor.h"
 #endif
@@ -56,6 +58,35 @@ struct nvtop_qaic_trans_header {
 #define QAIC_RESOURCE_OFFSET 176
 #define QAIC_PERFORMANCE_OFFSET 216
 
+/* DRM RAS generic-netlink interface (include/uapi/drm/drm_ras.h). These
+ * constants are transcribed so nvtop builds against older kernel headers. */
+#define NVTOP_DRM_RAS_FAMILY_NAME "drm-ras"
+#define NVTOP_DRM_RAS_FAMILY_VERSION 1
+#define NVTOP_DRM_RAS_CMD_LIST_NODES 1
+#define NVTOP_DRM_RAS_CMD_TELEMETRY_GET 7
+#define NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY 2
+#define NVTOP_DRM_RAS_A_NODE_ID 1
+#define NVTOP_DRM_RAS_A_NODE_DEVICE_NAME 2
+#define NVTOP_DRM_RAS_A_NODE_NAME 3
+#define NVTOP_DRM_RAS_A_NODE_TYPE 4
+#define NVTOP_DRM_RAS_A_TELEMETRY_NODE_ID 1
+#define NVTOP_DRM_RAS_A_TELEMETRY_FIELD 2
+#define NVTOP_DRM_RAS_A_TELEMETRY_VALUE 4
+#define NVTOP_DRM_RAS_A_TELEMETRY_STATUS 5
+
+/* QAIC telemetry field IDs (include/uapi/drm/qaic_accel.h). */
+#define NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP 1
+#define NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP 4
+#define NVTOP_QAIC_DEVINFO_BOARD_POWER 8
+#define NVTOP_QAIC_DEVINFO_POWER_MAX 10
+#define NVTOP_QAIC_DEVINFO_SOC_TDP 25
+#define NVTOP_QAIC_DEVINFO_SOC_POWER 26
+#define NVTOP_QAIC_TELEMETRY_NODE_NAME "qaic_telemetry"
+
+// Wait after a failure that may clear on its own, doubled up to the maximum.
+#define NVTOP_QAIC_TELEMETRY_RETRY_MIN_MS 2000
+#define NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS 60000
+
 struct qaic_node {
   char path[PATH_MAX];
   bool registered;
@@ -71,6 +102,11 @@ struct gpu_info_qaic {
   struct qaic_node *nodes;
   unsigned node_count;
   bool monitored;
+  uint32_t ras_node_id;
+  bool ras_node_valid;
+  bool telemetry_off;          // Access denied: stop asking for this device
+  uint64_t telemetry_retry_ns; // No telemetry request before this time, 0 if none
+  unsigned telemetry_backoff_ms;
 #ifdef NVTOP_HAVE_QMONITOR
   struct nvtop_qmonitor *monitor;
 #endif
@@ -188,6 +224,278 @@ static bool qaic_query_status(struct gpu_info_qaic *npu) {
   return msg.count == 1 && qaic_decode_status(data, msg.len, &npu->base.dynamic_info);
 }
 
+/* One Generic Netlink socket serves every QAIC device. Each refresh looks the
+ * device's telemetry node up again: drm-ras reuses freed node IDs, so after a
+ * rebind a remembered ID could name the node of another card. */
+static struct nvtop_genl_client qaic_genl = {.fd = -1};
+// The kernel has no drm-ras family (before Linux 7.5): never ask again.
+static bool qaic_genl_missing;
+
+static bool qaic_genl_ready(void) {
+  if (qaic_genl.fd >= 0)
+    return true;
+  if (qaic_genl_missing)
+    return false;
+  nvtop_genl_client_init(&qaic_genl, NVTOP_GENL_DEFAULT_TIMEOUT_MS);
+  if (nvtop_genl_open(&qaic_genl, NVTOP_DRM_RAS_FAMILY_NAME))
+    return true;
+  if (errno == ENOENT)
+    qaic_genl_missing = true;
+  return false;
+}
+
+static void qaic_genl_shutdown(void) {
+  nvtop_genl_close(&qaic_genl);
+  qaic_genl_missing = false;
+}
+
+static uint64_t qaic_now_ns(void) {
+  nvtop_time now;
+  nvtop_get_current_time(&now);
+  return nvtop_time_u64(now);
+}
+
+static void qaic_telemetry_reset(struct gpu_info_qaic *npu) {
+  npu->ras_node_id = 0;
+  npu->ras_node_valid = false;
+  npu->telemetry_off = false;
+  npu->telemetry_retry_ns = 0;
+  npu->telemetry_backoff_ms = 0;
+}
+
+// A failure that may clear on its own (firmware busy or restarting, telemetry
+// channel not up yet): wait before asking again, longer each time.
+static void qaic_telemetry_retry_later(struct gpu_info_qaic *npu) {
+  if (!npu->telemetry_backoff_ms)
+    npu->telemetry_backoff_ms = NVTOP_QAIC_TELEMETRY_RETRY_MIN_MS;
+  else if (npu->telemetry_backoff_ms < NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS / 2)
+    npu->telemetry_backoff_ms *= 2;
+  else
+    npu->telemetry_backoff_ms = NVTOP_QAIC_TELEMETRY_RETRY_MAX_MS;
+  npu->telemetry_retry_ns = qaic_now_ns() + (uint64_t)npu->telemetry_backoff_ms * UINT64_C(1000000);
+}
+
+// Whether telemetry may be queried now. Clears an expired wait.
+static bool qaic_telemetry_available(struct gpu_info_qaic *npu) {
+  if (npu->telemetry_off || qaic_genl_missing)
+    return false;
+  if (npu->telemetry_retry_ns) {
+    if (qaic_now_ns() < npu->telemetry_retry_ns)
+      return false;
+    npu->telemetry_retry_ns = 0;
+  }
+  return true;
+}
+
+struct qaic_telemetry_node_match {
+  const char *pdev;
+  uint32_t found_id;
+  bool found;
+};
+
+static bool qaic_telemetry_node_cb(void *ctx, const unsigned char *attrs, size_t attrs_len) {
+  struct qaic_telemetry_node_match *match = ctx;
+  char device_name[64] = "";
+  char node_name[64] = "";
+  bool have_device_name = false, have_node_name = false, have_node_id = false, have_node_type = false;
+  uint32_t node_id = 0, node_type = 0;
+  struct nvtop_genl_attr_iter iter;
+  struct nvtop_genl_attr attr;
+  nvtop_genl_attr_iter_init(&iter, attrs, attrs_len);
+  while (nvtop_genl_attr_next(&iter, &attr)) {
+    switch (attr.type) {
+    case NVTOP_DRM_RAS_A_NODE_ID:
+      have_node_id = nvtop_genl_attr_get_u32(&attr, &node_id);
+      break;
+    case NVTOP_DRM_RAS_A_NODE_DEVICE_NAME:
+      have_device_name = nvtop_genl_attr_get_string(&attr, device_name, sizeof(device_name));
+      break;
+    case NVTOP_DRM_RAS_A_NODE_NAME:
+      have_node_name = nvtop_genl_attr_get_string(&attr, node_name, sizeof(node_name));
+      break;
+    case NVTOP_DRM_RAS_A_NODE_TYPE:
+      have_node_type = nvtop_genl_attr_get_u32(&attr, &node_type);
+      break;
+    default:
+      break;
+    }
+  }
+  // The qaic driver names its node after the PCI address of the card.
+  if (!match->found && have_node_id && have_device_name && have_node_name && have_node_type &&
+      !strcmp(device_name, match->pdev) && !strcmp(node_name, NVTOP_QAIC_TELEMETRY_NODE_NAME) &&
+      node_type == NVTOP_DRM_RAS_NODE_TYPE_TELEMETRY) {
+    match->found = true;
+    match->found_id = node_id;
+  }
+  return true;
+}
+
+static bool qaic_telemetry_find_node(struct gpu_info_qaic *npu) {
+  if (!qaic_genl_ready()) {
+    if (!qaic_genl_missing)
+      qaic_telemetry_retry_later(npu);
+    return false;
+  }
+  npu->ras_node_valid = false;
+  struct qaic_telemetry_node_match match = {.pdev = npu->base.pdev};
+  if (!nvtop_genl_dump(&qaic_genl, NVTOP_DRM_RAS_CMD_LIST_NODES, NVTOP_DRM_RAS_FAMILY_VERSION, NULL,
+                       qaic_telemetry_node_cb, &match)) {
+    nvtop_genl_close(&qaic_genl);
+    qaic_telemetry_retry_later(npu);
+    return false;
+  }
+  // The driver registers the node once the card firmware is up, and drops
+  // it while the card restarts: look again later.
+  if (!match.found) {
+    qaic_telemetry_retry_later(npu);
+    return false;
+  }
+  npu->ras_node_id = match.found_id;
+  npu->ras_node_valid = true;
+  return true;
+}
+
+struct qaic_telemetry_reply {
+  bool have_value;
+  bool have_status;
+  int64_t value;
+  int64_t status;
+};
+
+static bool qaic_telemetry_reply_cb(void *ctx, const unsigned char *attrs, size_t attrs_len) {
+  struct qaic_telemetry_reply *reply = ctx;
+  reply->have_value = false;
+  reply->have_status = false;
+  struct nvtop_genl_attr_iter iter;
+  struct nvtop_genl_attr attr;
+  nvtop_genl_attr_iter_init(&iter, attrs, attrs_len);
+  while (nvtop_genl_attr_next(&iter, &attr)) {
+    if (attr.type == NVTOP_DRM_RAS_A_TELEMETRY_VALUE)
+      reply->have_value = nvtop_genl_attr_get_sint(&attr, &reply->value);
+    else if (attr.type == NVTOP_DRM_RAS_A_TELEMETRY_STATUS)
+      reply->have_status = nvtop_genl_attr_get_sint(&attr, &reply->status);
+  }
+  return true;
+}
+
+// Reads one field. False when it has no value; the caller may then try a
+// fallback field, unless the failure stopped telemetry for this device.
+static bool qaic_telemetry_read(struct gpu_info_qaic *npu, uint32_t field, int64_t *value) {
+  if (!npu->ras_node_valid || npu->telemetry_off || npu->telemetry_retry_ns || qaic_genl.fd < 0)
+    return false;
+  struct nvtop_genl_attrs attrs;
+  nvtop_genl_attrs_init(&attrs);
+  if (!nvtop_genl_attrs_put_u32(&attrs, NVTOP_DRM_RAS_A_TELEMETRY_NODE_ID, npu->ras_node_id) ||
+      !nvtop_genl_attrs_put_u32(&attrs, NVTOP_DRM_RAS_A_TELEMETRY_FIELD, field))
+    return false;
+  struct qaic_telemetry_reply reply = {0};
+  if (!nvtop_genl_request(&qaic_genl, NVTOP_DRM_RAS_CMD_TELEMETRY_GET, NVTOP_DRM_RAS_FAMILY_VERSION, &attrs,
+                          qaic_telemetry_reply_cb, &reply)) {
+    switch (errno) {
+    case EINVAL:
+      // The driver does not list this field, the card sent a malformed
+      // reply, or the card's /dev/accel node is missing (e.g. during a
+      // rebind). None waits on the card: skip this field, and the next
+      // refresh looks the node up again.
+      break;
+    case EACCES:
+    case EPERM:
+      // Reading needs read/write access to the card's /dev/accel node.
+      npu->telemetry_off = true;
+      npu->ras_node_valid = false;
+      break;
+    case ENOENT:
+      // The node is gone (card restart, driver unbind): find it again later.
+      npu->ras_node_valid = false;
+      qaic_telemetry_retry_later(npu);
+      break;
+    case ENODEV:
+    case ETIMEDOUT:
+    case EINTR:
+      // The card is offline or did not answer in time.
+      qaic_telemetry_retry_later(npu);
+      break;
+    default:
+      // Socket error or no reply: open a new socket later.
+      nvtop_genl_close(&qaic_genl);
+      qaic_telemetry_retry_later(npu);
+      break;
+    }
+    return false;
+  }
+  // A non-zero status is the card's answer for a field it does not support.
+  if (!reply.have_value || !reply.have_status || reply.status != 0)
+    return false;
+  npu->telemetry_backoff_ms = 0;
+  *value = reply.value;
+  return true;
+}
+
+static bool qaic_telemetry_temp(int64_t raw, unsigned *celsius) {
+  if (raw < 0 || raw > 200)
+    return false;
+  *celsius = (unsigned)raw;
+  return true;
+}
+
+static bool qaic_telemetry_power(int64_t raw, unsigned *milliwatts) {
+  if (raw <= 0 || raw > 10000)
+    return false;
+  *milliwatts = (unsigned)((uint64_t)raw * 1000);
+  return true;
+}
+
+// Whether the card reports its DDR temperature, asked once for the static info.
+static bool qaic_telemetry_probe_mem_temp(struct gpu_info_qaic *npu) {
+  int64_t raw;
+  unsigned value;
+  return qaic_telemetry_available(npu) && qaic_telemetry_find_node(npu) &&
+         qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, &raw) && qaic_telemetry_temp(raw, &value);
+}
+
+static void qaic_refresh_telemetry(struct gpu_info_qaic *npu, struct gpuinfo_dynamic_info *dynamic) {
+  if (npu->fd < 0)
+    return;
+  bool need_gpu_temp = !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, gpu_temp);
+  bool need_mem_temp = npu->base.static_info.mem_temp_sensor && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, mem_temp);
+  // Power draw and its limit come from the same source and channel: fill them
+  // only when hwmon gave neither.
+  bool need_power =
+      !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw) && !GPUINFO_DYNAMIC_FIELD_VALID(dynamic, power_draw_max);
+  if (!need_gpu_temp && !need_mem_temp && !need_power)
+    return;
+  if (!qaic_telemetry_available(npu) || !qaic_telemetry_find_node(npu))
+    return;
+
+  int64_t raw;
+  unsigned value;
+  if (need_mem_temp && qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_THERMAL_DDR_TEMP, &raw) &&
+      qaic_telemetry_temp(raw, &value))
+    SET_GPUINFO_DYNAMIC(dynamic, mem_temp, value);
+
+  // The SoC temperature, as hwmon reports it.
+  if (need_gpu_temp && qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_THERMAL_SOC_MAX_TEMP, &raw) &&
+      qaic_telemetry_temp(raw, &value))
+    SET_GPUINFO_DYNAMIC(dynamic, gpu_temp, value);
+
+  // Board power and its limit, or the SoC pair when the board reads nothing,
+  // as with hwmon.
+  if (need_power) {
+    unsigned board_power;
+    bool have_board_power =
+        qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_BOARD_POWER, &raw) && qaic_telemetry_power(raw, &board_power);
+    if (have_board_power) {
+      SET_GPUINFO_DYNAMIC(dynamic, power_draw, board_power);
+      if (qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_POWER_MAX, &raw) && qaic_telemetry_power(raw, &value))
+        SET_GPUINFO_DYNAMIC(dynamic, power_draw_max, value);
+    } else if (qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_SOC_POWER, &raw) && qaic_telemetry_power(raw, &value)) {
+      SET_GPUINFO_DYNAMIC(dynamic, power_draw, value);
+      if (qaic_telemetry_read(npu, NVTOP_QAIC_DEVINFO_SOC_TDP, &raw) && qaic_telemetry_power(raw, &value))
+        SET_GPUINFO_DYNAMIC(dynamic, power_draw_max, value);
+    }
+  }
+}
+
 static bool qaic_parse_fdinfo(struct gpu_info *info, FILE *fp, struct gpu_process *process) {
   (void)info;
   char *line = NULL;
@@ -265,6 +573,7 @@ static void qaic_close_node(struct gpu_info_qaic *npu) {
   if (npu->fd >= 0)
     close(npu->fd);
   npu->fd = -1;
+  qaic_telemetry_reset(npu);
   qaic_release_nodes(npu);
 }
 
@@ -340,6 +649,7 @@ static void gpuinfo_qaic_shutdown(void) {
     list_del(&npu->allocation);
     free(npu);
   }
+  qaic_genl_shutdown();
 }
 
 static const char *gpuinfo_qaic_last_error_string(void) { return "Qualcomm Cloud AI query unavailable"; }
@@ -413,6 +723,7 @@ static void gpuinfo_qaic_populate_static_info(struct gpu_info *info) {
   stat->memory_shared_with_host = false;
   stat->auxiliary_utilization = gpuinfo_auxiliary_utilization_hvx_hmx;
   stat->encode_decode_shared = false;
+  stat->mem_temp_sensor = qaic_telemetry_probe_mem_temp(npu);
   snprintf(stat->device_name, sizeof(stat->device_name), "%s", npu->name);
   SET_VALID(gpuinfo_device_name_valid, stat->valid);
   nvtop_pcie_link link;
@@ -480,6 +791,7 @@ static void gpuinfo_qaic_refresh_dynamic_info(struct gpu_info *info) {
   if (!qaic_query_status(npu) && (errno == ENODEV || errno == EBADF) && npu->fd >= 0)
     qaic_close_node(npu);
   qaic_refresh_hwmon(npu);
+  qaic_refresh_telemetry(npu, dynamic);
 #ifdef NVTOP_HAVE_QMONITOR
   struct nvtop_qmonitor_sample sample;
   nvtop_qmonitor_read(npu->monitor, &sample);
